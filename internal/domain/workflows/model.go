@@ -10,6 +10,7 @@ package workflows
 
 import (
 	"encoding/json"
+	domainteam "github.com/openmodu/onecatch/internal/domain/team"
 	"time"
 )
 
@@ -23,6 +24,8 @@ const (
 	VerdictPass     = "pass"
 	VerdictRework   = "rework"
 	VerdictAskHuman = "ask_human"
+	VerdictWait     = "wait"
+	VerdictDelegate = "delegate"
 
 	DefaultMaxReworkRounds        = 3
 	DefaultMaxConsecutiveFailures = 3
@@ -164,16 +167,18 @@ const (
 // a human addressed to it, or a note from a resume. It is delivered on the
 // step's next execution and cleared once the step reaches a verdict.
 type NodeState struct {
-	StepID     string     `json:"stepId"`
-	Status     NodeStatus `json:"status"`
-	Attempt    int        `json:"attempt"`
-	Failures   int        `json:"failures,omitempty"`
-	Verdict    string     `json:"verdict,omitempty"`
-	Summary    string     `json:"summary,omitempty"`
-	Error      string     `json:"error,omitempty"`
-	Inbox      []Message  `json:"inbox,omitempty"`
-	StartedAt  time.Time  `json:"startedAt,omitempty"`
-	FinishedAt time.Time  `json:"finishedAt,omitempty"`
+	Team       *domainteam.Report `json:"team,omitempty"`
+	Wait       *WaitCondition     `json:"wait,omitempty"`
+	StepID     string             `json:"stepId"`
+	Status     NodeStatus         `json:"status"`
+	Attempt    int                `json:"attempt"`
+	Failures   int                `json:"failures,omitempty"`
+	Verdict    string             `json:"verdict,omitempty"`
+	Summary    string             `json:"summary,omitempty"`
+	Error      string             `json:"error,omitempty"`
+	Inbox      []Message          `json:"inbox,omitempty"`
+	StartedAt  time.Time          `json:"startedAt,omitempty"`
+	FinishedAt time.Time          `json:"finishedAt,omitempty"`
 }
 
 const (
@@ -192,10 +197,12 @@ type Message struct {
 // verdict, never a destination: a rework Target must name one of the step's
 // declared rework edges, and the definition decides everything else.
 type Outcome struct {
-	Verdict  string `json:"verdict"`
-	Summary  string `json:"summary"`
-	Feedback string `json:"feedback,omitempty"`
-	Target   string `json:"target,omitempty"`
+	Team     *domainteam.Report `json:"team,omitempty"`
+	Wait     *WaitCondition     `json:"wait,omitempty"`
+	Verdict  string             `json:"verdict"`
+	Summary  string             `json:"summary"`
+	Feedback string             `json:"feedback,omitempty"`
+	Target   string             `json:"target,omitempty"`
 }
 
 type StepRunStatus string

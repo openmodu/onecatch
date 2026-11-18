@@ -26,6 +26,7 @@ import (
 )
 
 type app struct {
+	team                                                                                    teamState
 	tray                                                                                    trayState
 	applicationMenu                                                                         *window.MenuBar
 	windowsMenu                                                                             *kit.MenuView
@@ -133,6 +134,7 @@ func newApp(b *backend) *app {
 	)
 	a.confirmation = kit.Dialog("允许完全访问？").Width(420)
 	a.initNavigation()
+	a.initTeamUI()
 	a.initLibrary()
 	a.initSkillWorkspace()
 	a.initWorkbench()
@@ -168,6 +170,9 @@ func newApp(b *backend) *app {
 				if !a.closed {
 					a.runtimes = items
 					a.updatePickers()
+					if a.team.form {
+						a.syncTeamPickers()
+					}
 					if a.page == "usage" && len(a.library.Usage) == 0 {
 						a.loadUsage(false)
 					}

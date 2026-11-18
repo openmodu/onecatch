@@ -2,8 +2,14 @@
 package command
 
 import (
+	"context"
+	"errors"
+	"flag"
 	"fmt"
+	"github.com/openmodu/onecatch/internal/app/teamdaemon"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/openmodu/onecatch/internal/app/askpass"
 	"github.com/openmodu/onecatch/internal/app/shell"
@@ -35,13 +41,27 @@ func Run() bool {
 		return false
 	}
 	switch os.Args[1] {
+	case "team-daemon", "team-doctor":
+		attachConsole()
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		var err error
+		if os.Args[1] == "team-doctor" {
+			err = teamdaemon.Doctor(ctx, os.Args[2:], os.Stdout, os.Stderr)
+		} else {
+			err = teamdaemon.Run(ctx, os.Args[2:], os.Stderr)
+		}
+		if err != nil && !errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "worker":
 		attachConsole()
 		os.Args = append([]string{os.Args[0]}, os.Args[2:]...)
 		worker.Run()
 	case "--help", "-h":
 		attachConsole()
-		fmt.Fprintln(os.Stdout, "Usage: onecatch [worker [options]]\n\nNo command opens the desktop. Use onecatch worker --help for server options.")
+		fmt.Fprintln(os.Stdout, "Usage: onecatch [worker | team-daemon | team-doctor] [options]\n\nNo command opens the desktop. Use onecatch worker --help for server options.")
 	default:
 		return false
 	}

@@ -31,6 +31,7 @@ const (
 
 // Request describes one long-horizon task for a runtime to execute.
 type Request struct {
+	TeamProfile bool
 	// Runtime selects which local CLI to drive.
 	Runtime Runtime
 	// Workspace is the working directory the agent operates in. Files it

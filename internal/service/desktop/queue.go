@@ -43,6 +43,9 @@ func (a *Service) QueueSnapshot(ctx context.Context, workspaceID string) ([]doma
 	}
 	queued := make([]domaintasks.Task, 0)
 	for _, task := range tasks {
+		if a.taskYieldsQueue(task) {
+			continue
+		}
 		if task.ExecutionMode == domaintasks.ExecutionQueued && task.Queue != nil && task.Queue.State != domaintasks.QueueSuperseded {
 			queued = append(queued, task)
 		}
@@ -92,7 +95,15 @@ func (a *Service) reconcileWorkspaceQueue(workspaceID string) {
 			_ = a.store.Repos.Tasks.SaveTask(context.Background(), *task)
 		}
 	}
+	shadowOnly := false
 	for _, task := range tasks {
+		if a.taskYieldsQueue(task) {
+			continue
+		}
+		if a.teamDecisionYieldsToJudge(task) {
+			shadowOnly = true
+			continue
+		}
 		if task.ExecutionMode == domaintasks.ExecutionImmediate && (task.Status == domaintasks.StatusRunning || task.Status == domaintasks.StatusPaused) {
 			return
 		}
@@ -105,6 +116,9 @@ func (a *Service) reconcileWorkspaceQueue(workspaceID string) {
 	}
 	var candidates []domaintasks.Task
 	for _, task := range tasks {
+		if shadowOnly && task.WorkflowID != "team_judge" {
+			continue
+		}
 		if task.Status == domaintasks.StatusQueued && task.ExecutionMode == domaintasks.ExecutionQueued && task.Queue != nil && task.Queue.State == domaintasks.QueueWaiting && task.Queue.Authorized {
 			candidates = append(candidates, task)
 		}
@@ -158,4 +172,24 @@ func (a *Service) startRunAuthorizedMode(ctx context.Context, taskID string, loo
 		return a.orchestrator.ExecuteRun(runCtx, run.ID)
 	})
 	return run, nil
+}
+
+// Delegated parents and machine waits release their queue slot. Human pauses
+// still block the project until the owner answers or cancels them.
+func (a *Service) taskYieldsQueue(task domaintasks.Task) bool {
+	if task.Status != domaintasks.StatusPaused {
+		return false
+	}
+	runs, err := a.ListRunsByTask(context.Background(), task.ID)
+	return err == nil && len(runs) > 0 && runs[0].Status == domainworkflows.RunPaused && (runs[0].PauseReason == "delegated" || runs[0].PauseReason == "waiting") && !a.isActive(runs[0].ID)
+}
+
+// A team decision permits only a read-only shadow judge to pass it. Ordinary
+// queued work continues to wait for the user's answer.
+func (a *Service) teamDecisionYieldsToJudge(task domaintasks.Task) bool {
+	if task.Status != domaintasks.StatusPaused || (task.WorkflowID != "team_goal" && !strings.HasPrefix(task.WorkflowID, "team-goal-")) {
+		return false
+	}
+	runs, err := a.ListRunsByTask(context.Background(), task.ID)
+	return err == nil && len(runs) > 0 && runs[0].Status == domainworkflows.RunPaused && runs[0].PauseReason == domainworkflows.PauseReasonAskHuman && !a.isActive(runs[0].ID)
 }

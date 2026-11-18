@@ -1,0 +1,94 @@
+// Package team models durable goals and recurring work above workflow runs.
+package team
+
+import (
+	"errors"
+	"strings"
+	"time"
+)
+
+const MaxAutomaticWakes = 6
+
+type Job struct {
+	RepairTaskID     string    `json:"repairTaskId,omitempty"`
+	RepairAttempt    string    `json:"repairAttempt,omitempty"`
+	JudgeDecisionID  string    `json:"judgeDecisionId,omitempty"`
+	Context          string    `json:"-"`
+	Model            string    `json:"model,omitempty"`
+	MemberID         string    `json:"memberId,omitempty"`
+	ParentID         string    `json:"parentId,omitempty"`
+	Depth            int       `json:"depth,omitempty"`
+	ProcessedReports []string  `json:"processedReports,omitempty"`
+	DispatchedAt     time.Time `json:"dispatchedAt,omitempty"`
+	ChildrenRound    int       `json:"childrenRound,omitempty"`
+
+	WakeCount       int         `json:"wakeCount,omitempty"`
+	NextCheck       time.Time   `json:"nextCheck,omitempty"`
+	WaitChecks      int         `json:"waitChecks,omitempty"`
+	ID              string      `json:"id"`
+	Title           string      `json:"title"`
+	Prompt          string      `json:"prompt"`
+	WorkspaceID     string      `json:"workspaceId"`
+	WorkflowID      string      `json:"workflowId"`
+	Harness         string      `json:"harness"`
+	Sandbox         string      `json:"sandbox"`
+	IntervalMinutes int         `json:"intervalMinutes"`
+	Enabled         bool        `json:"enabled"`
+	NextRun         time.Time   `json:"nextRun"`
+	CreatedAt       time.Time   `json:"createdAt"`
+	TaskID          string      `json:"taskId,omitempty"`
+	RunID           string      `json:"runId,omitempty"`
+	Status          string      `json:"status"`
+	Summary         string      `json:"summary,omitempty"`
+	Error           string      `json:"error,omitempty"`
+	Runs            int         `json:"runs"`
+	History         []Execution `json:"history,omitempty"`
+}
+
+type Execution struct {
+	TaskID    string    `json:"taskId"`
+	StartedAt time.Time `json:"startedAt"`
+}
+
+type ChannelPost struct {
+	WorkspaceID string    `json:"workspaceId"`
+	Text        string    `json:"text"`
+	At          time.Time `json:"at"`
+}
+type State struct {
+	ReportWeek   string                    `json:"reportWeek,omitempty"`
+	Posts        []ChannelPost             `json:"posts,omitempty"`
+	Daily        map[string]map[string]int `json:"daily,omitempty"`
+	AutoRepair   bool                      `json:"autoRepair,omitempty"`
+	JudgeEnabled bool                      `json:"judgeEnabled"`
+	Autonomy     string                    `json:"autonomy,omitempty"`
+	MaxActive    int                       `json:"maxActive,omitempty"`
+	Members      []Member                  `json:"members,omitempty"`
+	Memories     []Memory                  `json:"memories,omitempty"`
+	Decisions    []Decision                `json:"decisions,omitempty"`
+	Audit        []Audit                   `json:"audit,omitempty"`
+
+	Version int   `json:"version"`
+	Paused  bool  `json:"paused"`
+	Jobs    []Job `json:"jobs"`
+}
+
+func Validate(j Job) error {
+	if strings.TrimSpace(j.Title) == "" || strings.TrimSpace(j.Prompt) == "" || j.WorkspaceID == "" || j.WorkflowID == "" {
+		return errors.New("请填写目标名称、任务说明并选择项目和工作流")
+	}
+	if len([]rune(j.Title)) > 160 || len(j.Prompt) > 100000 {
+		return errors.New("目标名称或任务说明过长")
+	}
+	if j.IntervalMinutes != 0 && (j.IntervalMinutes < 5 || j.IntervalMinutes > 525600) {
+		return errors.New("例行间隔应在 5 分钟到 365 天之间")
+	}
+	if j.Sandbox != "read-only" && j.Sandbox != "workspace-write" {
+		return errors.New("自主团队仅支持只读或工作区读写权限")
+	}
+	return nil
+}
+
+func Busy(status string) bool {
+	return status == "delegated" || status == "input" || status == "waiting" || status == "dispatching" || status == "ready" || status == "queued" || status == "running" || status == "paused"
+}

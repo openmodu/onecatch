@@ -1,0 +1,381 @@
+// Package team schedules goals without owning agent processes or UI state.
+package team
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"time"
+
+	domain "github.com/openmodu/onecatch/internal/domain/team"
+)
+
+type Repository interface {
+	Lock(context.Context) (func(), error)
+	Load() (domain.State, error)
+	Save(domain.State) error
+}
+type Observation struct {
+	Status, RunID, Summary string
+	Reports                []domain.ReportEvent
+}
+type Executor interface {
+	Resume(context.Context, string, string) error
+	PollWait(context.Context, string) (bool, error)
+	Validate(context.Context, domain.Job) error
+	Prepare(context.Context, domain.Job) (string, error)
+	Dispatch(context.Context, string) error
+	Inspect(context.Context, string) (Observation, error)
+}
+type Usecase struct {
+	repo     Repository
+	executor Executor
+	now      func() time.Time
+}
+
+func New(repo Repository, executor Executor) *Usecase {
+	return &Usecase{repo: repo, executor: executor, now: time.Now}
+}
+func (u *Usecase) Snapshot(ctx context.Context) (domain.State, error) {
+	release, err := u.repo.Lock(ctx)
+	if err != nil {
+		return domain.State{}, err
+	}
+	defer release()
+	return u.repo.Load()
+}
+func (u *Usecase) change(ctx context.Context, fn func(*domain.State) error) error {
+	release, err := u.repo.Lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	s, err := u.repo.Load()
+	if err != nil {
+		return err
+	}
+	if err = fn(&s); err != nil {
+		return err
+	}
+	return u.repo.Save(s)
+}
+func (u *Usecase) Add(ctx context.Context, j domain.Job) (domain.Job, error) {
+	if err := domain.Validate(j); err != nil {
+		return domain.Job{}, err
+	}
+	if err := u.executor.Validate(ctx, j); err != nil {
+		return domain.Job{}, err
+	}
+	var b [12]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return domain.Job{}, err
+	}
+	j = domain.Job{ID: "team_" + hex.EncodeToString(b[:]), Title: j.Title, Prompt: j.Prompt, WorkspaceID: j.WorkspaceID, WorkflowID: j.WorkflowID, Harness: j.Harness, MemberID: j.MemberID, Sandbox: j.Sandbox, IntervalMinutes: j.IntervalMinutes, Enabled: true, NextRun: u.now().UTC(), CreatedAt: u.now().UTC(), Status: "scheduled"}
+	err := u.change(ctx, func(s *domain.State) error {
+		if len(s.Jobs) >= 2000 {
+			return errors.New("目标已达 2000 条，请整理历史目标")
+		}
+		if err := validateMember(*s, j); err != nil {
+			return err
+		}
+		s.Jobs = append([]domain.Job{j}, s.Jobs...)
+		u.audit(s, "goal.created", j.ID, j.Title)
+		return nil
+	})
+	return j, err
+}
+
+// Pausing scheduling never cancels work already handed to the workflow engine.
+func (u *Usecase) Pause(ctx context.Context, paused bool) error {
+	return u.change(ctx, func(s *domain.State) error { s.Paused = paused; return nil })
+}
+func (u *Usecase) Action(ctx context.Context, id, action string) error {
+	return u.change(ctx, func(s *domain.State) error {
+		for i := range s.Jobs {
+			j := &s.Jobs[i]
+			if j.ID != id {
+				continue
+			}
+			// The workbench may have resumed a run since the last polling pass.
+			// Re-read it before accepting a second dispatch or removing its goal.
+			if j.TaskID != "" && (action == "run" || action == "delete") {
+				observed, err := u.executor.Inspect(ctx, j.TaskID)
+				if err == nil && (domain.Busy(observed.Status) || action == "run" && observed.Status == "failed") {
+					return errors.New("关联任务仍在运行或等待处理，请先打开对话处理")
+				}
+				if err != nil && action == "run" {
+					return err
+				}
+			}
+			switch action {
+			case "approve":
+				if j.Status != "proposed" {
+					return errors.New("此目标不是待批准提案")
+				}
+				j.Status = "scheduled"
+				u.audit(s, "task.approved", j.ID, j.Title)
+			case "reject":
+				if j.Status != "proposed" {
+					return errors.New("此目标不是待批准提案")
+				}
+				j.Status = "rejected"
+				j.Enabled = false
+				u.audit(s, "task.rejected", j.ID, j.Title)
+			case "disable":
+				j.Enabled = false
+			case "enable":
+				j.Enabled = true
+				j.WakeCount = 0
+				j.NextCheck = time.Time{}
+			case "run":
+				if domain.Busy(j.Status) || j.Status == "failed" {
+					return errors.New("当前任务尚未结束，请先处理已有运行")
+				}
+				j.Enabled = true
+				j.NextRun = u.now().UTC()
+				j.Status = "scheduled"
+				j.Error = ""
+			case "delete":
+				for _, parent := range s.Jobs {
+					if parent.ID == j.ParentID && (domain.Busy(parent.Status) || pendingChildren(*s, parent)) {
+						return errors.New("父目标仍在等待子任务，请保留记录；可拒绝未批准的提案")
+					}
+				}
+				if domain.Busy(j.Status) {
+					return errors.New("请先结束当前任务，再删除目标")
+				}
+				s.Jobs = append(s.Jobs[:i], s.Jobs[i+1:]...)
+			default:
+				return errors.New("unknown team action")
+			}
+			return nil
+		}
+		return errors.New("目标不存在")
+	})
+}
+
+// Tick persists a dispatch reservation before any side effects. A crash in the
+// creation window is surfaced for human recovery, never retried blindly.
+// Holding the repository lock prevents another desktop from dispatching a copy.
+func (u *Usecase) Tick(ctx context.Context) error {
+	release, err := u.repo.Lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	s, err := u.repo.Load()
+	if err != nil {
+		return err
+	}
+	dirty := u.reviewCalendar(&s)
+	limit := s.MaxActive
+	if limit < 1 {
+		limit = 2
+	}
+	capacityChecked := false
+	count := len(s.Jobs)
+	for i := 0; i < count; i++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		j := &s.Jobs[i]
+		if j.Status == "dispatching" {
+			j.Status = "attention"
+			j.Error = "上次派发被中断。请检查工作台已有任务，确认没有重复执行后再运行。"
+			dirty = true
+		}
+		if j.TaskID != "" && j.Status != "scheduled" {
+			o, e := u.executor.Inspect(ctx, j.TaskID)
+			if e != nil {
+				if j.Error != e.Error() {
+					j.Error = e.Error()
+					j.Status = "attention"
+					dirty = true
+				}
+				continue
+			}
+			for d := range s.Decisions {
+				decision := &s.Decisions[d]
+				if decision.TaskID != j.TaskID || decision.Applied || decision.Closed {
+					continue
+				}
+				present := false
+				for _, r := range o.Reports {
+					if r.Key == decision.ReportKey && r.Verdict == "ask_human" {
+						present = true
+						break
+					}
+				}
+				if !present {
+					decision.Closed = true
+					dirty = true
+				}
+			}
+			if u.reconcileReports(&s, i, o.Reports) {
+				dirty = true
+				j = &s.Jobs[i]
+			}
+			// A ready task after interrupted dispatch is not automatically authorized.
+			if j.Status == "attention" && o.Status == "ready" {
+				continue
+			}
+			if j.Status != o.Status || j.RunID != o.RunID || j.Summary != o.Summary {
+				if j.Status != o.Status {
+					u.audit(&s, "task."+o.Status, j.ID, j.Title)
+				}
+				j.Status = o.Status
+				j.RunID = o.RunID
+				j.Summary = o.Summary
+				j.Error = ""
+				dirty = true
+			}
+		}
+		if s.AutoRepair && !s.Paused && j.Enabled && j.Status == "failed" && j.RepairAttempt == "" {
+			if err := u.repair(ctx, &s, i); err != nil {
+				j.Error = err.Error()
+				dirty = true
+			}
+		}
+		if j.Status == "delegated" && !s.Paused && j.Enabled && !j.NextCheck.After(u.now()) {
+			ready, summary := u.childrenReady(s, *j)
+			if ready && j.WakeCount >= domain.MaxAutomaticWakes {
+				if j.Error != "自动汇总已达 6 次，请打开对话检查" {
+					j.Error = "自动汇总已达 6 次，请打开对话检查"
+					dirty = true
+				}
+				continue
+			}
+			if ready {
+				if err := u.repo.Save(s); err != nil {
+					return err
+				}
+				err := u.executor.Resume(ctx, j.TaskID, "子任务已结束，请检查成果并汇总。未执行的子任务不代表成功：\n"+summary)
+				if err != nil {
+					j.Error = err.Error()
+				} else {
+					j.Status = "running"
+					j.WakeCount++
+					j.Error = ""
+				}
+				j.NextCheck = u.now().UTC().Add(time.Minute)
+				dirty = true
+			}
+		}
+		if j.Status == "waiting" && !s.Paused && j.Enabled && !j.NextCheck.After(u.now()) {
+			if j.WakeCount >= domain.MaxAutomaticWakes {
+				message := "自动唤醒已达 6 次，请打开对话检查进展。停用后重新启用可重置次数。"
+				if j.Error != message {
+					j.Error = message
+					dirty = true
+				}
+				continue
+			}
+			if err := u.executor.Validate(ctx, *j); err != nil {
+				j.Error = err.Error()
+				j.NextCheck = u.now().UTC().Add(5 * time.Minute)
+				dirty = true
+				continue
+			}
+			resumed, err := u.executor.PollWait(ctx, j.TaskID)
+			if err != nil {
+				j.Error = err.Error()
+			} else {
+				j.Error = ""
+			}
+			if resumed {
+				j.Status = "running"
+				j.WakeCount++
+				j.WaitChecks = 0
+			} else {
+				j.WaitChecks++
+			}
+			minutes := 5 * (1 << min(3, max(0, j.WaitChecks-1)))
+			j.NextCheck = u.now().UTC().Add(time.Duration(minutes) * time.Minute)
+			dirty = true
+		}
+		due := j.Status == "scheduled" || j.Status == "completed" && j.IntervalMinutes > 0
+		if s.Paused || !j.Enabled || !due || j.NextRun.After(u.now()) || pendingChildren(s, *j) {
+			continue
+		}
+		active := 0
+		for _, other := range s.Jobs {
+			if other.Status == "running" || other.Status == "queued" || other.Status == "input" || other.Status == "dispatching" {
+				active++
+			}
+		}
+		if !capacityChecked {
+			if host, ok := u.executor.(interface{ Capacity(int) int }); ok {
+				limit = host.Capacity(limit)
+			}
+			capacityChecked = true
+		}
+		if active >= limit {
+			continue
+		}
+		if err := validateMember(s, *j); err != nil {
+			j.Status = "attention"
+			j.Error = err.Error()
+			dirty = true
+			continue
+		}
+		// Revalidate current definitions and permissions, not only the saved form.
+		if err := u.executor.Validate(ctx, *j); err != nil {
+			j.Status = "attention"
+			j.Error = err.Error()
+			dirty = true
+			continue
+		}
+		j.RepairAttempt = ""
+		j.RepairTaskID = ""
+		j.Status = "dispatching"
+		j.TaskID = ""
+		j.RunID = ""
+		j.Error = ""
+		j.Summary = ""
+		j.WaitChecks = 0
+		j.WakeCount = 0
+		j.NextCheck = time.Time{}
+		if err := u.repo.Save(s); err != nil {
+			return err
+		}
+		prepared := executionContext(s, *j)
+		taskID, e := u.executor.Prepare(ctx, prepared)
+		if e != nil {
+			j.Status = "attention"
+			j.Error = e.Error()
+			dirty = true
+			continue
+		}
+		j.TaskID = taskID
+		j.Runs++
+		j.DispatchedAt = u.now().UTC()
+		j.History = append([]domain.Execution{{TaskID: taskID, StartedAt: u.now().UTC()}}, j.History...)
+		if len(j.History) > 20 {
+			j.History = j.History[:20]
+		}
+		j.NextRun = u.now().UTC().Add(time.Duration(j.IntervalMinutes) * time.Minute)
+		if err := u.repo.Save(s); err != nil {
+			return fmt.Errorf("任务已创建但关联保存失败: %w", err)
+		}
+		if e = u.executor.Dispatch(ctx, taskID); e != nil {
+			j.Status = "attention"
+			j.Error = e.Error()
+		} else {
+			j.Status = "queued"
+			u.audit(&s, "task.dispatched", j.ID, j.Title+" → "+taskID)
+		}
+		dirty = true
+		// Persist each dispatch before considering the next job.
+		if err := u.repo.Save(s); err != nil {
+			return err
+		}
+	}
+	if dirty {
+		if err := u.repo.Save(s); err != nil {
+			return err
+		}
+	}
+	return u.repeatDecisions(ctx, &s)
+}

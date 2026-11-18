@@ -38,6 +38,9 @@ func (a *app) sidebar(cx *el.Context) el.Element {
 }
 
 func (a *app) sidebarPanel(cx *el.Context, height float32, peek bool) el.Element {
+	if a.ui.Preferences.Mode == "team" {
+		return a.teamSidebar(cx, height, peek)
+	}
 	if a.ui.SidebarExpanded == nil {
 		a.ui.SidebarExpanded = map[string]bool{}
 	}
@@ -270,14 +273,19 @@ func (a *app) sidebarPanelHeader(cx *el.Context, peek bool) el.Element {
 	}
 	toolbar.Child(iconAction(cx, id, label, icon, a.toggleSidebar, false), dragArea(cx, el.Div().Grow().HFull()))
 	title.Child(toolbar)
+	header := el.Div().Gap(8)
+	if !usesDesktopHeader(runtime.GOOS) {
+		header.Child(title)
+	}
+	header.Child(a.modeSwitcher(cx))
+	if a.ui.Preferences.Mode == "team" {
+		return header
+	}
 	// Status filtering sits beside the search it narrows.
 	search := el.Div().Row().Items(el.Center).Gap(4).Child(a.sidebarSearch(cx), a.ui.Filters.Render(cx))
 	// Match Sidebar's 10dp section-heading inset inside its outer padding.
 	heading := el.Div().Row().Items(el.Center).H(el.Dp(28)).Pl(10).Child(el.Text(uiText("项目管理")).TextSize(theme.TextSm).TextColor(theme.Muted).Weight(sectionTitleWeight))
-	if usesDesktopHeader(runtime.GOOS) {
-		return el.Div().Gap(8).Child(search, heading)
-	}
-	return el.Div().Gap(8).Child(title, search, heading)
+	return header.Child(search, heading)
 }
 
 // sidebarSearch opens the shared search palette without filtering the sidebar.

@@ -165,7 +165,7 @@ func (a *app) Render(cx *el.Context) el.Element {
 	if !a.sidebarCollapsed(cx) {
 		root.Child(a.sidebar(cx), a.sidebarSeam(cx))
 	}
-	if !((a.workbench.Visible && a.workbench.Maximized || a.terminal.Open && a.terminal.Maximized) && a.page == "" || a.page == "skills" && a.skills.Visible && a.skills.Maximized) {
+	if a.teamHome() || !((a.workbench.Visible && a.workbench.Maximized || a.terminal.Open && a.terminal.Maximized) && a.page == "" || a.page == "skills" && a.skills.Visible && a.skills.Maximized) {
 		center := el.Div().Grow().W(el.Dp(0)).HFull().Decorate(func(gtx core.C, draw func()) {
 			defer clip.Rect(image.Rectangle{Max: gtx.Constraints.Max}).Push(gtx.Ops).Pop()
 			draw()
@@ -173,22 +173,22 @@ func (a *app) Render(cx *el.Context) el.Element {
 		if !usesDesktopHeader(runtime.GOOS) {
 			center.Child(a.header(cx))
 		}
-		if a.page != "" && a.page != "skills" || !a.terminal.Open || !a.terminal.Maximized {
+		if a.teamHome() || a.page != "" && a.page != "skills" || !a.terminal.Open || !a.terminal.Maximized {
 			center.Child(a.content(cx))
 		}
-		if a.page == "skills" && a.terminal.Open {
+		if !a.teamHome() && a.page == "skills" && a.terminal.Open {
 			center.Child(a.terminalDock(cx))
 		}
 		root.Child(center)
 	}
-	if a.page == "" {
+	if !a.teamHome() && a.page == "" {
 		if a.terminal.Open {
 			root.Child(a.inspectorSeam(cx), a.sidePanelCard(cx, a.terminalDock(cx)))
 		} else if a.workbench.Visible {
 			root.Child(a.inspectorSeam(cx), a.sidePanelCard(cx, a.inspector(cx)))
 		}
 	}
-	if a.page == "skills" && a.skills.Visible {
+	if !a.teamHome() && a.page == "skills" && a.skills.Visible {
 		root.Child(a.skillResizeSeam("skill-inspector-resize", "调整 Skills 检查面板宽度", &a.skills.Width, 280, 820, true), a.skillInspector(cx))
 	}
 	root.Child(peekTrigger)
@@ -214,8 +214,11 @@ func (a *app) headerForPlatform(cx *el.Context, platform string) el.Element {
 	if a.page == "skills" {
 		title = "Skills 管理"
 	}
+	if a.teamHome() {
+		title = "自主团队"
+	}
 	left := el.Div().Row().Items(el.Center).Gap(10).Grow().HFull().Child(uiassets.Outline(cx, kit.IconFolder, 18, theme.Muted))
-	if a.task != nil && a.page == "" {
+	if !a.teamHome() && a.task != nil && a.page == "" {
 		category := a.task.Category
 		if category == "" || category == "other" {
 			category = "其他"
@@ -244,7 +247,8 @@ func (a *app) headerForPlatform(cx *el.Context, platform string) el.Element {
 		} else {
 			leading.W(el.Dp(a.sidebarWidth(cx))).Bg(sidebarColor)
 		}
-		leading.Child(a.windowsApplicationMenu(cx), iconAction(cx, id, label, "panel-left", a.toggleSidebar, false))
+		leading.Child(a.windowsApplicationMenu(cx))
+		leading.Child(iconAction(cx, id, label, "panel-left", a.toggleSidebar, false))
 		bar.Child(leading)
 		if !a.sidebarCollapsed(cx) {
 			bar.Child(el.Div().ID("windows-sidebar-header-seam").W(el.Dp(1)).HFull().Bg(seamColor).NoShrink())
@@ -252,17 +256,20 @@ func (a *app) headerForPlatform(cx *el.Context, platform string) el.Element {
 		left.Pl(18)
 	}
 	bar.Child(left)
-	if a.page == "" || a.page == "skills" {
+	if a.ui.Preferences.Mode == "team" && a.team.detail {
+		bar.Child(button("团队首页", func() { a.team.detail = false; a.loadTeam() }, kit.ButtonGhost).ID("team-home").Render(cx))
+	}
+	if !a.teamHome() && (a.page == "" || a.page == "skills") {
 		bar.Child(iconAction(cx, "toggle-terminal", "Terminal", "terminal", a.toggleTerminal, a.terminal.Open))
 	}
-	if a.page == "" {
+	if !a.teamHome() && a.page == "" {
 		bar.Child(
 			iconAction(cx, "show-changes", "Changes", "square-diff", func() { a.toggleInspector("review") }, a.workbench.Visible && a.workbench.Tab == "review"),
 			iconAction(cx, "show-files", "Files", "folder", func() { a.toggleInspector("files") }, a.workbench.Visible && a.workbench.Tab == "files"),
 			a.headerMore(cx),
 		)
 	}
-	if a.page == "skills" && !a.skills.Visible {
+	if !a.teamHome() && a.page == "skills" && !a.skills.Visible {
 		bar.Child(iconAction(cx, "show-skill-inspector", "展开检查面板", "panel-right-open", func() { a.openSkillInspector(a.skills.Tab) }, false))
 	}
 	if usesDesktopHeader(platform) {
@@ -272,6 +279,9 @@ func (a *app) headerForPlatform(cx *el.Context, platform string) el.Element {
 }
 
 func (a *app) content(cx *el.Context) el.Element {
+	if a.teamHome() {
+		return a.teamPage(cx)
+	}
 	switch a.page {
 	case "templates":
 		return a.templatesPage(cx)

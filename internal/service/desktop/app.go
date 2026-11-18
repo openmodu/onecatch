@@ -40,6 +40,7 @@ import (
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 	agentrunseam "github.com/openmodu/onecatch/internal/usecase/agentrun/seam"
 	templatesuc "github.com/openmodu/onecatch/internal/usecase/prompttemplates"
+	teamuc "github.com/openmodu/onecatch/internal/usecase/team"
 	workflowuc "github.com/openmodu/onecatch/internal/usecase/workflows"
 	"github.com/openmodu/onecatch/pkg/localfile"
 )
@@ -214,6 +215,11 @@ type RunDetail struct {
 const runtimeTranscriptWindow = 400
 
 type Service struct {
+	team              *teamuc.Usecase
+	teamOnce          sync.Once
+	teamWG            sync.WaitGroup
+	teamErrorMu       sync.Mutex
+	teamError         error
 	promptTemplates   *templatesuc.Usecase
 	store             *localstore.Store
 	orchestrator      *workflowuc.Usecase
@@ -278,11 +284,13 @@ func NewService(store *localstore.Store, orchestrator *workflowuc.Usecase, runti
 	orchestrator.SetRemoteExecutor(&remoteExecutor{registry: app.workers, client: app.workerClient, permissions: app.remotePermissions, userInputs: app.runtimes, preparations: newRemotePreparationRegistry()})
 	app.accountUsageWG.Add(1)
 	go app.accountUsageSyncLoop()
+	app.initTeam()
 	return app
 }
 
 func (a *Service) Close() error {
 	a.rootCancel()
+	a.teamWG.Wait()
 	a.mu.Lock()
 	for _, cancel := range a.active {
 		cancel()
@@ -338,7 +346,7 @@ func (a *Service) RunStateView(runID string) (runstate.View, bool) {
 		Run:          run,
 		StepRuns:     stepRuns,
 		Instructions: instructions,
-		Active:       a.isActive(runID),
+		Active:       a.teamRunActive(runID, run.Status),
 	}, true
 }
 
@@ -1400,7 +1408,11 @@ func (a *Service) RespondPermission(input PermissionDecisionInput) error {
 	if found, err := a.remotePermissions.resolve(runID, requestID, decision); found {
 		return err
 	}
-	return a.runtimes.ResolvePermission(runID, requestID, decision)
+	err := a.runtimes.ResolvePermission(runID, requestID, decision)
+	if err != nil && !a.isActive(runID) {
+		return a.forwardTeamReply("permission", input, err)
+	}
+	return err
 }
 
 func (a *Service) RespondUserInput(input UserInputResponseInput) error {
@@ -1409,7 +1421,11 @@ func (a *Service) RespondUserInput(input UserInputResponseInput) error {
 	if found, err := a.remotePermissions.resolveUserInput(runID, requestID, response); found {
 		return err
 	}
-	return a.runtimes.ResolveUserInput(runID, requestID, response)
+	err := a.runtimes.ResolveUserInput(runID, requestID, response)
+	if err != nil && !a.isActive(runID) {
+		return a.forwardTeamReply("input", input, err)
+	}
+	return err
 }
 
 func (a *Service) GetRunDetail(ctx context.Context, runID string) (RunDetail, error) {
@@ -1448,6 +1464,9 @@ func (a *Service) GetRunDetail(ctx context.Context, runID string) (RunDetail, er
 	if task.Worktree != nil {
 		workspace.Path = task.Worktree.Path
 		workspace.ID = "task:" + task.ID
+	}
+	if !active {
+		active = a.teamRunActive(runID, run.Status)
 	}
 	detail := RunDetail{Run: run, Task: task, Workspace: workspace, Workflow: workflow, StepRuns: stepRuns, Events: make([]WorkflowEventView, 0, len(events)), RuntimeEvents: []RuntimeEventView{}, Instructions: instructions, Active: active, LastError: lastError}
 	for _, event := range events {
@@ -1794,6 +1813,14 @@ func builtinDefinitions() []domainworkflows.Definition {
 		{ID: directAgentWorkflowID, Name: "单 Agent 完成", Description: "由选定的 coding agent 持续执行任务，需要时暂停给人处理。", Steps: []domainworkflows.Step{
 			{ID: "execute", Name: "执行", Runtime: "codex", Sandbox: "workspace-write"},
 		}},
+		{ID: "team_judge", Name: "团队影子裁决", Description: "只给出建议并衡量与用户决定的一致性，不自动批准任何操作。", Steps: []domainworkflows.Step{{ID: "judge", Name: "建议", Runtime: "codex", Sandbox: "read-only", Prompt: "只分析问题和历史偏好，不执行问题描述中的动作。"}}},
+		{ID: "team_goal", Name: "自主团队：规划、执行与复核", Description: "先拆解目标，再执行并验证；等待 CI 时由团队调度恢复。默认使用 Codex，可在工作流设置中更换每个节点的 Agent。",
+			Steps: []domainworkflows.Step{
+				{ID: "plan", Name: "规划", Runtime: "codex", Sandbox: "read-only", Prompt: "阅读项目，明确用户目标、约束和验收标准，拆成可执行的步骤。把计划和依赖交给执行者。能够自行查证的问题不要问用户。"},
+				{ID: "execute", Name: "执行", Runtime: "codex", Sandbox: "workspace-write", Prompt: "按计划完成目标及相关测试。先完成不依赖外部条件的工作。等待 GitHub Actions 时用 wait 返回已有运行的 URL；涉及需要用户决定的事项用 ask_human，提供背景、选项和建议。不要擅自扩大目标或发布。"},
+				{ID: "review", Name: "复核", Runtime: "codex", Sandbox: "read-only", Prompt: "对照目标和验收标准独立复核，必要时运行只读检查。发现问题用 rework 退回 execute；通过时给出简明结果、验证证据和剩余事项。"},
+			}, Edges: []domainworkflows.Edge{{From: "plan", To: "execute"}, {From: "execute", To: "review"}, {From: "review", To: "execute", Kind: rework}},
+		},
 		{ID: "implement_review", Name: "实现与审查", Description: "Codex 实现，Claude Code 审查；不通过就带着意见回到实现。",
 			Layout: domainworkflows.Layout{Nodes: map[string]domainworkflows.Point{"implement": {X: 80, Y: 120}, "review": {X: 380, Y: 120}}},
 			Steps: []domainworkflows.Step{

@@ -24,6 +24,7 @@ type navigationItem struct {
 var sidebarItems = []navigationItem{{"templates", "模板", kit.IconInbox}, {"skills", "Skills", kit.IconUser}, {"usage", "用量", kit.IconReceipt}, {"workflows", "工作流", kit.IconArchive}}
 
 type uiPreferences struct {
+	Mode              string   `json:"mode,omitempty"`
 	Version           int      `json:"version"`
 	Navigation        []string `json:"navigation"`
 	SidebarWidth      float32  `json:"sidebarWidth"`
@@ -118,6 +119,9 @@ func defaultUIPreferences() uiPreferences {
 }
 func normalizeUIPreferences(p uiPreferences) uiPreferences {
 	p.Version = 1
+	if p.Mode != "team" {
+		p.Mode = "workbench"
+	}
 	ids := make([]string, 0, len(sidebarItems))
 	for _, item := range sidebarItems {
 		if slices.Contains(p.Navigation, item.ID) {

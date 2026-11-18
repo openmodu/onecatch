@@ -272,6 +272,13 @@ func (r *RuntimeRegistry) Run(ctx context.Context, request agentrun.Request, sin
 	if request.Environment == nil {
 		request.Environment = allowedEnvironment(allowlist)
 	}
+	if request.TeamProfile {
+		env, err := r.teamEnvironment(ctx, request)
+		if err != nil {
+			return agentrun.Result{}, err
+		}
+		request.Environment = env
+	}
 	if request.Runtime == agentrun.RuntimeModu {
 		provider := runtimeSettings.Provider
 		if request.Provider != "" {
@@ -294,7 +301,9 @@ func (r *RuntimeRegistry) Run(ctx context.Context, request agentrun.Request, sin
 			return r.awaitUserInput(ctx, runID, stepRunID, input)
 		}
 	}
-	return engine.Run(ctx, request, r.userInputSink(ctx, request, sink))
+	result, err := engine.Run(ctx, request, r.userInputSink(ctx, request, sink))
+	r.noteTeamAccountFailure(request, err)
+	return result, err
 }
 
 func (r *RuntimeRegistry) userInputSink(ctx context.Context, request agentrun.Request, sink agentrun.Sink) agentrun.Sink {
