@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | `app` | 启动装配、原生界面、用户交互、进程角色 | 按钮、窗口、菜单、页面、启动参数 |
 | `service` | 向客户端提供完整功能，管理运行期资源 | 创建任务、继续执行、取消运行、事件订阅、远端连接 |
-| `usecase` | 业务流程与执行能力 | 工作流调度、Agent 协议适配、模板展开与保存规则 |
+| `usecase` | 业务流程与执行能力 | 工作流调度、Agent 协议适配 |
 | `domain` | 业务对象和不依赖 UI 的规则 | Task、Workflow、状态、校验、Harness 目录 |
 | `repo` | 持久化及外部状态访问 | 本地 JSON/JSONL、Git、工作区锁 |
 | `platform` | 与业务无关的系统能力 | 进程、SSH、SFTP、局域网发现、版本信息 |
@@ -26,12 +26,10 @@ flowchart TD
     Boot --> Worker[app/worker：远端执行进程]
     UI --> Desktop[service/desktop：桌面功能入口]
     Desktop --> Workflow[usecase/workflows：工作流调度]
-    Desktop --> Templates[usecase/prompttemplates：模板规则]
     Workflow --> Agent[usecase/agentrun：运行时适配]
     Worker --> WS[service/worker：Worker 协议和任务]
     WS --> Agent
     Workflow --> Port[用例定义的仓库接口]
-    Templates --> Port
     Port -.由装配注入实现.-> Repo[repo：本地文件、Git、锁]
 ```
 
@@ -66,7 +64,6 @@ usecase 定义自己需要的仓库接口，repo 实现接口，装配代码负�
 | 文件浏览、差异和审查 | `files_panel.go`、`git_review*.go` |
 | 终端显示与输入 | `terminalview/screen.go`、`terminal_views.go` |
 | 设置与本地界面偏好 | `settings*.go`、`navigation.go` |
-| 模板库界面 | `library.go`；模板语言和文件格式已移出 UI |
 
 折叠、选区、可见行缓存、DAG 拖动坐标、终端光标等属于界面状态，应留在 UI。调用 domain 校验来及时展示错误也合理，但后端必须独立校验，不能依赖用户一定经过某个按钮。
 
@@ -79,7 +76,6 @@ usecase 定义自己需要的仓库接口，repo 实现接口，装配代码负�
 | `workspaces` | 本地或远程工作区、Git 状态等信息 |
 | `settings` | 配置结构、默认值、归一化和校验 |
 | `harnesses` | 支持哪些 Agent CLI/SDK，及其能力目录 |
-| `prompttemplates` | 指令模板和模板库版本；不包含文件读写或界面控件 |
 
 Task 是要做的事情，Workflow 是怎么做，Run 是某次执行，StepRun 是其中某个节点的一次执行。一个任务可能有多次执行，不能把 Task ID、Run ID 和 Agent 会话 ID 混用。
 
@@ -90,7 +86,6 @@ Task 是要做的事情，Workflow 是怎么做，Run 是某次执行，StepRun 
 | `workflows` | 工作流执行、并行调度、暂停继续、返工、运行事件；先读 `usecase.go` 和 `scheduler.go` |
 | `agentrun` | 对不同 Agent 的统一请求、事件和结果；包含 Codex、Claude、Modu 等适配器 |
 | `agentrun/seam` | 运行环境适配，包括远程文件／命令访问和协议衔接；不是桌面 UI |
-| `prompttemplates` | 模板变量与引用展开、长度和循环校验、内置模板、自定义模板编辑流程 |
 
 `agentrun` 目前既有公共契约，也有启动进程和协议解析等实现。以后按 runtime 拆包时，应先抽出稳定的请求／事件契约，再移动适配器，避免 UI 为了引用事件类型而依赖整个执行实现。
 
@@ -123,7 +118,6 @@ Task 是要做的事情，Workflow 是怎么做，Run 是某次执行，StepRun 
 | `settings` | 设置持久化与旧格式兼容 |
 | `git` | Git 仓库状态和操作 |
 | `workspacelock` | 防止冲突执行的工作区锁 |
-| `prompttemplates` | 自定义模板 JSON、版本冲突检查和原子替换 |
 
 原来的 `repo/store/local` 已扁平化为 `repo/localstore`，数据目录和文件格式不变。此前删除的 SQL 连接和商城仓库装配不属于这套本地存储。
 
@@ -143,18 +137,6 @@ Task 是要做的事情，Workflow 是怎么做，Run 是某次执行，StepRun 
 
 ## UI 与后端的边界怎么落地
 
-本次拆分了模板库和任务消息提交两条调用链。模板库结构如下：
-
-```text
-app/keel/library.go                 编辑草稿、当前选项、预览、错误展示
-  → service/desktop/prompt_templates.go
-  → usecase/prompttemplates         模板语言、校验、库编辑规则
-  → Repository 接口
-  ← repo/prompttemplates            读取旧 JSON、冲突检测、原子保存
-```
-
-内置模板资源和原有模板引擎测试也移到了用例包。旧的 `keel-prompt-templates.json` 文件名和 version=1 格式保留，界面不再读取、编码或写入这个文件。保存仍携带版本令牌；冲突时保留编辑草稿。仓库实例内的版本检查与写入有互斥保护，原子替换不等于跨进程事务。
-
 任务消息提交统一经过 `service/desktop/run_messages.go` 的 `SubmitRunMessage`。服务读取自己的运行状态和已保存的工作流定义，决定排队、打断、恢复或投递到指定步骤；“消息已持久化但恢复失败”的结果也由服务返回，防止重复提交附件和正文。UI 保留 @ 输入解析、busy 状态和过期回调判断，不再通过界面上一帧的 Active 值选择后端操作。
 
 后续按以下顺序继续，完成一项就迁移相应测试，不做只改目录名的搬家：
@@ -171,7 +153,6 @@ app/keel/library.go                 编辑草稿、当前选项、预览、错�
 
 ```sh
 go test ./internal                                  # 依赖边界，不启动 UI
-go test ./internal/usecase/prompttemplates ./internal/repo/prompttemplates
 go test ./internal/service/desktop ./internal/app/keel
 go test ./...                                       # 全仓回归
 ```

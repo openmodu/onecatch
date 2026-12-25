@@ -26,12 +26,12 @@ func TestResponsiveComposerStaysSingleLine(t *testing.T) {
 			if !ok {
 				t.Fatal("missing send button")
 			}
-			template, ok := alignmentTextAtRow(router.AppendSemantics(nil), "模板", send)
+			access, ok := alignmentTextAtRow(router.AppendSemantics(nil), "完全访问", send)
 			if !ok {
-				t.Fatal("template and send button are not on the same row")
+				t.Fatal("access control and send button are not on the same row")
 			}
-			if template.Min.Y >= send.Max.Y || template.Max.Y <= send.Min.Y {
-				t.Fatalf("composer wrapped: send=%v template=%v", send, template)
+			if access.Min.Y >= send.Max.Y || access.Max.Y <= send.Min.Y {
+				t.Fatalf("composer wrapped: send=%v access=%v", send, access)
 			}
 			if a.ui.Preferences.SidebarWidth != 320 || a.ui.Preferences.Collapsed {
 				t.Fatal("responsive layout changed saved preferences")

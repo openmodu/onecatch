@@ -40,10 +40,10 @@ func TestNavigationHistoryBranching(t *testing.T) {
 func TestUIPreferencesRoundTripAndCorruption(t *testing.T) {
 	root := t.TempDir()
 	p, err := loadUIPreferences(root)
-	if err != nil || p.SidebarWidth != 244 || !reflect.DeepEqual(p.Navigation, []string{"templates", "skills"}) {
+	if err != nil || p.SidebarWidth != 244 || !reflect.DeepEqual(p.Navigation, []string{"skills"}) {
 		t.Fatalf("defaults: %+v %v", p, err)
 	}
-	p.Navigation = []string{"usage", "bogus", "usage", "templates"}
+	p.Navigation = []string{"usage", "bogus", "templates", "usage", "skills"}
 	p.SidebarWidth = 900
 	p.Theme = "dark"
 	p.Collapsed = true
@@ -51,7 +51,7 @@ func TestUIPreferencesRoundTripAndCorruption(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := loadUIPreferences(root)
-	if err != nil || got.SidebarWidth != 480 || !got.Collapsed || got.Theme != "dark" || !reflect.DeepEqual(got.Navigation, []string{"templates", "usage"}) {
+	if err != nil || got.SidebarWidth != 480 || !got.Collapsed || got.Theme != "dark" || !reflect.DeepEqual(got.Navigation, []string{"skills", "usage"}) {
 		t.Fatalf("round trip: %+v %v", got, err)
 	}
 	path := filepath.Join(root, "keel-ui.json")

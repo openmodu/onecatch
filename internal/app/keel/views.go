@@ -283,8 +283,6 @@ func (a *app) content(cx *el.Context) el.Element {
 		return a.teamPage(cx)
 	}
 	switch a.page {
-	case "templates":
-		return a.templatesPage(cx)
 	case "skills":
 		return a.skillsPage(cx)
 	case "usage":
@@ -376,7 +374,6 @@ func (a *app) composer(cx *el.Context) el.Element {
 		attachment := iconAction(cx, "attach-files", "添加附件", "paperclip", a.chooseAttachments, false)
 		controls.Child(attachment)
 	}
-	controls.Child(iconButton("模板", func() { a.goPage("templates") }, kit.ButtonGhost, kit.IconFile).Size(32).Compact(true).Render(cx))
 	controls.Child(a.executorPicker(cx))
 	if a.task != nil {
 		label := map[string]string{"full": "完全访问", "read-only": "只读访问", "workspace-write": "工作区访问"}[a.task.Sandbox]

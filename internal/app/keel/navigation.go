@@ -21,7 +21,7 @@ type navigationItem struct {
 	Icon      kit.IconName
 }
 
-var sidebarItems = []navigationItem{{"templates", "模板", kit.IconInbox}, {"skills", "Skills", kit.IconUser}, {"usage", "用量", kit.IconReceipt}, {"workflows", "工作流", kit.IconArchive}}
+var sidebarItems = []navigationItem{{"skills", "Skills", kit.IconUser}, {"usage", "用量", kit.IconReceipt}, {"workflows", "工作流", kit.IconArchive}}
 
 type uiPreferences struct {
 	Mode              string   `json:"mode,omitempty"`
@@ -115,7 +115,7 @@ type uiState struct {
 }
 
 func defaultUIPreferences() uiPreferences {
-	return uiPreferences{Version: 1, Navigation: []string{"templates", "skills"}, SidebarWidth: 244, Theme: "system", Accent: "forest"}
+	return uiPreferences{Version: 1, Navigation: []string{"skills"}, SidebarWidth: 244, Theme: "system", Accent: "forest"}
 }
 func normalizeUIPreferences(p uiPreferences) uiPreferences {
 	p.Version = 1

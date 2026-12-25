@@ -181,11 +181,6 @@ func TestRenderPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.ui.WorkflowSource = false
-	a.page = "templates"
-	a.library.Material = "func add(a,b int) int { return a+b }"
-	if err := window.Screenshot(el.Root(a), 1120, 760, filepath.Join(dir, "templates.png")); err != nil {
-		t.Fatal(err)
-	}
 	a.page = "skills"
 	a.library.Skills = []skillmanager.Skill{{Name: "review", Description: "审查项目中的改动，查找可验证的缺陷。"}}
 	a.library.SkillName = "review"

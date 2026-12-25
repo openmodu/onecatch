@@ -29,7 +29,6 @@ import (
 	"github.com/openmodu/onecatch/internal/platform/sshendpoint"
 	"github.com/openmodu/onecatch/internal/repo/git"
 	localstore "github.com/openmodu/onecatch/internal/repo/localstore"
-	templatesrepo "github.com/openmodu/onecatch/internal/repo/prompttemplates"
 	settingsrepo "github.com/openmodu/onecatch/internal/repo/settings"
 	repoworkflows "github.com/openmodu/onecatch/internal/repo/workflows"
 	"github.com/openmodu/onecatch/internal/repo/workspacelock"
@@ -39,7 +38,6 @@ import (
 	"github.com/openmodu/onecatch/internal/service/worker"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 	agentrunseam "github.com/openmodu/onecatch/internal/usecase/agentrun/seam"
-	templatesuc "github.com/openmodu/onecatch/internal/usecase/prompttemplates"
 	teamuc "github.com/openmodu/onecatch/internal/usecase/team"
 	workflowuc "github.com/openmodu/onecatch/internal/usecase/workflows"
 	"github.com/openmodu/onecatch/pkg/localfile"
@@ -220,7 +218,6 @@ type Service struct {
 	teamWG            sync.WaitGroup
 	teamErrorMu       sync.Mutex
 	teamError         error
-	promptTemplates   *templatesuc.Usecase
 	store             *localstore.Store
 	orchestrator      *workflowuc.Usecase
 	runtimes          *RuntimeRegistry
@@ -264,8 +261,7 @@ type Service struct {
 func NewService(store *localstore.Store, orchestrator *workflowuc.Usecase, runtimes *RuntimeRegistry, git *gitrepo.Inspector) *Service {
 	ctx, cancel := context.WithCancel(context.Background())
 	app := &Service{
-		promptTemplates: templatesuc.NewUsecase(templatesrepo.New(store.Data.Paths.Root)),
-		store:           store, orchestrator: orchestrator, runtimes: runtimes, git: git,
+		store: store, orchestrator: orchestrator, runtimes: runtimes, git: git,
 		rootCtx: ctx, rootCancel: cancel, active: make(map[string]context.CancelFunc), lastErrors: make(map[string]string),
 		workers: worker.NewRegistry(filepath.Join(store.Data.Paths.Root, "workers.json")), workerClient: worker.NewClient(),
 		settings:          settingsrepo.NewSettingsRepo(store.Data.Paths.Root),

@@ -1,13 +1,13 @@
 # Command palette
 
 Open global search with Command+K on macOS or Ctrl+K on Windows/Linux.
-Search tasks and projects, or navigate to Templates, Skills, Usage and Settings.
+Search tasks and projects, or navigate to Skills, Usage and Settings.
 New task and Open folder are also available as commands.
 
 Commands accept Chinese and English keywords regardless of the UI language.
-Examples: `mb` or `templates` opens Templates; `quota` or `用量` opens Usage;
-`sz` opens Settings. Short Latin abbreviations allow skipped letters, such as
-`tmplt`. Multiple words must all match. Matching commands appear before task
+Examples: `quota` or `用量` opens Usage;
+`sz` opens Settings. Short Latin abbreviations allow skipped letters.
+Multiple words must all match. Matching commands appear before task
 and project results while searching.
 
 With an empty query, recent commands appear first within the command group.
