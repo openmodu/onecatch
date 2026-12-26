@@ -199,12 +199,10 @@ func (a *Service) InspectHarnessConfiguration(ctx context.Context, runtime strin
 	inspectCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	// Inspect the same draft executable that CheckDraft just validated, even
-	// before the new path has been saved to the running registry.
-	inspect := a.runtimes.InspectConfiguration
-	if input.Binary != "" {
-		inspect = agentrun.NewEngine(agentrun.Config{Binaries: map[string]string{runtime: input.Binary}}).InspectConfiguration
-	}
-	configuration, err := inspect(inspectCtx, agentrun.Runtime(runtime), home, allowedEnvironment(input.EnvironmentAllowlist))
+	// when a new path has not been saved yet or a saved path was cleared back to PATH.
+	configuration, err := agentrun.NewEngine(agentrun.Config{Binaries: map[string]string{runtime: input.Binary}}).InspectConfiguration(
+		inspectCtx, agentrun.Runtime(runtime), home, allowedEnvironment(input.EnvironmentAllowlist),
+	)
 	if err != nil {
 		return agentrun.HarnessConfiguration{}, coded("runtime_inspection_failed", err.Error())
 	}

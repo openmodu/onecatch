@@ -3,6 +3,7 @@ package assets
 import (
 	"bytes"
 	"image"
+	"image/png"
 	"strings"
 	"testing"
 
@@ -13,12 +14,35 @@ import (
 func TestRuntimeMarksHaveVisiblePixels(t *testing.T) {
 	entries, _ := iconAssets.ReadDir("runtimeicons")
 	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), ".svg") {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".svg") && !strings.HasSuffix(name, ".png") {
 			continue
 		}
-		t.Run(entry.Name(), func(t *testing.T) {
-			data, _ := iconAssets.ReadFile("runtimeicons/" + entry.Name())
-			data, err := nativeSVG(data)
+		t.Run(name, func(t *testing.T) {
+			data, err := iconAssets.ReadFile("runtimeicons/" + name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.HasSuffix(name, ".png") {
+				img, err := png.Decode(bytes.NewReader(data))
+				if err != nil {
+					t.Fatal(err)
+				}
+				visible := 0
+				bounds := img.Bounds()
+				for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+					for x := bounds.Min.X; x < bounds.Max.X; x++ {
+						if _, _, _, a := img.At(x, y).RGBA(); a > 0 {
+							visible++
+						}
+					}
+				}
+				if visible < 40 {
+					t.Fatalf("raster mark is empty: %d visible pixels", visible)
+				}
+				return
+			}
+			data, err = nativeSVG(data)
 			if err != nil {
 				t.Fatal(err)
 			}

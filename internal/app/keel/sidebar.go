@@ -349,6 +349,9 @@ func runtimeMark(cx *el.Context, id string, size float32) el.Element {
 	if id == "modu" || id == "modu-code" {
 		return uiassets.Raster(cx, "runtimeicons/modu-code.png", size, theme.Text)
 	}
+	if id == "agy" {
+		return uiassets.Raster(cx, "runtimeicons/antigravity.png", size)
+	}
 	if id == "trae" {
 		return uiassets.Raster(cx, "runtimeicons/trae.png", size)
 	}

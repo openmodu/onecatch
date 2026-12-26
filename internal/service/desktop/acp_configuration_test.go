@@ -66,4 +66,36 @@ done
 	if _, err := os.Stat(strings.TrimSpace(string(path))); !os.IsNotExist(err) {
 		t.Fatal("probe session directory leaked")
 	}
+
+	// Clearing a saved custom binary back to "" must inspect PATH, not the stale saved binary.
+	pathDir := filepath.Join(home, "bin")
+	if err := os.MkdirAll(pathDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	pathBinary := filepath.Join(pathDir, "dsh")
+	pathScript := `#!/bin/sh
+if [ "$1" = "--version" ]; then echo 2.0; exit; fi
+while IFS= read -r msg;do
+ case "$msg" in
+ *'"method":"initialize"'*) echo '{"id":1,"result":{"protocolVersion":1}}';;
+ *'"method":"session/new"'*) echo '{"id":2,"result":{"sessionId":"path-test","configOptions":[]}}';;
+ *'"method":"session/set_config_option"'*)
+ echo '{"id":4,"result":{"configOptions":[{"id":"model","currentValue":"[\"path\",\"v5\"]","options":[{"name":"PATH","options":[{"value":"[\"path\",\"v5\"]","name":"V5"}]}]}]}}';;
+ esac
+done
+`
+	if err := os.WriteFile(pathBinary, []byte(pathScript), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", pathDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	appWithSaved, _ := newLocalTestApp(t, agentrun.NewEngine(agentrun.Config{Binaries: map[string]string{"dsh": binary}}))
+	cleared := settings.Defaults().Runtimes["dsh"]
+	cleared.Binary = ""
+	config, err = appWithSaved.InspectHarnessConfiguration(t.Context(), "dsh", cleared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.Model != `["path","v5"]` || len(config.Models) != 1 || config.Models[0].DisplayName != "V5 · PATH" {
+		t.Fatalf("expected PATH binary configuration, got %+v", config)
+	}
 }

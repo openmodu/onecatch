@@ -213,7 +213,9 @@ func (a *app) profileModelLabel(value string, compact bool) string {
 	model := a.selectedProfileModel(value)
 	label := firstProfileValue(model.DisplayName, model.Model, "运行环境默认值")
 	if a.runtime.Value() == "dsh" {
-		label, _, _ = strings.Cut(label, " · ")
+		if before, _, ok := strings.Cut(label, " · "); ok && strings.TrimSpace(before) != "" {
+			label = before
+		}
 	}
 	if compact && a.runtime.Value() == "codex" {
 		if strings.HasPrefix(strings.ToLower(label), "gpt-") {

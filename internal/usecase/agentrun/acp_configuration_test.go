@@ -47,4 +47,8 @@ func TestACPFlatConfiguration(t *testing.T) {
 	if _, err := parseACPConfiguration([]byte(`{"configOptions":[]}`)); err == nil {
 		t.Fatal("empty catalog accepted")
 	}
+	grouped, err := parseACPConfiguration([]byte(`{"configOptions":[{"id":"model","currentValue":"[\"gw\",\"m\"]","options":[{"name":"Gateway","options":[{"value":"[\"gw\",\"m\"]","name":""}]}]}]}`))
+	if err != nil || len(grouped.Models) != 1 || grouped.Models[0].DisplayName != `["gw","m"] · Gateway` {
+		t.Fatalf("grouped unnamed model = %+v, %v", grouped, err)
+	}
 }

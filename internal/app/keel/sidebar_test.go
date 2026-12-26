@@ -296,7 +296,7 @@ func TestRenderKeelSidebarStandard(t *testing.T) {
 	a.tasks["modu"] = a.tasks["modu"][:2]
 	for _, agent := range []struct{ id, name string }{
 		{"codex", "Codex"}, {"claude", "Claude Code"}, {"modu", "Modu Code"},
-		{"trae", "TRAE CLI"}, {"dsh", "DeepSeek Harness"},
+		{"trae", "TRAE CLI"}, {"dsh", "DeepSeek Harness"}, {"agy", "Antigravity CLI"},
 	} {
 		a.tasks["modu"] = append(a.tasks["modu"], domaintasks.Task{
 			ID: "preview-" + agent.id, Title: agent.name, WorkspaceID: "modu",

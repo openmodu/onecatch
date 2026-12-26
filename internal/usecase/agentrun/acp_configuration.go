@@ -91,7 +91,10 @@ func parseACPConfiguration(raw json.RawMessage) (HarnessConfiguration, error) {
 					if choice.Value == "" {
 						continue
 					}
-					label := choice.Name
+					label := strings.TrimSpace(choice.Name)
+					if label == "" {
+						label = choice.Value
+					}
 					if item.Name != "" {
 						label += " · " + item.Name
 					}
