@@ -10,6 +10,12 @@ import (
 const MaxAutomaticWakes = 6
 
 type Job struct {
+	Kind             string    `json:"kind,omitempty"`   // "", "briefing"
+	Source           string    `json:"source,omitempty"` // owner@chat, owner, routine, briefing, delegate
+	Channels         []string  `json:"channels,omitempty"`
+	LastActivityAt   time.Time `json:"lastActivityAt,omitempty"`
+	StallNotified    bool      `json:"stallNotified,omitempty"`
+	UnlockedGates    []string  `json:"unlockedGates,omitempty"`
 	RepairTaskID     string    `json:"repairTaskId,omitempty"`
 	RepairAttempt    string    `json:"repairAttempt,omitempty"`
 	JudgeDecisionID  string    `json:"judgeDecisionId,omitempty"`
@@ -32,6 +38,7 @@ type Job struct {
 	WorkflowID      string      `json:"workflowId"`
 	Harness         string      `json:"harness"`
 	Sandbox         string      `json:"sandbox"`
+	Calendar        string      `json:"calendar,omitempty"`
 	IntervalMinutes int         `json:"intervalMinutes"`
 	Enabled         bool        `json:"enabled"`
 	NextRun         time.Time   `json:"nextRun"`
@@ -56,17 +63,24 @@ type ChannelPost struct {
 	At          time.Time `json:"at"`
 }
 type State struct {
-	ReportWeek   string                    `json:"reportWeek,omitempty"`
-	Posts        []ChannelPost             `json:"posts,omitempty"`
-	Daily        map[string]map[string]int `json:"daily,omitempty"`
-	AutoRepair   bool                      `json:"autoRepair,omitempty"`
-	JudgeEnabled bool                      `json:"judgeEnabled"`
-	Autonomy     string                    `json:"autonomy,omitempty"`
-	MaxActive    int                       `json:"maxActive,omitempty"`
-	Members      []Member                  `json:"members,omitempty"`
-	Memories     []Memory                  `json:"memories,omitempty"`
-	Decisions    []Decision                `json:"decisions,omitempty"`
-	Audit        []Audit                   `json:"audit,omitempty"`
+	ReportWeek     string                    `json:"reportWeek,omitempty"`
+	AutoBriefing   bool                      `json:"autoBriefing,omitempty"`
+	LastBriefingAt time.Time                 `json:"lastBriefingAt,omitempty"`
+	LastTickAt     time.Time                 `json:"lastTickAt,omitempty"`
+	Channels       []Channel                 `json:"channels,omitempty"`
+	Attention      AttentionBudget           `json:"attention,omitempty"`
+	ExtraGates     []string                  `json:"extraGates,omitempty"`
+	Feed           []FeedItem                `json:"feed,omitempty"`
+	Posts          []ChannelPost             `json:"posts,omitempty"`
+	Daily          map[string]map[string]int `json:"daily,omitempty"`
+	AutoRepair     bool                      `json:"autoRepair,omitempty"`
+	JudgeEnabled   bool                      `json:"judgeEnabled"`
+	Autonomy       string                    `json:"autonomy,omitempty"`
+	MaxActive      int                       `json:"maxActive,omitempty"`
+	Members        []Member                  `json:"members,omitempty"`
+	Memories       []Memory                  `json:"memories,omitempty"`
+	Decisions      []Decision                `json:"decisions,omitempty"`
+	Audit          []Audit                   `json:"audit,omitempty"`
 
 	Version int   `json:"version"`
 	Paused  bool  `json:"paused"`
@@ -80,8 +94,10 @@ func Validate(j Job) error {
 	if len([]rune(j.Title)) > 160 || len(j.Prompt) > 100000 {
 		return errors.New("目标名称或任务说明过长")
 	}
-	if j.IntervalMinutes != 0 && (j.IntervalMinutes < 5 || j.IntervalMinutes > 525600) {
-		return errors.New("例行间隔应在 5 分钟到 365 天之间")
+	if j.IntervalMinutes != 0 || j.Calendar != "" {
+		if err := ValidateCadence(j.IntervalMinutes, j.Calendar); err != nil {
+			return err
+		}
 	}
 	if j.Sandbox != "read-only" && j.Sandbox != "workspace-write" {
 		return errors.New("自主团队仅支持只读或工作区读写权限")

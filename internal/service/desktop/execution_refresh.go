@@ -2,9 +2,13 @@ package desktop
 
 import (
 	"context"
+	"path/filepath"
+
 	tasks "github.com/openmodu/onecatch/internal/domain/tasks"
+	domainteam "github.com/openmodu/onecatch/internal/domain/team"
 	workflows "github.com/openmodu/onecatch/internal/domain/workflows"
 	workflowuc "github.com/openmodu/onecatch/internal/usecase/workflows"
+	"github.com/openmodu/onecatch/pkg/localfile"
 )
 
 func (a *Service) resolveExecutionSettings(ctx context.Context, task tasks.Task, definition workflows.Definition) (workflows.Definition, workflowuc.RunResolution, error) {
@@ -58,5 +62,14 @@ func (a *Service) resolveExecutionSettings(ctx context.Context, task tasks.Task,
 			resolved[step.Runtime] = value
 		}
 	}
-	return definition, workflowuc.RunResolution{MaxConcurrency: settings.Execution.MaxConcurrency, InterruptGraceSeconds: settings.Execution.InterruptGraceSeconds, RuntimeSettings: resolved}, nil
+	var extraGates []string
+	if domainteam.IsTeamWorkflow(definition.ID) && a.store != nil {
+		// Read extra gates lock-free from team.json so starting or resuming a run
+		// can never re-enter the team repository lock.
+		var state domainteam.State
+		if err := localfile.ReadJSON(filepath.Join(a.DataRoot(), "team.json"), &state); err == nil {
+			extraGates = state.ExtraGates
+		}
+	}
+	return definition, workflowuc.RunResolution{MaxConcurrency: settings.Execution.MaxConcurrency, InterruptGraceSeconds: settings.Execution.InterruptGraceSeconds, ExtraGates: extraGates, RuntimeSettings: resolved}, nil
 }

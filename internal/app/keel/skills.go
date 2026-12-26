@@ -3,7 +3,6 @@ package keeldesktop
 import (
 	"encoding/json"
 	"fmt"
-	"image/color"
 	"regexp"
 	"sort"
 	"strings"
@@ -189,7 +188,7 @@ func newManagedSkillTemplate(name, description string) string {
 }
 func (a *app) skillCreateForm(cx *el.Context) el.Element {
 	s := &a.skills
-	root := el.Div().Gap(16).Child(el.Text("创建标准目录和 SKILL.md；名称会同时作为 Modu 的 /skill 命令。").TextSize(13).LineHeight(1.625).TextColor(theme.Muted), workflowField("名称", field("new-skill-name", "release-notes", &s.CreateName).ReadOnly(s.Busy != "")), el.Text("只能用小写字母、数字和连字符；用途描述可以写中文。").TextSize(11).TextColor(theme.Muted), workflowField("用途描述", el.TextArea().ID("new-skill-description").Name("用途描述").Bind(&s.CreateDescription).Placeholder("说明何时应调用此 Skill").AutoGrow(3, 5).Bg(theme.Subtle).Border(0, color.NRGBA{}).Rounded(8).P(10).TextSize(13).ReadOnly(s.Busy != "")))
+	root := el.Div().Gap(16).Child(el.Text("创建标准目录和 SKILL.md；名称会同时作为 Modu 的 /skill 命令。").TextSize(13).LineHeight(1.625).TextColor(theme.Muted), workflowField("名称", field("new-skill-name", "release-notes", &s.CreateName).ReadOnly(s.Busy != "")), el.Text("只能用小写字母、数字和连字符；用途描述可以写中文。").TextSize(11).TextColor(theme.Muted), workflowField("用途描述", textArea("new-skill-description", "用途描述", &s.CreateDescription, 3, 5).Placeholder("说明何时应调用此 Skill").ReadOnly(s.Busy != "")))
 	if s.CreateError != "" {
 		root.Child(el.Text(s.CreateError).TextSize(12).TextColor(theme.DangerText))
 	}

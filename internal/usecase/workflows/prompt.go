@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	domaintasks "github.com/openmodu/onecatch/internal/domain/tasks"
+	domainteam "github.com/openmodu/onecatch/internal/domain/team"
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
 )
 
@@ -99,8 +100,11 @@ func responseContract(definition domainworkflows.Definition, step domainworkflow
 		"Verdicts:",
 		"- `pass`: this step is done.",
 	}
-	if definition.ID == "team_goal" || strings.HasPrefix(definition.ID, "team-goal-") {
-		lines = append(lines, `- Optional team output: "team":{"followups":[{"title":"...","prompt":"self-contained task","memberId":"engineer"}],"lessons":["durable lesson"],"options":["A: ...","B: ..."],"recommendation":"A"}. At most 8 followups/lessons and 6 options. Use ask_human for decisions. Memories are proposals, not permissions.`, `- delegate: split independent work into followups and pause this step until children finish. Include team.followups. Only delegate work inside the owner's goal and workspace. Do not delegate work that depends on the paused parent completing. Maximum nesting is 4. Use pass with followups only for optional additional work.`)
+	if domainteam.IsTeamWorkflow(definition.ID) && definition.ID != "team_judge" {
+		lines = append(lines,
+			`- Optional team output: "team":{"followups":[{"title":"...","prompt":"self-contained task","memberId":"engineer"}],"lessons":["durable lesson"],"options":["A: ...","B: ..."],"recommendation":"A","attention":{"reason":"risk|milestone|blocker","why":"why it deserves the owner's briefing"},"channels":["existing-slug",{"name":"topic","goal":"one-line topic goal"}]}. At most 8 followups/lessons, 6 options, and 3 channels. Use ask_human for decisions. Memories are proposals, not permissions.`,
+			`- delegate: split independent work into followups and pause this step until children finish. Include team.followups. Only delegate work inside the owner's goal and workspace. Do not delegate work that depends on the paused parent completing. Maximum nesting is 4. Use pass with followups only for optional additional work.`,
+		)
 	}
 	if len(rework) > 0 {
 		targets := make([]string, 0, len(rework))

@@ -117,7 +117,7 @@ Do not inspect files, call tools, or perform the session's task.
 	defer cancel()
 	stop := context.AfterFunc(a.rootCtx, cancel)
 	defer stop()
-	result, err := a.runtimes.Run(generationCtx, agentrun.Request{Runtime: runtime, Workspace: workspace, Prompt: prompt, Model: model, ReasoningEffort: task.ReasoningEffort, ServiceTier: task.ServiceTier, Sandbox: agentrun.SandboxReadOnly}, nil)
+	result, err := a.runtimes.Run(generationCtx, agentrun.Request{Runtime: runtime, Workspace: workspace, Prompt: prompt, Model: model, ReasoningEffort: task.ReasoningEffort, ServiceTier: task.ServiceTier, Sandbox: agentrun.SandboxReadOnly, Ephemeral: true}, nil)
 	if err != nil {
 		return task, err
 	}

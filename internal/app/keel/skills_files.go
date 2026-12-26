@@ -209,7 +209,7 @@ func (a *app) skillFilesInspector(cx *el.Context) el.Element {
 		if b.Error != "" {
 			editor.Child(inspectorNotice(b.Error, true))
 		}
-		editor.Child(el.TextArea().ID("skill-file-editor").Name(s.Active).Bind(&b.Draft).Mono().TextSize(11.5).LineHeight(1.7).Border(0, color.NRGBA{}).FocusStyle(func(style *el.Style) { style.BorderColor(color.NRGBA{}) }).Bg(mixColor(theme.Subtle, theme.Bg, .6)).Px(12).Py(6).Grow().H(el.Dp(0)), el.Text("输入时中间的预览会同步更新 · "+skillSize(int64(len(b.Draft)))).TextSize(10).TextColor(theme.Muted).Px(12).Py(6))
+		editor.Child(textInput("skill-file-editor", s.Active, true).Bind(&b.Draft).Mono().TextSize(11.5).LineHeight(1.7).Border(0, color.NRGBA{}).FocusStyle(func(style *el.Style) { style.BorderColor(color.NRGBA{}) }).Bg(mixColor(theme.Subtle, theme.Bg, .6)).Px(12).Py(6).Grow().H(el.Dp(0)), el.Text("输入时中间的预览会同步更新 · "+skillSize(int64(len(b.Draft)))).TextSize(10).TextColor(theme.Muted).Px(12).Py(6))
 	}
 	listing := el.Div().NoShrink().HFull()
 	header := el.Div().Row().Items(el.Center).H(el.Dp(44)).Px(8).Gap(4).Child(uiassets.Lucide(cx, "folder", 13, theme.Muted), el.Text("~/.onecatch/skills").Mono().TextSize(10).TextColor(theme.Muted).MaxLines(1).Grow().W(el.Dp(0)), iconAction(cx, "refresh-skill-files", "刷新文件", "refresh-cw", a.refreshSkillTree, false), iconAction(cx, "collapse-skill-tree", "切换文件树", "panel-right-close", func() { s.TreeCollapsed = !s.TreeCollapsed }, s.TreeCollapsed))

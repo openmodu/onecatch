@@ -265,7 +265,7 @@ func (a *Service) GenerateCommitMessage(ctx context.Context, workspaceID, reques
 	}
 	runCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	result, err := a.runtimes.Run(runCtx, agentrun.Request{Runtime: runtime, Workspace: runWorkspace, Prompt: prompt, Sandbox: agentrun.SandboxReadOnly}, nil)
+	result, err := a.runtimes.Run(runCtx, agentrun.Request{Runtime: runtime, Workspace: runWorkspace, Prompt: prompt, Sandbox: agentrun.SandboxReadOnly, Ephemeral: true}, nil)
 	if err != nil {
 		return "", err
 	}

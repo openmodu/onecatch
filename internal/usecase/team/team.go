@@ -72,7 +72,18 @@ func (u *Usecase) Add(ctx context.Context, j domain.Job) (domain.Job, error) {
 	if _, err := rand.Read(b[:]); err != nil {
 		return domain.Job{}, err
 	}
-	j = domain.Job{ID: "team_" + hex.EncodeToString(b[:]), Title: j.Title, Prompt: j.Prompt, WorkspaceID: j.WorkspaceID, WorkflowID: j.WorkflowID, Harness: j.Harness, MemberID: j.MemberID, Sandbox: j.Sandbox, IntervalMinutes: j.IntervalMinutes, Enabled: true, NextRun: u.now().UTC(), CreatedAt: u.now().UTC(), Status: "scheduled"}
+	source := j.Source
+	if source == "" {
+		if j.IntervalMinutes > 0 {
+			source = "routine"
+		} else {
+			source = "owner"
+		}
+	}
+	j = domain.Job{ID: "team_" + hex.EncodeToString(b[:]), Kind: j.Kind, Source: source, Channels: j.Channels, Title: j.Title, Prompt: j.Prompt, WorkspaceID: j.WorkspaceID, WorkflowID: j.WorkflowID, Harness: j.Harness, MemberID: j.MemberID, Sandbox: j.Sandbox, IntervalMinutes: j.IntervalMinutes, Calendar: j.Calendar, Enabled: true, NextRun: u.now().UTC(), CreatedAt: u.now().UTC(), Status: "scheduled"}
+	if j.Calendar != "" {
+		j.NextRun = j.NextScheduledTime(j.CreatedAt)
+	}
 	err := u.change(ctx, func(s *domain.State) error {
 		if len(s.Jobs) >= 2000 {
 			return errors.New("目标已达 2000 条，请整理历史目标")
@@ -126,10 +137,16 @@ func (u *Usecase) Action(ctx context.Context, id, action string) error {
 			case "disable":
 				j.Enabled = false
 			case "enable":
+				if !j.Enabled && j.Calendar != "" {
+					j.NextRun = j.NextScheduledTime(u.now())
+				}
 				j.Enabled = true
 				j.WakeCount = 0
 				j.NextCheck = time.Time{}
 			case "run":
+				if j.Status == "proposed" || j.Status == "rejected" {
+					return errors.New("未批准的提案不能执行")
+				}
 				if domain.Busy(j.Status) || j.Status == "failed" {
 					return errors.New("当前任务尚未结束，请先处理已有运行")
 				}
@@ -170,6 +187,12 @@ func (u *Usecase) Tick(ctx context.Context) error {
 		return err
 	}
 	dirty := u.reviewCalendar(&s)
+	if u.checkStalledJobs(&s, defaultTickInterval, defaultStallThreshold) {
+		dirty = true
+	}
+	if u.maybeScheduleAutoBriefing(ctx, &s) {
+		dirty = true
+	}
 	limit := s.MaxActive
 	if limit < 1 {
 		limit = 2
@@ -222,6 +245,7 @@ func (u *Usecase) Tick(ctx context.Context) error {
 				continue
 			}
 			if j.Status != o.Status || j.RunID != o.RunID || j.Summary != o.Summary {
+				prevStatus := j.Status
 				if j.Status != o.Status {
 					u.audit(&s, "task."+o.Status, j.ID, j.Title)
 				}
@@ -229,6 +253,18 @@ func (u *Usecase) Tick(ctx context.Context) error {
 				j.RunID = o.RunID
 				j.Summary = o.Summary
 				j.Error = ""
+				j.LastActivityAt = u.now().UTC()
+				j.StallNotified = false
+				if prevStatus != o.Status && j.JudgeDecisionID == "" && (o.Status == "completed" || o.Status == "failed") {
+					var latestAttention *domain.Attention
+					for ri := len(o.Reports) - 1; ri >= 0; ri-- {
+						if o.Reports[ri].Report.Attention != nil {
+							latestAttention = o.Reports[ri].Report.Attention
+							break
+						}
+					}
+					u.recordOutcomeFeed(&s, *j, latestAttention)
+				}
 				dirty = true
 			}
 		}
@@ -337,6 +373,8 @@ func (u *Usecase) Tick(ctx context.Context) error {
 		j.WaitChecks = 0
 		j.WakeCount = 0
 		j.NextCheck = time.Time{}
+		j.LastActivityAt = u.now().UTC()
+		j.StallNotified = false
 		if err := u.repo.Save(s); err != nil {
 			return err
 		}
@@ -355,7 +393,7 @@ func (u *Usecase) Tick(ctx context.Context) error {
 		if len(j.History) > 20 {
 			j.History = j.History[:20]
 		}
-		j.NextRun = u.now().UTC().Add(time.Duration(j.IntervalMinutes) * time.Minute)
+		j.NextRun = j.NextScheduledTime(j.DispatchedAt)
 		if err := u.repo.Save(s); err != nil {
 			return fmt.Errorf("任务已创建但关联保存失败: %w", err)
 		}

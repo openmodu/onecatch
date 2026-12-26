@@ -209,3 +209,70 @@ func TestToolCodeWrapsByDefaultAndCopiesOriginal(t *testing.T) {
 		t.Fatal("user cannot turn wrap off")
 	}
 }
+
+func TestToolSummaryCopiesWithoutOpening(t *testing.T) {
+	a := conversationFixture(t)
+	a.detail.Active = false
+	command := "printf '你好'\n" + strings.Repeat("echo long; ", 45)
+	first := &entry{key: "first", kind: agentrun.KindToolUse, text: "Bash {\"command\":" + strconv.Quote(command) + ",\"description\":\"检查状态\"}", details: []*entry{{text: "not part of command"}}}
+	second := &entry{key: "second", kind: agentrun.KindToolUse, text: "git status"}
+	group := &entry{key: "group", process: []*entry{first, second}}
+	a.toggleConversation(group.key, false)
+	root := el.Root(el.ViewFunc(func(cx *el.Context) el.Element {
+		return el.Div().WFull().HFull().P(16).Bg(theme.Bg).Child(a.processGroup(cx, group))
+	}))
+	router, frame, click := alignmentRouter(root, 480, 300, 1)
+	copyAndCheck := func(label, want string) {
+		t.Helper()
+		node, ok := alignmentButton(router.AppendSemantics(nil), label)
+		if !ok {
+			t.Fatalf("missing %s", label)
+		}
+		click(node.Bounds)
+		_, data, ok := router.WriteClipboard()
+		if !ok || string(data) != want {
+			t.Fatalf("%s: got %q want %q", label, data, want)
+		}
+		frame()
+		if a.conversationOpen(first.key, false) || !a.conversationOpen(group.key, false) {
+			t.Fatal("copy toggled disclosure")
+		}
+	}
+	copyAndCheck("复制命令", command)
+	second.text = "git diff --check"
+	frame()
+	copyAndCheck("复制本组命令", command+"\n\ngit diff --check")
+}
+
+func TestRenderMessageControls(t *testing.T) {
+	dir := os.Getenv("ONECATCH_KEEL_PREVIEWS")
+	if dir == "" {
+		t.Skip("set ONECATCH_KEEL_PREVIEWS")
+	}
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	defer applyPalette(false)
+	a := conversationFixture(t)
+	a.ui.Preferences.Collapsed = true
+	a.transcript = newTranscript()
+	at := time.Now()
+	for i, line := range []string{"梳理一下这次改动，看看还有哪些测试要跑。", "我先检查工作区和测试记录。", "git status --short --branch", "git diff --check", "go test ./internal/app/keel -run 'TestTeamCrossMessageSelectionAndFullCopy|TestToolSummaryCopiesWithoutOpening' -count=1", "命令已执行。可以复制单条命令，也可以复制整组。"} {
+		id := fmt.Sprint(i)
+		e := &entry{key: id, text: line, user: i == 0, kind: agentrun.KindMessage, seq: int64(i), at: at.Add(time.Duration(i) * time.Second)}
+		if i >= 2 && i <= 4 {
+			e.kind = agentrun.KindToolUse
+			e.settled = true
+		}
+		a.transcript.items[id] = e
+	}
+	a.syncMessages()
+	a.toggleConversation("process/2", false)
+	for _, dark := range []bool{true, false} {
+		applyPalette(dark)
+		a.dark = dark
+		if err := window.Screenshot(el.Root(a), 930, 680, filepath.Join(dir, fmt.Sprintf("message-controls-dark-%v.png", dark))); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

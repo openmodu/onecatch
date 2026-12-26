@@ -336,3 +336,11 @@ go vet ./internal/repo/workflows ./internal/usecase/workflows ./internal/service
 验证：`go test ./internal/app/keel -count=1` 整个界面包通过，`go test ./... -count=1` 全仓通过，`go vet ./internal/app/keel ./internal/usecase/agentrun ./cmd/app` 与 `git diff --check` 通过。改动仅限测试辅助与两个弹窗回归测试，未改生产代码。
 
 由于无法在真实窗口观察，本次没有录制淡入淡出动画的实际观感，也未在用户正在运行的安装客户端中验证；测试通过只证明静止姿态下的语义、尺寸和像素正确，不能据此认定动画时长与缓动符合预期。
+
+## 团队正文选区和工具调用复制
+
+截图中深色主题的选区底色偏亮，拖选跨过工具组时只有前后正文出现高亮。仅凭截图无法判断剪贴板内容。深色主题现使用较深的选区背景。工作台、团队主会话和任务详情分别维护正文选区，复用 `syncMessageDocument` 同步文档。拖选正文仍跳过工具记录，避免无意带入日志。
+
+工具行末尾可直接复制完整命令或参数。展开工具组后可按调用顺序批量复制，调用间用空行隔开，跳过审批、提问和结果。需要输出时，展开对应调用并使用结果区的复制按钮。行尾复制和展开使用独立的点击区域。
+
+离屏回归 `TestToolSummaryCopiesWithoutOpening` 检查单条和整组复制的内容及折叠状态。`TestTeamCrossMessageSelectionAndFullCopy` 在 1× 和 2× 下验证跨消息拖选、其他消息改写后的选区以及整条消息复制。这些测试覆盖事件路由和应用发出的剪贴板写入请求，尚未在安装客户端中验证系统剪贴板或输入法。

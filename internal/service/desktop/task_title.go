@@ -99,6 +99,7 @@ func (a *Service) generateTaskTitle(ctx context.Context, workspace string, defin
 		ReasoningEffort: strings.TrimSpace(input.ReasoningEffort),
 		ServiceTier:     strings.TrimSpace(input.ServiceTier),
 		Sandbox:         agentrun.SandboxReadOnly,
+		Ephemeral:       true,
 	}, nil)
 	if err != nil || !result.Succeeded {
 		return fallback

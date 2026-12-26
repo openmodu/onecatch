@@ -69,6 +69,7 @@ func (u *Usecase) SaveMemory(ctx context.Context, m domain.Memory) error {
 	if m.Text == "" || len(m.Text) > 16000 {
 		return errors.New("记忆内容不能为空或超过 16000 字节")
 	}
+	m.Category = domain.NormalizeMemoryCategory(m.Category)
 	return u.change(ctx, func(s *domain.State) error {
 		m.Approved = true
 		m.Source = "owner"
@@ -115,6 +116,10 @@ func (u *Usecase) MemoryAction(ctx context.Context, id, action string) error {
 	})
 }
 func (u *Usecase) ResolveDecision(ctx context.Context, id, answer string) error {
+	return u.ResolveDecisionWithOptions(ctx, id, answer, false)
+}
+
+func (u *Usecase) ResolveDecisionWithOptions(ctx context.Context, id, answer string, unlockGates bool) error {
 	answer = strings.TrimSpace(answer)
 	if answer == "" || len(answer) > 16000 {
 		return errors.New("请填写有效回答")
@@ -133,12 +138,12 @@ func (u *Usecase) ResolveDecision(ctx context.Context, id, answer string) error 
 		if d.ID != id {
 			continue
 		}
-		return u.applyDecision(ctx, &s, d, answer, false)
+		return u.applyDecision(ctx, &s, d, answer, false, unlockGates)
 	}
 	return errors.New("决定不存在")
 }
 
-func (u *Usecase) applyDecision(ctx context.Context, s *domain.State, d *domain.Decision, answer string, automatic bool) error {
+func (u *Usecase) applyDecision(ctx context.Context, s *domain.State, d *domain.Decision, answer string, automatic, unlockGates bool) error {
 	if d.Applied || d.Closed {
 		return errors.New("该决定已经提交")
 	}
@@ -155,6 +160,7 @@ func (u *Usecase) applyDecision(ctx context.Context, s *domain.State, d *domain.
 	d.Automatic = automatic
 	d.Answer = answer
 	d.AnsweredAt = u.now().UTC()
+	d.GateOverride = unlockGates && !automatic
 	d.Error = ""
 	if err := u.repo.Save(*s); err != nil {
 		return err
@@ -163,7 +169,15 @@ func (u *Usecase) applyDecision(ctx context.Context, s *domain.State, d *domain.
 	if automatic {
 		source = "按用户授权复用历史决定"
 	}
-	err = u.executor.Resume(ctx, d.TaskID, source+"：「"+d.Question+"」："+answer)
+	instruction := source + "：「" + d.Question + "」：" + answer
+	if d.GateOverride {
+		instruction += "\n（老板已明确批准本轮临时解锁可批准硬门控，仅对本次运行有效。）"
+	}
+	if resumer, ok := u.executor.(gateOverrideResumer); ok {
+		err = resumer.ResumeWithGateOverride(ctx, d.TaskID, instruction, d.GateOverride, append([]string(nil), s.ExtraGates...))
+	} else {
+		err = u.executor.Resume(ctx, d.TaskID, instruction)
+	}
 	if err != nil {
 		d.Error = err.Error()
 	} else {
@@ -209,7 +223,7 @@ func (u *Usecase) repeatDecisions(ctx context.Context, s *domain.State) error {
 				continue
 			}
 			if old.Repeat && old.Answer == d.ShadowAnswer {
-				if err := u.applyDecision(ctx, s, d, old.Answer, true); err != nil {
+				if err := u.applyDecision(ctx, s, d, old.Answer, true, false); err != nil {
 					return err
 				}
 			}
@@ -251,16 +265,70 @@ func (u *Usecase) reconcileReports(s *domain.State, index int, reports []domain.
 			continue
 		}
 
+		if len(event.Report.Channels) > 0 {
+			resolved := resolveChannels(s, event.Report.Channels, u.now())
+			j.Channels = mergeChannelSlugs(j.Channels, resolved)
+			parent = *j
+		}
+
 		if event.Verdict == "ask_human" {
-			id := stableID("decision", event.Key)
-			if len(s.Decisions) < 500 {
-				s.Decisions = append(s.Decisions, domain.Decision{ID: id, ReportKey: event.Key, JobID: j.ID, TaskID: j.TaskID, RunID: event.RunID, Question: event.Question, Options: event.Report.Options, Recommendation: event.Report.Recommendation, CreatedAt: u.now().UTC()})
+			kind := ""
+			if j.Kind == "briefing" {
+				kind = "menu"
+			}
+			// One task, one open card: refresh an existing open decision on the same task instead of stacking duplicates.
+			var existing *domain.Decision
+			for di := range s.Decisions {
+				if s.Decisions[di].TaskID == j.TaskID && !s.Decisions[di].Applied && !s.Decisions[di].Closed {
+					existing = &s.Decisions[di]
+					break
+				}
+			}
+			if existing != nil {
+				existing.ReportKey = event.Key
+				existing.RunID = event.RunID
+				existing.Question = event.Question
+				existing.Options = event.Report.Options
+				existing.Recommendation = event.Report.Recommendation
+				if kind != "" {
+					existing.Kind = kind
+				}
+				u.audit(s, "decision.refreshed", existing.ID, event.Question)
+			} else if len(s.Decisions) < 500 {
+				id := stableID("decision", event.Key)
+				s.Decisions = append(s.Decisions, domain.Decision{
+					ID:             id,
+					Kind:           kind,
+					ReportKey:      event.Key,
+					JobID:          j.ID,
+					TaskID:         j.TaskID,
+					RunID:          event.RunID,
+					Question:       event.Question,
+					Options:        event.Report.Options,
+					Recommendation: event.Report.Recommendation,
+					CreatedAt:      u.now().UTC(),
+				})
+				if kind == "menu" {
+					u.supersedeOlderMenus(s, id, j.ID)
+				}
 				u.audit(s, "decision.opened", id, event.Question)
-				if s.JudgeEnabled && len(s.Jobs) < 2000 {
+				u.appendFeed(s, domain.FeedItem{
+					ID:          stableID("feed", "decision:"+id),
+					Kind:        "decision",
+					From:        memberDisplayName(*s, j.MemberID),
+					Text:        event.Question,
+					Channels:    j.Channels,
+					Brief:       &domain.BriefTag{Tag: "decide", Agent: j.MemberID},
+					WorkspaceID: j.WorkspaceID,
+					JobID:       j.ID,
+					TaskID:      j.TaskID,
+					DecisionID:  id,
+				})
+				// Next-steps menus are always the owner's call; never run shadow judge on them.
+				if kind != "menu" && s.JudgeEnabled && len(s.Jobs) < 2000 {
 					judge := domain.Job{ID: stableID("judge", event.Key), JudgeDecisionID: id, Title: "影子裁决：" + j.Title, Prompt: "这是建议任务，不执行原任务，不代替用户批准。根据项目背景和已确认历史决定，独立判断下面的问题。给出最合适选项、原因以及不确定性。最后返回 {\"verdict\":\"pass\",\"summary\":\"简短理由\",\"team\":{\"recommendation\":\"选项或回答\",\"reason\":\"引用历史决定或说明依据不足\"}}。\n问题：" + event.Question + "\n选项：" + strings.Join(event.Report.Options, " | "), WorkspaceID: parent.WorkspaceID, WorkflowID: "team_judge", Harness: parent.Harness, Sandbox: "read-only", Enabled: true, Status: "scheduled", NextRun: u.now().UTC(), CreatedAt: u.now().UTC()}
 					s.Jobs = append(s.Jobs, judge)
 				}
-
 			}
 		}
 		for n, lesson := range event.Report.Lessons {
@@ -274,7 +342,7 @@ func (u *Usecase) reconcileReports(s *domain.State, index int, reports []domain.
 			if slices.ContainsFunc(s.Memories, func(m domain.Memory) bool { return m.Text == lesson && m.WorkspaceID == parent.WorkspaceID }) {
 				continue
 			}
-			s.Memories = append(s.Memories, domain.Memory{ID: stableID("memory", event.Key+fmt.Sprint(n)), Text: lesson, WorkspaceID: parent.WorkspaceID, MemberID: parent.MemberID, Source: parent.ID, UpdatedAt: u.now().UTC()})
+			s.Memories = append(s.Memories, domain.Memory{ID: stableID("memory", event.Key+fmt.Sprint(n)), Category: domain.MemoryLessons, Text: lesson, WorkspaceID: parent.WorkspaceID, MemberID: parent.MemberID, Source: parent.ID, UpdatedAt: u.now().UTC()})
 			u.audit(s, "memory.proposed", parent.ID, lesson)
 		}
 		for n, f := range event.Report.FollowUps {
@@ -284,7 +352,7 @@ func (u *Usecase) reconcileReports(s *domain.State, index int, reports []domain.
 			if strings.TrimSpace(f.Title) == "" || strings.TrimSpace(f.Prompt) == "" || len(f.Prompt) > 100000 {
 				continue
 			}
-			child := domain.Job{ID: stableID("team", event.Key+fmt.Sprint(n)), Title: f.Title, Prompt: f.Prompt, WorkspaceID: parent.WorkspaceID, WorkflowID: "team_goal", MemberID: f.MemberID, Harness: parent.Harness, Sandbox: parent.Sandbox, ParentID: parent.ID, Depth: parent.Depth + 1, CreatedAt: u.now().UTC(), NextRun: u.now().UTC(), Status: "proposed", Enabled: true, ChildrenRound: parent.Runs}
+			child := domain.Job{ID: stableID("team", event.Key+fmt.Sprint(n)), Source: "delegate", Channels: activeChannelsOnly(*s, parent.Channels), Title: f.Title, Prompt: f.Prompt, WorkspaceID: parent.WorkspaceID, WorkflowID: "team_goal", MemberID: f.MemberID, Harness: parent.Harness, Sandbox: parent.Sandbox, ParentID: parent.ID, Depth: parent.Depth + 1, CreatedAt: u.now().UTC(), NextRun: u.now().UTC(), Status: "proposed", Enabled: true, ChildrenRound: parent.Runs}
 			if domain.Validate(child) != nil {
 				continue
 			}
@@ -358,7 +426,7 @@ func (u *Usecase) EditGoal(ctx context.Context, input domain.Job) error {
 			j.WorkflowID = input.WorkflowID
 			j.Harness = input.Harness
 			j.Sandbox = input.Sandbox
-			j.IntervalMinutes = input.IntervalMinutes
+			setCadence(j, input.IntervalMinutes, input.Calendar, u.now())
 			j.MemberID = input.MemberID
 			u.audit(s, "goal.updated", j.ID, j.Title)
 			return nil
@@ -385,15 +453,22 @@ func executionContext(s domain.State, j domain.Job) domain.Job {
 			break
 		}
 	}
-	for _, m := range s.Memories {
-		if !m.Approved || m.WorkspaceID != "" && m.WorkspaceID != j.WorkspaceID || m.MemberID != "" && m.MemberID != j.MemberID {
-			continue
+	for _, category := range []string{domain.MemoryFocus, domain.MemoryPrinciples, domain.MemoryTaste, domain.MemoryLessons} {
+		label := domain.MemoryCategoryLabel(category)
+		for _, m := range s.Memories {
+			if !m.Approved || domain.NormalizeMemoryCategory(m.Category) != category || m.WorkspaceID != "" && m.WorkspaceID != j.WorkspaceID || m.MemberID != "" && m.MemberID != j.MemberID {
+				continue
+			}
+			if b.Len()+len(m.Text) > 16000 {
+				break
+			}
+			b.WriteString("[" + label + "] 记忆：" + m.Text + "\n")
 		}
-		if b.Len()+len(m.Text) > 16000 {
-			break
-		}
-		b.WriteString("记忆：" + m.Text + "\n")
 	}
+	if j.Sandbox != "read-only" {
+		b.WriteString(domain.HardGatePromptNote(j.UnlockedGates))
+	}
+	b.WriteString(activeChannelsPrompt(s))
 	for i := len(s.Decisions) - 1; i >= 0 && b.Len() < 20000; i-- {
 		d := s.Decisions[i]
 		if !d.Applied {
@@ -561,10 +636,53 @@ func (u *Usecase) reviewCalendar(s *domain.State) bool {
 					counts[kind] += v
 				}
 			}
-			u.audit(s, "team.weekly", key, fmt.Sprintf("上周派发 %d 次，完成 %d 次，失败 %d 次，已回答 %d 个决定。", counts["task.dispatched"], counts["task.completed"], counts["task.failed"], counts["decision.answered"]))
+			summary := fmt.Sprintf("上周派发 %d 次，完成 %d 次，失败 %d 次，已回答 %d 个决定。", counts["task.dispatched"], counts["task.completed"], counts["task.failed"], counts["decision.answered"])
+			u.audit(s, "team.weekly", key, summary)
+			u.appendFeed(s, domain.FeedItem{
+				ID:   stableID("feed", "weekly:"+key),
+				Kind: "notice",
+				From: "团队周报",
+				Text: summary,
+			})
 		}
 		s.ReportWeek = key
 		dirty = true
 	}
 	return dirty
+}
+
+// Changing the timer is allowed while the current execution is in flight.
+// Never write an old UI snapshot over its task ID, permissions or status.
+func (u *Usecase) SetRoutineCadence(ctx context.Context, id string, minutes int, calendar string) error {
+	if err := domain.ValidateCadence(minutes, calendar); err != nil {
+		return err
+	}
+	return u.change(ctx, func(s *domain.State) error {
+		for i := range s.Jobs {
+			j := &s.Jobs[i]
+			if j.ID != id || j.IntervalMinutes == 0 {
+				continue
+			}
+			setCadence(j, minutes, calendar, u.now())
+			u.audit(s, "routine.updated", id, fmt.Sprintf("%d min %s", minutes, calendar))
+			return nil
+		}
+		return errors.New("例行任务不存在")
+	})
+}
+
+func setCadence(j *domain.Job, minutes int, calendar string, now time.Time) {
+	if j.IntervalMinutes == minutes && j.Calendar == calendar {
+		return
+	}
+	j.IntervalMinutes, j.Calendar = minutes, calendar
+	if calendar != "" {
+		j.NextRun = j.NextScheduledTime(now)
+		return
+	}
+	if j.DispatchedAt.IsZero() {
+		j.NextRun = now.UTC()
+		return
+	}
+	j.NextRun = j.NextScheduledTime(j.DispatchedAt)
 }

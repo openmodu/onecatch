@@ -3,7 +3,6 @@ package keeldesktop
 import (
 	"bytes"
 	"fmt"
-	"github.com/dyike/keel/ui/kit"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -11,11 +10,14 @@ import (
 	"time"
 
 	"github.com/dyike/keel/ui/el"
+	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/window"
 	domain "github.com/openmodu/onecatch/internal/domain/team"
+	desktopservice "github.com/openmodu/onecatch/internal/service/desktop"
 )
 
 func TestTeamModeSwitchPreservesWorkbenchDraft(t *testing.T) {
+	applyPalette(false)
 	a := teamTestApp(t)
 	a.page = ""
 	a.prompt = "不要丢失的工作台草稿"
@@ -31,17 +33,24 @@ func TestTeamModeSwitchPreservesWorkbenchDraft(t *testing.T) {
 	}
 	click(node.Bounds)
 	frame()
-	if !a.teamHome() {
-		t.Fatal("team mode did not open")
+	if !a.teamHome() || a.team.view != "channel" {
+		t.Fatalf("team mode did not open channel home: home=%v view=%q", a.teamHome(), a.team.view)
 	}
-	node, ok = alignmentButton(router.AppendSemantics(nil), "新建目标")
+	a.team.chatDraft = "频道草稿"
+	node, ok = alignmentButton(router.AppendSemantics(nil), "团队操作")
 	if !ok {
-		t.Fatal("team home missing")
+		t.Fatal("missing team menu")
 	}
 	click(node.Bounds)
 	frame()
-	if !a.team.form {
-		t.Fatal("goal form did not open")
+	node, ok = alignmentButton(router.AppendSemantics(nil), "新建目标")
+	if !ok {
+		t.Fatal("team home missing new goal button")
+	}
+	click(node.Bounds)
+	frame()
+	if !a.team.form || a.team.view != "tasks" {
+		t.Fatalf("goal form did not open in tasks view: form=%v view=%q", a.team.form, a.team.view)
 	}
 	a.team.title = "团队草稿"
 	node, ok = alignmentButton(router.AppendSemantics(nil), "工作台")
@@ -50,7 +59,7 @@ func TestTeamModeSwitchPreservesWorkbenchDraft(t *testing.T) {
 	}
 	click(node.Bounds)
 	frame()
-	if a.teamHome() || a.prompt != "不要丢失的工作台草稿" || a.team.title != "团队草稿" {
+	if a.teamHome() || a.prompt != "不要丢失的工作台草稿" || a.team.title != "团队草稿" || a.team.chatDraft != "频道草稿" {
 		t.Fatal("switch lost draft")
 	}
 	prefs, err := loadUIPreferences(a.backend.service.DataRoot())
@@ -58,12 +67,22 @@ func TestTeamModeSwitchPreservesWorkbenchDraft(t *testing.T) {
 		t.Fatalf("mode not saved: %+v %v", prefs, err)
 	}
 }
+
 func TestTeamHomeControlsFitNarrowWindow(t *testing.T) {
+	applyPalette(false)
 	a := teamTestApp(t)
 	a.ui.Preferences.Mode = "team"
 	a.ui.Preferences.Collapsed = true
 	for _, width := range []int{480, 1100} {
-		router, _, _ := alignmentRouter(el.Root(a), width, 800, 1)
+		router, frame, click := alignmentRouter(el.Root(a), width, 800, 1)
+		a.team.menu.SetValue(false)
+		frame()
+		more, ok := alignmentButton(router.AppendSemantics(nil), "团队操作")
+		if !ok {
+			t.Fatal("missing team menu")
+		}
+		click(more.Bounds)
+		frame()
 		for _, name := range []string{"新建目标", "暂停调度"} {
 			n, ok := alignmentButton(router.AppendSemantics(nil), name)
 			if !ok || n.Bounds.Min.X < 0 || n.Bounds.Max.X > width {
@@ -72,6 +91,89 @@ func TestTeamHomeControlsFitNarrowWindow(t *testing.T) {
 		}
 	}
 }
+
+func TestTeamChannelRendersInlineDecisionCardAndSettingsTabs(t *testing.T) {
+	applyPalette(false)
+	a := teamTestApp(t)
+	a.ui.Preferences.Mode = "team"
+	a.ui.Preferences.Collapsed = false
+	a.team.view = "channel"
+	a.team.snapshot = domain.State{
+		Version: 1,
+		Members: domain.DefaultMembers(),
+		Channels: []domain.Channel{
+			{Slug: "release-quality", Name: "发布质量", Goal: "保障每次发版前的测试与并发安全"},
+		},
+		Decisions: []domain.Decision{{
+			ID:             "decision_1",
+			Question:       "是否保留旧版配置兼容？",
+			Options:        []string{"A：保留一个版本", "B：直接删除"},
+			Recommendation: "A：保留一个版本",
+		}},
+		Feed: []domain.FeedItem{
+			{ID: "f1", Kind: "owner", From: "owner", Text: "帮我检查一下发布前事项", Read: true, At: time.Now()},
+			{ID: "f2", Kind: "brain", From: "团队助手", Text: "已开始整理发布清单。", Actions: []string{"已创建目标：发布检查"}, At: time.Now()},
+			{ID: "f3", Kind: "result", From: "审查员", Text: "已完成：并发回归检查", Channels: []string{"release-quality"}, Brief: &domain.BriefTag{Tag: "flag", Reason: "risk", Why: "发现一处锁竞争", Agent: "reviewer"}, At: time.Now()},
+		},
+	}
+
+	router, frame, click := alignmentRouter(el.Root(a), 1100, 850, 1)
+	if _, ok := alignmentButton(router.AppendSemantics(nil), "A：保留一个版本"); !ok {
+		t.Fatal("inline one-tap decision option missing from team channel")
+	}
+	if _, ok := alignmentButton(router.AppendSemantics(nil), "同时临时解锁本次硬门控（合并/推送/发布）"); !ok {
+		t.Fatal("gate override toggle missing on decision card")
+	}
+	if _, ok := alignmentButton(router.AppendSemantics(nil), "简报 (2)"); !ok {
+		t.Fatal("briefing sidebar item with unread count missing")
+	}
+	topicBtn, ok := alignmentButton(router.AppendSemantics(nil), "# 发布质量 (1)")
+	if !ok {
+		t.Fatal("topic channel sidebar item missing")
+	}
+	click(topicBtn.Bounds)
+	frame()
+	if a.team.view != "topic" || a.team.topicSlug != "release-quality" {
+		t.Fatalf("topic channel view did not open: view=%q slug=%q", a.team.view, a.team.topicSlug)
+	}
+	briefBtn, ok := alignmentButton(router.AppendSemantics(nil), "简报 (2)")
+	if !ok {
+		t.Fatal("briefing sidebar item missing")
+	}
+	click(briefBtn.Bounds)
+	frame()
+	if a.team.view != "briefing" {
+		t.Fatalf("briefing view did not open: %q", a.team.view)
+	}
+	if _, ok := alignmentButton(router.AppendSemantics(nil), "不重要"); !ok {
+		t.Fatal("briefing noise feedback button missing")
+	}
+
+	settingsBtn, ok := alignmentButton(router.AppendSemantics(nil), "团队设置")
+	if !ok {
+		t.Fatal("team settings sidebar item missing")
+	}
+	click(settingsBtn.Bounds)
+	frame()
+	if a.settingsPanel != nil || a.team.view != "settings" || a.team.settings == nil {
+		t.Fatal("team settings should be inline")
+	}
+	for _, title := range []string{"成员", "例行任务", "规则与记忆", "自主与调度", "周报与审计"} {
+		node, ok := alignmentButton(router.AppendSemantics(nil), title)
+		if !ok {
+			t.Fatalf("missing settings section %s", title)
+		}
+		click(node.Bounds)
+		frame()
+		if a.team.settings.Value() != title {
+			t.Fatalf("section %s did not activate: %s", title, a.team.settings.Value())
+		}
+	}
+	if teamMemberValue(a.team.member.Value()) != "" {
+		t.Fatal("default member submitted as member ID")
+	}
+}
+
 func TestRenderTeamPreview(t *testing.T) {
 	dir := os.Getenv("ONECATCH_KEEL_PREVIEWS")
 	if dir == "" {
@@ -80,35 +182,125 @@ func TestRenderTeamPreview(t *testing.T) {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		t.Fatal(err)
 	}
+	applyPalette(false)
 	a := teamTestApp(t)
+	a.ui.Preferences.Collapsed = false
+	if err := window.Screenshot(el.Root(a), 1000, 695, filepath.Join(dir, "mode-switch.png")); err != nil {
+		t.Fatal(err)
+	}
+	originalWidth := a.ui.Preferences.SidebarWidth
+	for _, mode := range []string{"workbench", "team"} {
+		a.ui.Preferences.Mode = mode
+		for _, sidebar := range []int{180, 210, 245} {
+			a.ui.Preferences.SidebarWidth = float32(sidebar)
+			if err := window.Screenshot(el.Root(a), 1024, 700, filepath.Join(dir, fmt.Sprintf("%s-%d.png", mode, sidebar))); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	a.ui.Preferences.SidebarWidth = originalWidth
 	a.ui.Preferences.Mode = "team"
 	a.ui.Preferences.Collapsed = false
-	a.team.snapshot = domain.State{Version: 1, Jobs: []domain.Job{
-		{ID: "daily", Title: "每天检查项目 CI 与回归风险", Prompt: "检查近期失败的构建，定位原因并给出修复建议。", WorkspaceID: "OneCatch", Status: "waiting", Summary: "实现已完成，等待 GitHub Actions 结束后继续复核。", IntervalMinutes: 1440, Enabled: true, Runs: 3, TaskID: "task1"},
-		{ID: "release", Title: "整理下一版本发布内容", Prompt: "汇总已完成的变更，准备发布说明和验收清单。", WorkspaceID: "OneCatch", Status: "paused", Summary: "发布说明已准备好。是否将这次接口调整标记为不兼容变更？建议标记，并附迁移说明。", Enabled: true, Runs: 1, TaskID: "task2"},
-		{ID: "review", Title: "检查任务队列的并发安全", Prompt: "复核重复派发、重启恢复和取消时的状态。", WorkspaceID: "OneCatch", Status: "completed", Summary: "完成 4 项修复，相关回归测试通过。详细证据已保留在对话中。", Enabled: true, Runs: 1, TaskID: "task3", NextRun: time.Now()},
+	a.team.view = "channel"
+	a.team.snapshot = domain.State{Version: 1, Members: domain.DefaultMembers()}
+	if err := window.Screenshot(el.Root(a), 1100, 820, filepath.Join(dir, "team-empty.png")); err != nil {
+		t.Fatal(err)
+	}
+	a.team.livePerms = []desktopservice.TeamLivePermission{{
+		RunID:     "run1",
+		TaskID:    "task1",
+		JobID:     "daily",
+		JobTitle:  "快速检查 Git 状态与构建隐患",
+		RequestID: "perm1",
+		ToolName:  "bash",
+		Title:     `/usr/bin/bash -lc "go test ./internal/usecase/team/..."`,
+		Detail:    "沙箱阻止了 Go 构建缓存目录访问，需要在沙箱外执行只读测试命令。",
 	}}
+	a.team.snapshot = domain.State{
+		Version: 1,
+		Members: domain.DefaultMembers(),
+		Channels: []domain.Channel{
+			{Slug: "release-quality", Name: "发布质量", Goal: "保障每次发版前的测试与并发安全"},
+		},
+		Memories: []domain.Memory{
+			{ID: "memory", Category: domain.MemoryPrinciples, Text: "先复现错误，再用针对性测试验证修复。", Approved: true},
+		},
+		Decisions: []domain.Decision{
+			{ID: "decision", Question: "是否保留旧版配置格式的兼容读取？", Options: []string{"A：保留一个版本", "B：直接迁移"}, Recommendation: "A：保留一个版本"},
+		},
+		Feed: []domain.FeedItem{
+			{ID: "f1", Kind: "owner", From: "owner", Text: "帮我检查一下发布前的回归风险", Read: true, At: time.Now().Add(-20 * time.Minute)},
+			{ID: "f2", Kind: "brain", From: "团队助手", Text: "已安排协调员检查任务队列并发安全并整理发布说明。", Actions: []string{"已创建目标：检查任务队列并发安全"}, At: time.Now().Add(-19 * time.Minute)},
+			{ID: "f3", Kind: "result", From: "协调员", WorkspaceID: "OneCatch", TaskID: "task3", Channels: []string{"release-quality"}, Brief: &domain.BriefTag{Tag: "flag", Reason: "milestone", Why: "发布前关键回归验证已完成"}, Text: "已完成：检查任务队列并发安全\n完成 4 项修复，相关回归测试通过；没有发现阻塞性构建隐患。", At: time.Now().Add(-5 * time.Minute)},
+		},
+		Jobs: []domain.Job{
+			{ID: "daily", Title: "每天检查项目 CI 与回归风险", Prompt: "检查近期失败的构建，定位原因并给出修复建议。", WorkspaceID: "OneCatch", Status: "running", Summary: "正在检查最新提交与测试日志。", IntervalMinutes: 1440, Enabled: true, Runs: 3, TaskID: "task1"},
+			{ID: "review", Title: "检查任务队列的并发安全", Prompt: "复核重复派发、重启恢复和取消时的状态。", WorkspaceID: "OneCatch", Status: "completed", Summary: "完成 4 项修复，相关回归测试通过。详细证据已保留在对话中。", Enabled: true, Runs: 1, TaskID: "task3", NextRun: time.Now()},
+		},
+	}
 	for _, width := range []int{1100, 480} {
-		if err := window.Screenshot(el.Root(a), width, 900, filepath.Join(dir, fmt.Sprintf("team-%d.png", width))); err != nil {
+		if err := window.Screenshot(el.Root(a), width, 960, filepath.Join(dir, fmt.Sprintf("team-channel-%d.png", width))); err != nil {
 			t.Fatal(err)
 		}
 	}
+	a.team.livePerms = nil
+	a.team.snapshot.Decisions = nil
+	a.team.snapshot.Jobs[0].RunID = "run1"
+	a.team.snapshot.Jobs[0].MemberID = "engineer"
+	a.team.snapshot.Jobs[0].LastActivityAt = time.Now().Add(-5 * time.Minute)
+	a.team.snapshot.Jobs = append(a.team.snapshot.Jobs, domain.Job{ID: "queue", Title: "复核合并请求", Status: "queued", Enabled: true})
+	a.team.jobID = "daily"
+	for _, view := range []string{"channel", "job", "settings", "memory"} {
+		a.team.view = view
+		if err := window.Screenshot(el.Root(a), 1000, 695, filepath.Join(dir, "desktop-"+view+".png")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.team.snapshot.Jobs = append(a.team.snapshot.Jobs, domain.Job{ID: "monday", Title: "每周项目巡检", Prompt: "检查近期变更、测试状态和待处理风险，给出有证据的简报。", MemberID: "reviewer", WorkspaceID: "OneCatch", Calendar: domain.MondayMorning, IntervalMinutes: 10080, Enabled: true, Status: "scheduled", NextRun: (domain.Job{Calendar: domain.MondayMorning}).NextScheduledTime(time.Now())}, domain.Job{ID: "triage", Title: "整理待办", Prompt: "归纳本周待处理事项。", MemberID: "lead", WorkspaceID: "OneCatch", IntervalMinutes: 120, Status: "completed"})
+	a.showTeamSettings("settings")
+	a.team.settings.SetValue("例行任务")
+	for _, width := range []int{1100, 480} {
+		if err := window.Screenshot(el.Root(a), width, 800, filepath.Join(dir, fmt.Sprintf("routines-%d.png", width))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.team.beginRoutine(true)
+	if err := window.Screenshot(el.Root(a), 1100, 830, filepath.Join(dir, "routine-form.png")); err != nil {
+		t.Fatal(err)
+	}
+	a.team.closeRoutine()
+	a.team.view = "tasks"
+	if err := window.Screenshot(el.Root(a), 1100, 900, filepath.Join(dir, "team-tasks.png")); err != nil {
+		t.Fatal(err)
+	}
 	a.team.form = true
-	a.syncTeamPickers()
-	if err := window.Screenshot(el.Root(a), 1100, 1000, filepath.Join(dir, "team-form.png")); err != nil {
+	if err := window.Screenshot(el.Root(a), 1100, 900, filepath.Join(dir, "team-form.png")); err != nil {
 		t.Fatal(err)
 	}
 	a.team.form = false
-	a.team.snapshot.Members = domain.DefaultMembers()
-	a.team.snapshot.Memories = []domain.Memory{{ID: "memory", Text: "先复现错误，再用针对性测试验证修复。", Approved: true}}
-	a.team.snapshot.Decisions = []domain.Decision{{ID: "decision", Question: "是否保留旧版配置格式的兼容读取？", Options: []string{"A：保留一个版本", "B：直接迁移"}, Recommendation: "A：保留一个版本"}}
-	for _, section := range []string{"members", "memory", "decisions", "policy", "activity"} {
-		a.team.manage.section = section
-		if err := window.Screenshot(el.Root(a), 1100, 900, filepath.Join(dir, "team-"+section+".png")); err != nil {
+	a.team.view = "channel"
+	for _, sec := range []string{"team-members", "team-memory", "team-policy", "team-activity"} {
+		a.openSettingsSection(sec)
+		if err := window.Screenshot(el.Root(a), 1200, 860, filepath.Join(dir, sec+".png")); err != nil {
 			t.Fatal(err)
 		}
 	}
-
+	a.closeSettings()
+	applyPalette(true)
+	defer applyPalette(false)
+	a.team.view = "channel"
+	if err := window.Screenshot(el.Root(a), 1100, 960, filepath.Join(dir, "team-channel-dark.png")); err != nil {
+		t.Fatal(err)
+	}
+	a.openSettingsSection("team-members")
+	if err := window.Screenshot(el.Root(a), 1200, 860, filepath.Join(dir, "team-members-dark.png")); err != nil {
+		t.Fatal(err)
+	}
+	a.openSettingsSection("team-policy")
+	if err := window.Screenshot(el.Root(a), 1200, 860, filepath.Join(dir, "team-policy-dark.png")); err != nil {
+		t.Fatal(err)
+	}
+	a.closeSettings()
 }
 
 func teamTestApp(t *testing.T) *app {
@@ -122,32 +314,112 @@ func teamTestApp(t *testing.T) *app {
 	return a
 }
 
-func TestTeamManagementNavigationAndNewGoal(t *testing.T) {
+func TestTeamSidebarJobNavigationPreservesDrafts(t *testing.T) {
+	applyPalette(false)
 	a := teamTestApp(t)
 	a.ui.Preferences.Mode = "team"
 	a.ui.Preferences.Collapsed = false
-	router, frame, click := alignmentRouter(el.Root(a), 1100, 850, 1)
-	for _, name := range []string{"团队成员", "长期记忆", "决策收件箱", "自主等级与调度", "活动与审计"} {
-		node, ok := alignmentButton(router.AppendSemantics(nil), name)
+	a.prompt = "工作台草稿"
+	a.team.chatDraft = "频道草稿"
+	a.team.snapshot.Jobs = []domain.Job{
+		{ID: "a", Title: "检查测试", Status: "running", RunID: "run-a", Enabled: true},
+		{ID: "b", Title: "核对文档", Status: "completed", RunID: "run-b", Enabled: true},
+		{ID: "c", Title: "等待派发", Status: "queued", Enabled: true},
+	}
+	a.team.snapshot.Decisions = []domain.Decision{{ID: "d", Question: "是否继续？", Options: []string{"确认继续", "停止"}}}
+	router, frame, click := alignmentRouter(el.Root(a), 1100, 900, 1)
+	choose := func(label string) {
+		t.Helper()
+		node, ok := alignmentButton(router.AppendSemantics(nil), label)
 		if !ok {
-			t.Fatal(name)
+			t.Fatalf("missing %s", label)
 		}
 		click(node.Bounds)
 		frame()
-		if a.team.manage.section == "" {
-			t.Fatal("management page not opened")
+	}
+	choose("排队")
+	if _, ok := alignmentButton(router.AppendSemantics(nil), "等待派发"); ok {
+		t.Fatal("queue did not collapse")
+	}
+	choose("排队")
+	choose("检查测试")
+	if a.team.view != "job" || a.team.detail || a.team.jobID != "a" || a.team.threads["run-a"] == nil {
+		t.Fatal("job did not open inline")
+	}
+	a.team.threads["run-a"].draft = "追问 A"
+	choose("核对文档")
+	if a.team.threads["run-b"] == nil || a.team.threads["run-b"].draft != "" {
+		t.Fatal("follow-up leaked between runs")
+	}
+	choose("是否继续？")
+	if a.team.view != "pending" {
+		t.Fatal("pending decision not opened")
+	}
+	if _, ok := alignmentButton(router.AppendSemantics(nil), "确认继续"); !ok {
+		t.Fatal("decision action missing")
+	}
+	choose("返回主会话")
+	if a.team.view != "channel" || a.prompt != "工作台草稿" || a.team.chatDraft != "频道草稿" || a.team.threads["run-a"].draft != "追问 A" {
+		t.Fatal("drafts changed across navigation")
+	}
+}
+
+func TestTeamBucketsSeparateQueueAndRecent(t *testing.T) {
+	now := time.Now()
+	jobs := []domain.Job{{ID: "run", Status: "running"}, {ID: "judge", Status: "running", JudgeDecisionID: "d"}, {ID: "waiting", Status: "waiting"}, {ID: "proposal", Status: "proposed"}}
+	for i := 0; i < 8; i++ {
+		jobs = append(jobs, domain.Job{ID: fmt.Sprint(i), Status: "completed", CreatedAt: now.Add(time.Duration(i) * time.Hour)})
+	}
+	running, queued, recent := teamBuckets(jobs)
+	if len(running) != 1 || running[0].ID != "run" || len(queued) != 1 || queued[0].ID != "waiting" || len(recent) != 6 || recent[0].ID != "7" || recent[5].ID != "2" {
+		t.Fatal("unexpected task grouping, visibility or ordering")
+	}
+}
+
+func TestTeamModeSwitchKeepsGeometry(t *testing.T) {
+	applyPalette(false)
+	a := teamTestApp(t)
+	a.ui.Preferences.Collapsed = false
+	for _, width := range []float32{180, 210, 245} {
+		a.ui.Preferences.SidebarWidth = width
+		a.ui.Preferences.Mode = "workbench"
+		router, frame, click := alignmentRouter(el.Root(a), 1100, 800, 1)
+		left, ok := alignmentButton(router.AppendSemantics(nil), "工作台")
+		right, ok2 := alignmentButton(router.AppendSemantics(nil), "自主团队")
+		if !ok || !ok2 || left.Bounds.Dx() < 70 || right.Bounds.Dx() < 70 || left.Bounds.Max.X > right.Bounds.Min.X || right.Bounds.Max.X > int(width) {
+			t.Fatalf("mode geometry %v: %v %v", width, left.Bounds, right.Bounds)
+		}
+		click(right.Bounds)
+		frame()
+		next, ok := alignmentButton(router.AppendSemantics(nil), "自主团队")
+		if !ok || next.Bounds != right.Bounds {
+			t.Fatalf("mode switch shifted at %v: %v -> %v", width, right.Bounds, next.Bounds)
 		}
 	}
-	node, ok := alignmentButton(router.AppendSemantics(nil), "新建目标")
-	if !ok {
-		t.Fatal("new goal missing")
+}
+
+func TestTeamRoutineTemplatePreservesGoal(t *testing.T) {
+	applyPalette(false)
+	a := teamTestApp(t)
+	a.ui.Preferences.Mode = "team"
+	a.ui.Preferences.Collapsed = false
+	a.team.title = "未完成目标"
+	a.team.prompt = "已有草稿"
+	a.team.access.SetValue("workspace-write")
+	a.selectTeamPage("routine")
+	router, frame, click := alignmentRouter(el.Root(a), 1100, 800, 1)
+	for _, label := range []string{"添加每周项目巡检", "取消"} {
+		node, ok := alignmentButton(router.AppendSemantics(nil), label)
+		if !ok {
+			t.Fatalf("missing %s", label)
+		}
+		click(node.Bounds)
+		frame()
+		if label != "取消" && (!a.team.routineForm || a.team.frequency.Value() != domain.MondayMorning || a.team.access.Value() != "read-only") {
+			t.Fatal("incorrect weekly template defaults")
+		}
 	}
-	click(node.Bounds)
-	frame()
-	if a.team.manage.section != "" || !a.team.form {
-		t.Fatal("new goal hidden by management page")
-	}
-	if teamMemberValue(a.team.member.Value()) != "" {
-		t.Fatal("default member submitted as member ID")
+	if a.team.title != "未完成目标" || a.team.prompt != "已有草稿" || a.team.access.Value() != "workspace-write" || a.team.frequency.Value() != "0" {
+		t.Fatal("routine overwrote goal draft")
 	}
 }

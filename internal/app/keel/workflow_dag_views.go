@@ -307,7 +307,7 @@ func (a *app) dagInspector(cx *el.Context) el.Element {
 	}
 	fields.Child(dagField("类型", a.workflowSelect(cx, "dag-kind/"+s.ID, "类型", s.Kind, []kit.SelectOption{{Value: domainworkflows.StepAgent, Label: "Agent"}, {Value: domainworkflows.StepCommand, Label: "命令"}}, func(value string) { a.setDAGKind(i, value) })))
 	if s.Kind == domainworkflows.StepCommand {
-		fields.Child(dagField("命令", el.TextArea().ID("dag-command/"+s.ID).Name("命令").Placeholder("npm run e2e").Bind(&s.Command).AutoGrow(3, 8).WFull().Mono().Border(0, theme.Border).Bg(theme.Subtle).Rounded(8).P(10).TextSize(13).OnChange(func(string) { a.syncWorkflowDocument() })),
+		fields.Child(dagField("命令", textArea("dag-command/"+s.ID, "命令", &s.Command, 3, 8).Placeholder("npm run e2e").WFull().Mono().OnChange(func(string) { a.syncWorkflowDocument() })),
 			el.Text("在工作区目录执行。退出码 0 算通过；失败时若有返工连线，输出会作为意见退回给目标步骤，否则重试后暂停。").TextSize(11).TextColor(theme.Muted))
 	} else {
 		a.dagAgentFields(cx, fields, i)
@@ -340,7 +340,7 @@ func (a *app) dagAgentFields(cx *el.Context, fields *el.DivEl, i int) {
 		dagField("推理强度", a.workflowEffortPicker(cx, i)),
 		dagField("沙箱", a.workflowSelect(cx, "dag-sandbox/"+s.ID, "沙箱", s.Sandbox, []kit.SelectOption{{Value: "read-only", Label: "只读"}, {Value: "workspace-write", Label: "工作区访问"}, {Value: "full", Label: "完全访问", Disabled: s.WorkerID != "local" || !a.settings.Security.AllowFullSandbox && s.Sandbox != "full"}}, func(value string) { s.Sandbox = value })),
 		dagField("Worker", a.workflowSelect(cx, "dag-worker/"+s.ID, "Worker", s.WorkerID, workers, func(value string) { a.setDAGWorker(i, value) })),
-		dagField("这一步要做什么", el.TextArea().ID("dag-prompt/"+s.ID).Name("步骤说明").Placeholder("留空则直接按任务目标执行").Bind(&s.Prompt).AutoGrow(5, 12).WFull().Border(0, theme.Border).Bg(theme.Subtle).Rounded(8).P(10).TextSize(13).OnChange(func(string) { a.syncWorkflowDocument() })))
+		dagField("这一步要做什么", textArea("dag-prompt/"+s.ID, "步骤说明", &s.Prompt, 5, 12).Placeholder("留空则直接按任务目标执行").WFull().OnChange(func(string) { a.syncWorkflowDocument() })))
 }
 
 // dagEdgeList shows the connections of one step so they can be read and

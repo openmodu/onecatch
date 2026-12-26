@@ -239,7 +239,7 @@ func (a *app) skillDebugInspector(cx *el.Context) el.Element {
 	d.HistoryMenu.SetDisabled(d.Running)
 	heading.Child(d.HistoryMenu.Render(cx))
 	body := el.Div().Grow().H(el.Dp(0)).ScrollY().P(12).Gap(12)
-	prompt := el.TextArea().ID("skill-debug-prompt").Name("测试请求").Bind(&d.Prompt).Placeholder("输入一个应该触发此 Skill 的真实任务…").AutoGrow(1, 5).MinH(el.Dp(40)).Bg(theme.Subtle).Rounded(8).P(10).TextSize(12).ReadOnly(d.Running).FocusStyle(neutralInputFocus).Grow().W(el.Dp(0))
+	prompt := textArea("skill-debug-prompt", "测试请求", &d.Prompt, 1, 5).Placeholder("输入一个应该触发此 Skill 的真实任务…").MinH(el.Dp(40)).ReadOnly(d.Running).FocusStyle(neutralInputFocus).Grow().W(el.Dp(0))
 	fg := theme.OnColor
 	label, icon, variant, callback := "运行调试", "play", kit.ButtonPrimary, a.runSkillDebug
 	if d.Running {

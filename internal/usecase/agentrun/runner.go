@@ -56,6 +56,13 @@ type Request struct {
 	Remote *seam.Target
 	// Prompt is the task description handed to the agent.
 	Prompt string
+	// ThreadTitle optionally names a newly started Codex thread so native Codex
+	// clients display the human task title instead of a raw prompt wrapper.
+	ThreadTitle string
+	// Ephemeral marks short-lived internal helper calls (title generation,
+	// chat routing, commit messages, diff reviews) so they do not persist
+	// clutter threads into the user's native Codex history.
+	Ephemeral bool
 	// Model optionally overrides the runtime's default model.
 	Model string
 	// ReasoningEffort optionally overrides the Codex model's reasoning effort.
@@ -73,6 +80,9 @@ type Request struct {
 	Provider string
 	// Sandbox selects the permission level; defaults to SandboxWorkspaceWrite.
 	Sandbox Sandbox
+	// DisallowedTools restricts specific tool patterns (e.g. Claude Code
+	// --disallowedTools hard gates for autonomous team tasks).
+	DisallowedTools []string
 	// ResumeSessionID, when set, continues a prior run instead of starting a
 	// fresh one: the runtime reopens that session (keeping its context and
 	// history) and applies Prompt as the next turn. The id is the SessionID a

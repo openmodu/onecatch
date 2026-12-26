@@ -8,7 +8,6 @@
 | --- | --- | --- |
 | `assets` | 通用 SVG、运行时图标、解析、缓存和栅格化 | 页面调用图标绘制函数 |
 | `terminalview` | 终端模拟器画布、输入法、键鼠输入、颜色、选区和搜索 | 页面注入写入、尺寸变化等回调 |
-| `filepicker` | 系统文件选择器 | 页面传入选择请求，读取结果 |
 
 `assets` 和 `terminalview` 不依赖桌面 app、service 或 repo，测试随组件放置。终端进程的启动、远程连接和 PTY 管理仍在 `service/terminal`，没有搬进 UI 组件。
 

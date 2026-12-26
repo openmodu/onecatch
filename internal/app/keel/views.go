@@ -14,6 +14,7 @@ import (
 	"github.com/dyike/keel/ui/core"
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/kit"
+	"github.com/dyike/keel/ui/markdown"
 	"github.com/dyike/keel/ui/theme"
 	uiassets "github.com/openmodu/onecatch/internal/app/keel/assets"
 	domaintasks "github.com/openmodu/onecatch/internal/domain/tasks"
@@ -37,8 +38,10 @@ func applyPalette(dark bool) { applyAppPalette(dark, "forest") }
 
 func applyAppPalette(dark bool, accent string) {
 	p := theme.Light()
+	markdown.SelectionBg = theme.RGB(0xb4d5fe)
 	if dark {
 		p = theme.Dark()
+		markdown.SelectionBg = theme.RGB(0x305476)
 		p.Bg, p.Surface, p.Subtle, p.SubtleHover = theme.RGB(0x222222), theme.RGB(0x2c2c2c), theme.RGB(0x333333), theme.RGB(0x3e3e3e)
 		sidebarColor, seamColor = theme.RGB(0x272727), theme.RGB(0x393939)
 	} else {
@@ -117,11 +120,6 @@ func iconButton(label string, action func(), variant kit.ButtonVariant, name kit
 
 func action(cx *el.Context, id, label string, icon kit.IconName, callback func()) el.Element {
 	return iconButton(label, callback, kit.ButtonGhost, icon).ID(id).Name(label).Size(28).Compact(true).Render(cx)
-}
-
-func field(id, hint string, value *string) *el.InputEl {
-	return el.Input().ID(id).Name(uiText(hint)).Placeholder(uiText(hint)).Bind(value).Border(0, color.NRGBA{}).Bg(theme.Subtle).Rounded(8).Px(12).TextSize(13).
-		FocusStyle(neutralInputFocus)
 }
 
 func dragArea(cx *el.Context, d *el.DivEl) *el.DivEl {
@@ -214,10 +212,12 @@ func (a *app) headerForPlatform(cx *el.Context, platform string) el.Element {
 	if a.page == "skills" {
 		title = "Skills 管理"
 	}
+	var leadingIcon el.Element = uiassets.Outline(cx, kit.IconFolder, 18, theme.Muted)
 	if a.teamHome() {
-		title = "自主团队"
+		title = a.teamHeaderTitle()
+		leadingIcon = nil
 	}
-	left := el.Div().Row().Items(el.Center).Gap(10).Grow().HFull().Child(uiassets.Outline(cx, kit.IconFolder, 18, theme.Muted))
+	left := el.Div().Row().Items(el.Center).Gap(10).Grow().HFull().Child(leadingIcon)
 	if !a.teamHome() && a.task != nil && a.page == "" {
 		category := a.task.Category
 		if category == "" || category == "other" {
@@ -256,6 +256,9 @@ func (a *app) headerForPlatform(cx *el.Context, platform string) el.Element {
 		left.Pl(18)
 	}
 	bar.Child(left)
+	if a.teamHome() {
+		bar.Child(a.teamToolbar(cx))
+	}
 	if a.ui.Preferences.Mode == "team" && a.team.detail {
 		bar.Child(button("团队首页", func() { a.team.detail = false; a.loadTeam() }, kit.ButtonGhost).ID("team-home").Render(cx))
 	}
@@ -340,20 +343,13 @@ func (a *app) composer(cx *el.Context) el.Element {
 			hint = strings.TrimSuffix(hint, "…") + "，@ 某个步骤只发给它…"
 		}
 	}
-	// Keel places the empty caret 2dp before the hint, with a 1.5dp width.
-	// Reserve at least 4dp inside the input's clip or it disappears entirely.
-	input := el.TextArea().PasteReader(readClipboard).OnPaste(a.pasteTaskAttachments).OnPasteError(a.fail).ID("prompt").Name("任务指令").Document(&a.promptDocument).OnChange(func(text string) { a.prompt = text }).Placeholder(hint).AutoGrow(4, 10).Scrollbars(el.ScrollbarAlways).Border(0, color.NRGBA{}).Bg(color.NRGBA{}).Px(4).Py(2).TextSize(14).Weight(font.Normal).LineHeight(1.6).WFull()
-	// As in the Wails client: Enter sends, Shift+Enter breaks the line, and
-	// an input method composing text keeps Enter to confirm its candidate.
-	input.CaptureKeys(string(key.NameReturn), string(key.NameEnter)).OnKey(func(e el.KeyEvent) bool {
-		if a.composerSkillKey(cx, e) || a.composerMentionKey(cx, e) {
-			return true
-		}
-		if e.State == el.KeyPress {
-			a.send()
-		}
-		return true
-	})
+	rows := 2
+	if a.task == nil {
+		rows = 3
+	}
+	input := messageInput("prompt", "任务指令", hint, rows, 10, a.send, func(e el.KeyEvent) bool {
+		return a.composerSkillKey(cx, e) || a.composerMentionKey(cx, e)
+	}).PasteReader(readClipboard).OnPaste(a.pasteTaskAttachments).OnPasteError(a.fail).Document(&a.promptDocument).OnChange(func(text string) { a.prompt = text }).Scrollbars(el.ScrollbarAlways).WFull()
 	if a.skillPicker.open || a.mentionPicker.open {
 		input.CaptureKeys(string(key.NameReturn), string(key.NameEnter), string(key.NameTab), string(key.NameEscape), string(key.NameUpArrow), string(key.NameDownArrow))
 	}
@@ -407,20 +403,12 @@ func (a *app) composer(cx *el.Context) el.Element {
 	if a.library.Queue && a.task == nil {
 		sendLabel = "加入队列"
 	}
-	send := iconButton("", a.send, kit.ButtonPrimary, kit.IconExternalLink).ID("send").Name(sendLabel).Size(30).Compact(true).Loading(a.busy)
 	canResumeEmpty := a.detail != nil && !a.detail.Active && a.detail.Run.Status == domainworkflows.RunPaused
 	sendDisabled := a.instructionBusy() || a.loading || a.task != nil && a.task.Status == domaintasks.StatusQueued && a.runID == "" || (a.task == nil || a.runID != "") && !canResumeEmpty && strings.TrimSpace(a.prompt) == "" && len(a.attachments.Items) == 0 || a.attachments.Loading || a.attachments.Picking
 	if a.task == nil && !a.conversationWorkerReady() {
 		sendDisabled = true
 	}
-	send.SetDisabled(sendDisabled)
-	sendControl := send.Render(cx)
-	if circle, ok := sendControl.(*el.DivEl); ok {
-		circle.Rounded(7).W(el.Dp(32)).H(el.Dp(32)).Px(0)
-		if sendDisabled {
-			circle.DisabledStyle(func(s *el.Style) { s.Bg(mixColor(theme.Primary, theme.Subtle, 0.5)) })
-		}
-	}
+	sendControl := sendButton(cx, "send", sendLabel, a.send, a.busy, sendDisabled)
 	if a.detail != nil && a.detail.Active && strings.TrimSpace(a.prompt) == "" && len(a.attachments.Items) == 0 {
 		stop := iconButton("", a.stop, kit.ButtonSecondary, kit.IconBan).ID("stop").Name("停止当前轮次").Size(30).Compact(true).Loading(a.busy)
 		stop.SetDisabled(a.instructionBusy() || a.loading)
@@ -428,23 +416,15 @@ func (a *app) composer(cx *el.Context) el.Element {
 	} else if a.detail == nil || a.detail.Run.Status == domainworkflows.RunRunning || a.detail.Run.Status == domainworkflows.RunPaused || a.detail.Run.Status == domainworkflows.RunCompleted {
 		controls.Child(sendControl)
 	}
-	composerBg := theme.Subtle
-	box := el.Div().ID("composer-input").Role("group").Name("消息输入框").WFull().Px(12).Py(10).Gap(8).Rounded(20).Bg(composerBg)
+	box := messageBox("composer-input")
 	if loop := a.composerLoopControl(cx); loop != nil {
 		box.Child(loop)
 	}
 	if len(a.attachments.Items) > 0 || a.attachments.Loading {
 		box.Child(a.attachmentStrip(cx))
 	}
-	// The composer is already the input's surface. Keep the transparent editor
-	// transparent on focus too; the global frameless focus fill is for controls.
-	inputPalette := theme.Current()
-	inputPalette.Frameless = false
-	// Keel renders the native reference pill, including its ink bounds and
-	// baseline; OneCatch only selects the background color.
-	inputPalette.Subtle = mixColor(theme.Info, composerBg, .20)
-	// Keep the editor subtree stable when attachment or loop rows appear.
-	box.Child(cx.Themed(inputPalette, el.ViewFunc(func(*el.Context) el.Element { return input })).ID("composer-editor").WFull(), controls)
+	// Keep the editor identity stable as loop and attachment rows change.
+	box.Child(messageEditor(cx, input).ID("composer-editor").WFull(), controls)
 	if a.task == nil && !a.conversationWorkerReady() {
 		box.Child(el.Text(uiText("所选 Worker 不可用，或不支持当前 Agent。请选择可用的执行位置。")).TextSize(12).TextColor(theme.Danger))
 	}

@@ -44,12 +44,18 @@ func (e teamExecutor) Validate(ctx context.Context, j domain.Job) error {
 	return nil
 }
 func (e teamExecutor) Prepare(ctx context.Context, j domain.Job) (string, error) {
-	if j.MemberID != "" && j.WorkflowID == "team_goal" {
+	if j.MemberID != "" && (j.WorkflowID == "team_goal" || j.WorkflowID == "team_lead" || j.WorkflowID == "team_chief_of_staff") {
 		d, err := e.app.definitionFor(ctx, j.WorkflowID, j.WorkspaceID)
 		if err != nil {
 			return "", err
 		}
-		d.ID = "team-goal-" + j.ID
+		prefix := "team-goal-"
+		if j.WorkflowID == "team_lead" {
+			prefix = "team-lead-"
+		} else if j.WorkflowID == "team_chief_of_staff" {
+			prefix = "team-cos-"
+		}
+		d.ID = prefix + j.ID
 		d.Name = "自主团队 · " + j.MemberID
 		for i := range d.Steps {
 			d.Steps[i].Runtime = j.Harness
@@ -210,6 +216,63 @@ func (e teamExecutor) PollWait(ctx context.Context, taskID string) (bool, error)
 	return err == nil, err
 }
 
+type TeamLivePermission struct {
+	RunID     string `json:"runId"`
+	RequestID string `json:"requestId"`
+	JobID     string `json:"jobId"`
+	TaskID    string `json:"taskId"`
+	JobTitle  string `json:"jobTitle"`
+	ToolName  string `json:"toolName"`
+	Title     string `json:"title"`
+	Detail    string `json:"detail,omitempty"`
+}
+
+// ListTeamLivePermissions returns active runtime tool-permission prompts owned
+// by team jobs so the team channel can surface one-tap allow/deny cards.
+func (a *Service) ListTeamLivePermissions(ctx context.Context) ([]TeamLivePermission, error) {
+	snap, err := a.TeamSnapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	byRun := map[string]domain.Job{}
+	for _, j := range snap.Jobs {
+		if j.RunID != "" {
+			byRun[j.RunID] = j
+		}
+	}
+	if len(byRun) == 0 || a.runtimes == nil {
+		return nil, nil
+	}
+	a.runtimes.permissionMu.Lock()
+	defer a.runtimes.permissionMu.Unlock()
+	var out []TeamLivePermission
+	for _, p := range a.runtimes.pendingPermissions {
+		job, ok := byRun[p.runID]
+		if !ok {
+			continue
+		}
+		detail := strings.TrimSpace(p.request.DecisionReason)
+		if detail == "" {
+			detail = strings.TrimSpace(p.request.Description)
+		}
+		if detail == "" {
+			if cmd, ok := p.request.Input["command"].(string); ok {
+				detail = strings.TrimSpace(cmd)
+			}
+		}
+		out = append(out, TeamLivePermission{
+			RunID:     p.runID,
+			RequestID: p.request.ID,
+			JobID:     job.ID,
+			TaskID:    job.TaskID,
+			JobTitle:  job.Title,
+			ToolName:  p.request.ToolName,
+			Title:     p.request.Title,
+			Detail:    detail,
+		})
+	}
+	return out, nil
+}
 func (r *RuntimeRegistry) teamNeedsInput(runID string) bool {
 	r.permissionMu.Lock()
 	found := false
@@ -250,6 +313,10 @@ func checkTeamGitHubRun(ctx context.Context, endpoint string) (string, error) {
 }
 
 func (e teamExecutor) Resume(ctx context.Context, taskID, instruction string) error {
+	return e.ResumeWithGateOverride(ctx, taskID, instruction, false, nil)
+}
+
+func (e teamExecutor) ResumeWithGateOverride(ctx context.Context, taskID, instruction string, gateOverride bool, extraGates []string) error {
 	e.app.queueMu.Lock()
 	defer e.app.queueMu.Unlock()
 	task, err := e.app.store.Repos.Tasks.GetTask(ctx, taskID)
@@ -273,23 +340,96 @@ func (e teamExecutor) Resume(ctx context.Context, taskID, instruction string) er
 	if len(runs) == 0 {
 		return errors.New("运行不存在")
 	}
-	_, err = e.app.ResumeRun(ctx, runs[0].ID, instruction)
+	run := runs[0]
+	if gateOverride || len(extraGates) > 0 {
+		if gateOverride {
+			run.GateOverride = true
+		}
+		if len(extraGates) > 0 {
+			run.ExtraGates = append([]string(nil), extraGates...)
+		}
+		run.UpdatedAt = time.Now().UTC()
+		if _, err := e.app.store.Repos.Workflows.UpdateRun(ctx, run, run.Revision); err != nil {
+			return err
+		}
+	}
+	_, err = e.app.ResumeRun(ctx, run.ID, instruction)
 	return err
 }
 func (a *Service) SaveTeamMember(ctx context.Context, m domain.Member) error {
 	return a.team.SaveMember(ctx, m)
 }
 func (a *Service) SaveTeamMemory(ctx context.Context, m domain.Memory) error {
-	return a.team.SaveMemory(ctx, m)
+	if err := a.team.SaveMemory(ctx, m); err != nil {
+		return err
+	}
+	if snap, err := a.team.Snapshot(ctx); err == nil {
+		_ = a.syncTeamMemoryArchive(snap)
+	}
+	return nil
 }
 func (a *Service) TeamMemoryAction(ctx context.Context, id, action string) error {
-	return a.team.MemoryAction(ctx, id, action)
+	if err := a.team.MemoryAction(ctx, id, action); err != nil {
+		return err
+	}
+	if snap, err := a.team.Snapshot(ctx); err == nil {
+		_ = a.syncTeamMemoryArchive(snap)
+	}
+	return nil
+}
+func (a *Service) RequestTeamBriefing(ctx context.Context, workspaceID string) (domain.Job, error) {
+	job, err := a.team.RequestBriefing(ctx, workspaceID)
+	if err != nil {
+		return domain.Job{}, err
+	}
+	if a.rootCtx.Err() == nil && !a.teamDaemonLive() {
+		a.wg.Add(1)
+		go func() {
+			defer a.wg.Done()
+			_ = a.team.Tick(a.rootCtx)
+		}()
+	}
+	return job, nil
+}
+func (a *Service) SetTeamAutoBriefing(ctx context.Context, on bool) error {
+	return a.team.SetAutoBriefing(ctx, on)
 }
 func (a *Service) ConfigureTeam(ctx context.Context, autonomy string, maxActive int) error {
 	return a.team.Configure(ctx, autonomy, maxActive)
 }
 func (a *Service) AnswerTeamDecision(ctx context.Context, id, answer string) error {
 	return a.team.ResolveDecision(ctx, id, answer)
+}
+func (a *Service) AnswerTeamDecisionWithOptions(ctx context.Context, id, answer string, unlockGates bool) error {
+	return a.team.ResolveDecisionWithOptions(ctx, id, answer, unlockGates)
+}
+func (a *Service) TeamBriefingFeedback(ctx context.Context, feedID string, useful bool) error {
+	return a.team.BriefingFeedback(ctx, feedID, useful)
+}
+func (a *Service) MarkTeamFeedRead(ctx context.Context, channelSlug string) error {
+	return a.team.MarkFeedRead(ctx, channelSlug)
+}
+func (a *Service) SaveTeamChannel(ctx context.Context, ch domain.Channel) (domain.Channel, error) {
+	saved, err := a.team.SaveChannel(ctx, ch)
+	if err != nil {
+		return domain.Channel{}, err
+	}
+	if snap, snapErr := a.team.Snapshot(ctx); snapErr == nil {
+		_ = a.syncTeamMemoryArchive(snap)
+	}
+	return saved, nil
+}
+func (a *Service) ArchiveTeamChannel(ctx context.Context, slug string, archived bool) error {
+	if err := a.team.ArchiveChannel(ctx, slug, archived); err != nil {
+		return err
+	}
+	if snap, snapErr := a.team.Snapshot(ctx); snapErr == nil {
+		_ = a.syncTeamMemoryArchive(snap)
+	}
+	return nil
+}
+func (a *Service) SetTeamExtraGates(ctx context.Context, rules []string) error {
+	return a.team.SetExtraGates(ctx, rules)
 }
 func (a *Service) EditTeamGoal(ctx context.Context, j domain.Job) error {
 	return a.team.EditGoal(ctx, j)
@@ -317,4 +457,8 @@ func (a *Service) PostTeamMessage(ctx context.Context, id, text string) error {
 
 func (a *Service) teamRunActive(id string, status domainworkflows.RunStatus) bool {
 	return a.isActive(id) || status == domainworkflows.RunRunning && a.forwardTeamReply("active", id, errors.New("inactive")) == nil
+}
+
+func (a *Service) SetTeamRoutineCadence(ctx context.Context, id string, minutes int, calendar string) error {
+	return a.team.SetRoutineCadence(ctx, id, minutes, calendar)
 }

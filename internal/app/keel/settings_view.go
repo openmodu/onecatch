@@ -33,6 +33,11 @@ func (p *settingsPage) activateSettingsSection(id string) {
 	if id == "mobile" {
 		p.loadMobileAccess()
 	}
+	if isTeamSettingsSection(id) {
+		p.app.team.manage.policy = nil
+		p.app.syncTeamPickers()
+		p.app.loadTeam()
+	}
 }
 
 // Settings owns navigation and search; section IDs still address repository
@@ -61,7 +66,13 @@ func (p *settingsPage) ensureSettingsView() {
 		query = p.view.Query()
 	}
 	next := kit.Settings().Size(kit.SettingsSizeMedium).GroupVariant(kit.GroupBoxNormal).SearchInSidebar(true).PageHeading(false)
-	icons := []kit.IconName{kit.IconSettings, kit.IconUser, kit.IconInbox, kit.IconLock, kit.IconFolder, kit.IconPhone, kit.IconComputer, kit.IconArchive, kit.IconArchive, kit.IconInfo}
+	icons := []kit.IconName{
+		kit.IconSettings, kit.IconUser, kit.IconInbox, kit.IconLock, kit.IconFolder,
+		kit.IconPhone, kit.IconComputer,
+		kit.IconArchive, kit.IconArchive,
+		kit.IconUser, kit.IconFile, kit.IconSettings, kit.IconReceipt,
+		kit.IconInfo,
+	}
 	for i, section := range settingsSections {
 		groups := p.settingsGroups(section.ID)
 		for gi := range groups {
@@ -101,7 +112,7 @@ func (p *settingsPage) settingsFooter(cx *el.Context, id string) el.Element {
 	} else {
 		info.Grow().W(el.Dp(0))
 	}
-	if id != "" && id != "skills" && id != "experimental" && id != "mobile" && id != "updates" {
+	if id != "" && id != "skills" && id != "experimental" && id != "mobile" && id != "updates" && !isTeamSettingsSection(id) {
 		save := button("保存", p.saveSection, kit.ButtonPrimary).Loading(p.saving)
 		save.SetDisabled(!p.initialized)
 		reload := button("重新加载", p.reload, kit.ButtonGhost)
@@ -198,6 +209,14 @@ func (p *settingsPage) settingsGroups(id string) []kit.SettingGroup {
 		return []kit.SettingGroup{{Items: []kit.SettingItem{{Label: "Skills 同步目标", Keywords: []string{"Skill", "同步", "目录", "Agent"}, Content: el.ViewFunc(p.skillTargetSettings)}}}}
 	case "mobile":
 		return []kit.SettingGroup{{Items: []kit.SettingItem{{Label: "手机连接", Keywords: []string{"手机", "远程", "Worker", "配对", "二维码"}, Content: el.ViewFunc(p.mobileAccess)}}}}
+	case "team-members":
+		return p.app.teamSettingsMembersGroups()
+	case "team-memory":
+		return p.app.teamSettingsMemoryGroups()
+	case "team-policy":
+		return p.app.teamSettingsPolicyGroups()
+	case "team-activity":
+		return p.app.teamSettingsActivityGroups()
 	default:
 		return []kit.SettingGroup{{Items: []kit.SettingItem{{Label: "远端 Worker", Keywords: []string{"远端", "沙箱", "Worker", "环境", "配对"}, Content: el.ViewFunc(p.workerSettings)}}}}
 	}

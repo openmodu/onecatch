@@ -19,8 +19,8 @@ import (
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/theme"
+	"github.com/dyike/keel/ui/window"
 	uiassets "github.com/openmodu/onecatch/internal/app/keel/assets"
-	"github.com/openmodu/onecatch/internal/app/keel/filepicker"
 	desktopservice "github.com/openmodu/onecatch/internal/service/desktop"
 	_ "golang.org/x/image/bmp"
 	"golang.org/x/image/draw"
@@ -188,7 +188,7 @@ func (a *app) chooseAttachments() {
 	}
 	a.attachments.Picking = true
 	version := a.selection
-	filepicker.Choose(filepicker.Options{Title: "选择任务附件", Multiple: true}, func(result filepicker.Result) {
+	window.ChooseFiles(window.FileDialogOptions{Title: "选择任务附件", Multiple: true}, func(result window.FileDialogResult) {
 		core.Update(func() {
 			if a.closed {
 				return

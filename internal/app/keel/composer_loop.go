@@ -66,15 +66,11 @@ func (a *app) composerLoopControl(cx *el.Context) el.Element {
 	}
 	s.control.SetDisabled(disabled)
 	s.control.Color(theme.Info)
-	// The app's frameless palette has a transparent Border, which Switch
-	// uses for its off track. Give this control a visible track and thumb.
+	// Keel uses SubtleHover for the off track and Subtle when disabled.
 	palette := theme.Current()
-	palette.Border = theme.RGB(0x758197)
+	palette.SubtleHover = theme.RGB(0x768398)
 	palette.Surface = theme.RGB(0xffffff)
 	palette.Subtle = theme.RGB(0x8490a3)
-	if disabled {
-		palette.Border = theme.RGB(0xd5dbe5)
-	}
 	state, tone := "已关闭", theme.Muted
 	chipBg := theme.Surface
 	chipBorder := mixColor(theme.Muted, theme.Subtle, .45)

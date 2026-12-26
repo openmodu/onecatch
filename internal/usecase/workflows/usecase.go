@@ -103,6 +103,7 @@ type IDGenerator func(prefix string) string
 type RunResolution struct {
 	MaxConcurrency        int
 	InterruptGraceSeconds int
+	ExtraGates            []string
 	RuntimeSettings       map[string]domainworkflows.ResolvedRuntimeSettings
 }
 
@@ -227,6 +228,7 @@ func (s *Usecase) startTask(ctx context.Context, task domaintasks.Task, definiti
 	run.TaskID = task.ID
 	run.MaxConcurrency = resolution.MaxConcurrency
 	run.InterruptGraceSeconds = resolution.InterruptGraceSeconds
+	run.ExtraGates = append([]string(nil), resolution.ExtraGates...)
 	run.RuntimeSettings = resolution.RuntimeSettings
 	run, err = domainworkflows.Start(definition, run, s.now())
 	if err != nil {

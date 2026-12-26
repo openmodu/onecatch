@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -355,6 +356,60 @@ func TestCodexRunnerPassesModelSettingsToAppServer(t *testing.T) {
 	}
 	if !strings.Contains(string(standardPayload), `"serviceTier":null`) {
 		t.Fatalf("standard tier was not reset: %s", standardPayload)
+	}
+}
+
+func TestCodexRunnerNamesThreadsAndMarksEphemeralHelpers(t *testing.T) {
+	bin := stubCodexAppServerBinary(t)
+	runner := NewCodexRunner(bin)
+
+	ws := t.TempDir()
+	namedCapture := filepath.Join(t.TempDir(), "named.jsonl")
+	if _, err := runner.Run(context.Background(), Request{
+		Workspace:   ws + string(os.PathSeparator),
+		Prompt:      "check repo",
+		ThreadTitle: "快速检查 Git 状态与构建隐患",
+		Sandbox:     SandboxReadOnly,
+		Environment: append(os.Environ(), "ONECATCH_CODEX_CAPTURE="+namedCapture),
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	namedBytes, err := os.ReadFile(namedCapture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := string(namedBytes)
+	if !strings.Contains(named, `"method":"thread/name/set"`) || !strings.Contains(named, `"name":"快速检查 Git 状态与构建隐患"`) {
+		t.Fatalf("expected thread/name/set in requests: %s", named)
+	}
+	if strings.Contains(named, `"ephemeral":true`) {
+		t.Fatalf("named durable thread must not be ephemeral: %s", named)
+	}
+	if !strings.Contains(named, fmt.Sprintf(`"cwd":%q`, filepath.Clean(ws))) {
+		t.Fatalf("expected cleaned cwd %q in requests: %s", filepath.Clean(ws), named)
+	}
+
+	ephemeralCapture := filepath.Join(t.TempDir(), "ephemeral.jsonl")
+	if _, err := runner.Run(context.Background(), Request{
+		Workspace:   ws,
+		Prompt:      "internal brain routing",
+		ThreadTitle: "ignored",
+		Ephemeral:   true,
+		Sandbox:     SandboxReadOnly,
+		Environment: append(os.Environ(), "ONECATCH_CODEX_CAPTURE="+ephemeralCapture),
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	ephemeralBytes, err := os.ReadFile(ephemeralCapture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ephemeral := string(ephemeralBytes)
+	if !strings.Contains(ephemeral, `"ephemeral":true`) {
+		t.Fatalf("expected ephemeral:true on helper request: %s", ephemeral)
+	}
+	if strings.Contains(ephemeral, `"method":"thread/name/set"`) {
+		t.Fatalf("ephemeral helper must not call thread/name/set: %s", ephemeral)
 	}
 }
 

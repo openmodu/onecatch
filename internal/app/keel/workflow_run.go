@@ -143,7 +143,7 @@ func (a *app) stepActionForm(cx *el.Context, step domainworkflows.Step) el.Eleme
 	submit := button(confirm, a.submitStepAction, kit.ButtonPrimary).ID("run-step-submit").Compact(true).Size(28)
 	submit.SetDisabled(a.busy || !action.Rerun && strings.TrimSpace(action.Text) == "")
 	return el.Div().Gap(8).Pt(4).Child(
-		el.TextArea().ID("run-step-text/"+step.ID).Name(hint).Placeholder(hint).Bind(&action.Text).AutoGrow(2, 6).WFull().Bg(theme.Surface).Rounded(6).P(8).TextSize(12),
+		textArea("run-step-text/"+step.ID, hint, &action.Text, 2, 6).Placeholder(hint).WFull(),
 		el.Text(note).TextSize(10).TextColor(theme.Muted),
 		el.Div().Row().Gap(6).Child(el.Div().Grow(), button("取消", func() { a.workbench.StepAction = nil }, kit.ButtonGhost).Compact(true).Size(28).Render(cx), submit.Render(cx)),
 	)

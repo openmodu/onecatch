@@ -7,6 +7,7 @@ import (
 	"time"
 
 	domaintasks "github.com/openmodu/onecatch/internal/domain/tasks"
+	domainteam "github.com/openmodu/onecatch/internal/domain/team"
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
 )
 
@@ -187,7 +188,7 @@ func (a *Service) taskYieldsQueue(task domaintasks.Task) bool {
 // A team decision permits only a read-only shadow judge to pass it. Ordinary
 // queued work continues to wait for the user's answer.
 func (a *Service) teamDecisionYieldsToJudge(task domaintasks.Task) bool {
-	if task.Status != domaintasks.StatusPaused || (task.WorkflowID != "team_goal" && !strings.HasPrefix(task.WorkflowID, "team-goal-")) {
+	if task.Status != domaintasks.StatusPaused || !domainteam.IsTeamWorkflow(task.WorkflowID) {
 		return false
 	}
 	runs, err := a.ListRunsByTask(context.Background(), task.ID)

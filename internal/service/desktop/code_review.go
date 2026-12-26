@@ -120,6 +120,7 @@ func (a *Service) ReviewChanges(ctx context.Context, input CodeReviewInput) (Cod
 		Workspace: temporary,
 		Prompt:    codeReviewPrompt(payloadJSON, input.Language),
 		Sandbox:   agentrun.SandboxReadOnly,
+		Ephemeral: true,
 	}, nil)
 	if err != nil {
 		return CodeReviewResult{}, err

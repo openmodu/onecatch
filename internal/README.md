@@ -47,7 +47,6 @@ usecase 定义自己需要的仓库接口，repo 实现接口，装配代码负�
 | `app/keel/backend.go` | 桌面组合根：创建 store、runtime、工作流和 service，管理资源关闭 |
 | `app/keel/assets` | SVG、运行时图标、图标缓存与栅格化 |
 | `app/keel/terminalview` | 终端画布、键鼠输入、输入法、颜色、选区与搜索；通过回调连接会话 |
-| `app/keel/filepicker` | 原生文件选择器的系统适配 |
 | `app/worker` | Worker 参数解析、监听、配对、信号和常驻服务启动 |
 | `app/shell`、`app/askpass` | 子进程 shell 和凭据询问辅助入口 |
 | `app/updatehelper` | 独立更新进程，处理应用替换和回滚 |

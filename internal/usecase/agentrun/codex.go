@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -619,7 +620,7 @@ func (r *CodexRunner) runAppServer(ctx context.Context, req Request, sink Sink) 
 	// plugin, Skill and (for remote runs) SSH/SFTP cold-start cost again. The
 	// process key includes the remote target and sandbox because the delegated
 	// environment freezes both when its exec-server starts.
-	cacheable := req.RunID != ""
+	cacheable := req.RunID != "" && !req.Ephemeral
 	processKey := codexAppProcessKey(req, commandArgs, environment)
 	if cacheable && strings.TrimSpace(req.ResumeSessionID) != "" {
 		if process := r.takeSession(strings.TrimSpace(req.ResumeSessionID), processKey); process != nil {
@@ -821,9 +822,16 @@ readLoop:
 			state.sessionID = response.Thread.ID
 			process.threadID = response.Thread.ID
 			sink(Event{Kind: KindStarted, Text: response.Thread.ID, Raw: line, At: r.now()})
+			if req.ResumeSessionID == "" && !req.Ephemeral && strings.TrimSpace(req.ThreadTitle) != "" {
+				_ = sendCodexThreadNameSet(process.encoder, response.Thread.ID, req.ThreadTitle)
+			}
 			if err := sendCodexTurnStart(process.encoder, req, response.Thread.ID, process.skills); err != nil {
 				return Result{}, err
 			}
+			continue
+		}
+		if responseID(envelope.ID) == 5 {
+			// thread/name/set is best-effort metadata for native Codex clients.
 			continue
 		}
 		if responseID(envelope.ID) == 4 {
@@ -892,7 +900,14 @@ func codexActiveWriterError(raw json.RawMessage) bool {
 }
 
 func sendCodexThreadRequest(encoder *json.Encoder, req Request, method string) error {
-	params := map[string]any{"cwd": req.Workspace, "approvalPolicy": codexApprovalPolicy(req), "sandbox": codexSandbox(req.Sandbox)}
+	cwd := strings.TrimSpace(req.Workspace)
+	if cwd != "" {
+		cwd = filepath.Clean(cwd)
+	}
+	params := map[string]any{"cwd": cwd, "approvalPolicy": codexApprovalPolicy(req), "sandbox": codexSandbox(req.Sandbox)}
+	if req.Ephemeral && method == "thread/start" {
+		params["ephemeral"] = true
+	}
 	if req.Remote != nil {
 		params["developerInstructions"] = remoteCodexGuidance
 	}
@@ -913,6 +928,21 @@ func sendCodexThreadRequest(encoder *json.Encoder, req Request, method string) e
 		}
 	}
 	return encoder.Encode(map[string]any{"id": 3, "method": method, "params": params})
+}
+
+func sendCodexThreadNameSet(encoder *json.Encoder, threadID, title string) error {
+	name := strings.Join(strings.Fields(strings.TrimSpace(title)), " ")
+	if threadID == "" || name == "" {
+		return nil
+	}
+	if runes := []rune(name); len(runes) > 120 {
+		name = string(runes[:120])
+	}
+	return encoder.Encode(map[string]any{
+		"id":     5,
+		"method": "thread/name/set",
+		"params": map[string]any{"threadId": threadID, "name": name},
+	})
 }
 
 func sendCodexTurnStart(encoder *json.Encoder, req Request, threadID string, skills []Skill) error {

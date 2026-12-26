@@ -242,3 +242,78 @@ func TestRepeatedCompletedCIWaitsHaveWakeLimit(t *testing.T) {
 		t.Fatal("explicit re-enable did not reset wake budget")
 	}
 }
+
+func TestRoutineCadenceDuringExecution(t *testing.T) {
+	ctx := context.Background()
+	u, r, e, now, id := fixture(t, 1440)
+	tick(t, u)
+	before := r.s.Jobs[0]
+	if err := u.SetRoutineCadence(ctx, id, 15, ""); err != nil {
+		t.Fatal(err)
+	}
+	got := r.s.Jobs[0]
+	if got.TaskID != before.TaskID || got.Status != before.Status || !got.NextRun.Equal(before.DispatchedAt.Add(15*time.Minute)) {
+		t.Fatalf("reschedule lost current execution: %+v", got)
+	}
+	*now = now.Add(time.Hour)
+	tick(t, u)
+	if e.prepared != 1 {
+		t.Fatal("overlap")
+	}
+	if err := u.Action(ctx, id, "disable"); err != nil {
+		t.Fatal(err)
+	}
+	e.status = "completed"
+	tick(t, u)
+	if e.prepared != 1 {
+		t.Fatal("disabled timer dispatched")
+	}
+	if err := u.Action(ctx, id, "enable"); err != nil {
+		t.Fatal(err)
+	}
+	tick(t, u)
+	tick(t, u)
+	if e.prepared != 2 {
+		t.Fatal("expected exactly one catch-up")
+	}
+}
+
+func TestRoutineCalendarAndManualRun(t *testing.T) {
+	ctx := context.Background()
+	u, r, e, now, id := fixture(t, 1440)
+	*now = time.Date(2026, 11, 20, 10, 0, 0, 0, time.Local)
+	if err := u.SetRoutineCadence(ctx, id, 1440, domain.WeekdayMorning); err != nil {
+		t.Fatal(err)
+	}
+	monday := time.Date(2026, 11, 23, 9, 0, 0, 0, time.Local)
+	if !r.s.Jobs[0].NextRun.Equal(monday) {
+		t.Fatalf("next %v", r.s.Jobs[0].NextRun)
+	}
+	tick(t, u)
+	if e.prepared != 0 {
+		t.Fatal("ran before due")
+	}
+	if err := u.Action(ctx, id, "run"); err != nil {
+		t.Fatal(err)
+	}
+	tick(t, u)
+	if e.prepared != 1 || !r.s.Jobs[0].NextRun.Equal(monday) {
+		t.Fatal("manual run shifted calendar")
+	}
+	e.status = "completed"
+	*now = monday
+	tick(t, u)
+	tick(t, u)
+	if e.prepared != 2 || !r.s.Jobs[0].NextRun.Equal(monday.AddDate(0, 0, 1)) {
+		t.Fatal("weekday dispatch")
+	}
+	if err := u.SetRoutineCadence(ctx, id, 10080, domain.MondayMorning); err != nil {
+		t.Fatal(err)
+	}
+	if !r.s.Jobs[0].NextRun.Equal(monday.AddDate(0, 0, 7)) {
+		t.Fatal("weekly should skip current slot")
+	}
+	if u.SetRoutineCadence(ctx, id, 0, "") == nil || u.SetRoutineCadence(ctx, id, 60, domain.MondayMorning) == nil {
+		t.Fatal("invalid cadence accepted")
+	}
+}

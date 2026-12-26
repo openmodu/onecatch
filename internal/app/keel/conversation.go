@@ -27,6 +27,7 @@ import (
 )
 
 type conversationState struct {
+	toolCopies   copyActions
 	lanes        map[string]*conversationLane
 	pages        map[string]int
 	renderedRows map[string]bool
@@ -311,7 +312,28 @@ func (a *app) processGroup(cx *el.Context, e *entry) el.Element {
 		caret = "chevron-down"
 	}
 	row := el.Div().ID(e.key).Name(label).Role("button").Focusable(true).CursorPointer().Row().Items(el.Center).Gap(6).MinH(el.Dp(32)).Pt(2).Pb(6).Px(2).OnClick(func() { a.toggleConversation(e.key, active) }).FocusStyle(neutralFocus).Child(el.Text(label).TextSize(13).TextColor(theme.Muted), uiassets.Lucide(cx, caret, 14, mixColor(theme.Muted, theme.Bg, .72)))
-	group := el.Div().WFull().Child(row)
+	header := el.Div().Row().Items(el.Center).Gap(8).Child(row)
+	if open && !thinking && count > 1 {
+		label := "复制本组命令"
+		calls := 0
+		for _, item := range e.process {
+			if item.kind != agentrun.KindToolUse {
+				continue
+			}
+			kind := a.toolCopyLabel(item)
+			if kind == "" {
+				continue
+			}
+			if kind != "复制命令" {
+				label = "复制本组调用"
+			}
+			calls++
+		}
+		if calls > 1 {
+			header.Child(a.conversation.toolCopies.render(cx, "group/"+e.key, label, func() string { return a.groupCopyText(e) }, true))
+		}
+	}
+	group := el.Div().WFull().Child(header)
 	if open && thinking {
 		// A thought group opens straight into its prose, one click deep.
 		body := el.Div().WFull().Gap(10).Px(2).Pb(6)
@@ -473,7 +495,12 @@ func (a *app) processItem(cx *el.Context, e *entry, running, stalled bool) el.El
 		state.Child(uiassets.Lucide(cx, stateIcon, 13, stateColor))
 	}
 	summary := row(title).Child(iconBox(icon, 16, muted), heading, state, metadata, el.Div().W(el.Dp(16)).Center().NoShrink().Opacity(.7).Child(uiassets.Lucide(cx, caret, 15, muted)))
-	item := el.Div().WFull().Child(summary)
+	// Keep the copy target outside the disclosure's click area.
+	copySlot := el.Div().Absolute().Top(4).Right(6).Size(el.Dp(28)).Center()
+	if label := a.toolCopyLabel(e); label != "" {
+		copySlot.Child(a.conversation.toolCopies.render(cx, "row/"+e.key, label, func() string { return a.toolCopyText(e) }, false))
+	}
+	item := el.Div().WFull().Child(el.Div().WFull().Child(summary.WFull().Pr(40), copySlot))
 	switch {
 	case e.failed:
 		item.Bg(mixColor(theme.Danger, theme.Surface, .06))
@@ -514,12 +541,8 @@ func newConversationDocument(source string) *markdown.Doc {
 }
 
 func (a *app) conversationSource(key, text string, user bool) *markdown.Doc {
-	doc := a.docs[key]
-	if doc == nil || !strings.HasPrefix(text, doc.Source()) {
-		// SetSource clears the entire SelectionGroup, including a selection
-		// in an unrelated reply. Replacing only this document lets SetDocuments
-		// retain endpoints in the other replies by their document identity.
-		doc = newConversationDocument(text).TableDividers(!a.ui.Preferences.HideTableDividers)
+	return syncMessageDocument(a.docs, key, text, func(doc *markdown.Doc) {
+		doc.TableDividers(!a.ui.Preferences.HideTableDividers)
 		images := newConversationMarkdownImages(doc, a.openConversationLink, func(preview *attachmentImagePreview) { a.conversation.markdownPreview = preview })
 		plugins := []markdown.Plugin{images.plugin()}
 		if user {
@@ -530,7 +553,18 @@ func (a *app) conversationSource(key, text string, user bool) *markdown.Doc {
 			a.conversation.markdownImages = map[string]*conversationMarkdownImages{}
 		}
 		a.conversation.markdownImages[key] = images
-		a.docs[key] = doc
+	})
+}
+
+func syncMessageDocument(docs map[string]*markdown.Doc, key, text string, configure func(*markdown.Doc)) *markdown.Doc {
+	doc := docs[key]
+	if doc == nil || !strings.HasPrefix(text, doc.Source()) {
+		// SetSource clears the entire SelectionGroup, including a selection
+		// in an unrelated reply. Replacing only this document lets SetDocuments
+		// retain endpoints in the other replies by their document identity.
+		doc = newConversationDocument(text)
+		configure(doc)
+		docs[key] = doc
 	} else if previous := doc.Source(); text != previous {
 		// Durable snapshots can append text without the streaming flag too.
 		// Both live tokens and those snapshots must preserve selected text.
@@ -660,7 +694,7 @@ func (a *app) messageActions(cx *el.Context, e *entry, user bool) el.Element {
 			if copyButton.Copied() {
 				icon = "check"
 			}
-			return uiassets.Lucide(cx, icon, 12, theme.Muted)
+			return uiassets.Lucide(cx, icon, 15, theme.Muted)
 		}))
 	}
 	copied := copyButton.Copied()
@@ -672,9 +706,7 @@ func (a *app) messageActions(cx *el.Context, e *entry, user bool) el.Element {
 	} else {
 		actions.Left(2)
 	}
-	if !visible {
-		actions.Opacity(0)
-	}
+
 	label := "复制消息"
 	if copied {
 		label = "已复制"
@@ -684,10 +716,13 @@ func (a *app) messageActions(cx *el.Context, e *entry, user bool) el.Element {
 		box.Name(label).Size(el.Dp(24)).MinH(el.Dp(24)).NoShrink().P(0).Center().FocusStyle(neutralFocus)
 	}
 	timestamp := el.Text(e.at.Local().Format("01/02 15:04")).MaxLines(1).NoShrink().TextSize(12).TextColor(theme.Muted)
+	if !visible {
+		timestamp.Opacity(0)
+	}
 	if user {
 		actions.Child(timestamp, control)
 	} else {
-		actions.Child(timestamp.Px(3), control)
+		actions.Child(control, timestamp.Px(3))
 	}
 	return actions
 }

@@ -4,7 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
-	"strconv"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,283 +15,622 @@ import (
 )
 
 type teamManagement struct {
-	accountDir    string
-	channelDraft  string
-	section       string
-	member        domain.Member
-	memberOpen    bool
-	memberHarness *kit.SelectView
-	memory        domain.Memory
-	memoryOpen    bool
-	policy        *kit.SelectView
-	concurrency   string
-	answers       map[string]string
-	editing       string
+	accountDir     string
+	extraGatesText string
+	extraGatesInit bool
+	channelName    string
+	channelGoal    string
+
+	memoryFilter   string // "", focus, principles, taste, lessons
+	memoryCategory *kit.SelectView
+	member         domain.Member
+	memberOpen     bool
+	memberHarness  *kit.SelectView
+	memory         domain.Memory
+	memoryOpen     bool
+	policy         *kit.SelectView
+	maxActiveInput *kit.NumberInputView
+	autoBriefingSw *filledToggle
+	judgeSw        *filledToggle
+	autoRepairSw   *filledToggle
+	concurrency    string
+	answers        map[string]string
+	editing        string
 }
 
-func (a *app) teamManagementPage(cx *el.Context) el.Element {
-	m := &a.team.manage
-	titles := map[string]string{"channel": "项目频道", "weekly": "团队周报", "members": "团队成员", "memory": "长期记忆", "decisions": "决策收件箱", "activity": "活动与审计", "policy": "自主等级与调度"}
-	root := el.Div().ID("team-management").Grow().H(el.Dp(0)).ScrollY().P(24).Gap(16).Child(el.Text(titles[m.section]).TextSize(20).Medium())
-	if a.team.err != "" {
-		root.Child(el.Text(a.team.err).TextColor(accessWarningColor()).TextSize(13))
+func (a *app) teamSettingsErrorBanner() el.Element {
+	msg := a.team.err
+	if msg == "" {
+		msg = a.team.loadErr
 	}
-	if a.team.loadErr != "" {
-		root.Child(el.Text(a.team.loadErr).TextColor(accessWarningColor()).TextSize(13))
+	if msg == "" {
+		return nil
 	}
-	switch m.section {
-	case "channel":
-		root.Child(a.team.workspace.Render(cx), a.team.access.Render(cx), el.TextArea().Name("频道目标").Bind(&m.channelDraft).AutoGrow(2, 6).Placeholder("交代一个目标给团队").WFull(), button("发送目标", func() {
-			prompt := strings.TrimSpace(m.channelDraft)
-			title := []rune(prompt)
-			if len(title) > 80 {
-				title = title[:80]
-			}
-			job := domain.Job{WorkspaceID: a.team.workspace.Value(), WorkflowID: "team_goal", Sandbox: a.team.access.Value(), Title: string(title), Prompt: prompt}
-			a.teamAction(func(ctx context.Context) error { _, err := a.backend.service.CreateTeamGoal(ctx, job); return err }, func() {
-				if m.channelDraft == prompt {
-					m.channelDraft = ""
-				}
-			})
-		}, kit.ButtonPrimary).Loading(a.team.busy).Render(cx))
-		root.Child(button("只发留言", func() {
-			id, text := a.team.workspace.Value(), m.channelDraft
-			a.teamAction(func(ctx context.Context) error { return a.backend.service.PostTeamMessage(ctx, id, text) }, func() {
-				if m.channelDraft == text {
-					m.channelDraft = ""
-				}
-			})
-		}, kit.ButtonGhost).Loading(a.team.busy).Render(cx))
-		for i := len(a.team.snapshot.Posts) - 1; i >= 0; i-- {
-			post := a.team.snapshot.Posts[i]
-			if post.WorkspaceID == a.team.workspace.Value() {
-				root.Child(el.Text(post.At.Local().Format("01-02 15:04") + " · " + post.Text).TextSize(13))
-			}
-		}
-		for _, j := range a.team.snapshot.Jobs {
-			if j.WorkspaceID != a.team.workspace.Value() {
-				continue
-			}
-			card := el.Div().Gap(6).P(12).Bg(theme.Subtle).Rounded(8).Child(el.Text(j.Title+" · "+teamStatus(j)).Medium(), el.Text(j.Prompt).TextSize(13))
-			if j.Summary != "" {
-				card.Child(el.Text(j.Summary).TextSize(13))
-			}
-			if j.TaskID != "" {
-				card.Child(button("打开对话", func() { a.openTeamTask(j.TaskID) }, kit.ButtonGhost).Render(cx))
-			}
-			root.Child(card)
-		}
-	case "weekly":
-		now := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, 1)
-		for week, label := range []string{"最近七天", "前七天"} {
-			end := now.AddDate(0, 0, -7*week)
-			start := end.AddDate(0, 0, -7)
-			counts := map[string]int{}
-			if a.team.snapshot.Daily != nil {
-				for k := 0; k < 7; k++ {
-					for kind, n := range a.team.snapshot.Daily[start.AddDate(0, 0, k).Format("2006-01-02")] {
-						counts[kind] += n
-					}
-				}
-			} else {
-				for _, event := range a.team.snapshot.Audit {
-					if !event.At.Before(start) && event.At.Before(end) {
-						counts[event.Kind]++
-					}
-				}
-			}
-			root.Child(el.Text(label).Medium(), el.Text(fmt.Sprintf("派发 %d 次 · 完成 %d 次 · 失败 %d 次 · 回答决定 %d 次", counts["task.dispatched"], counts["task.completed"], counts["task.failed"], counts["decision.answered"])).TextSize(14))
-		}
-		root.Child(el.Text("按 UTC 自然日统计派发与结果。").TextSize(12).TextColor(theme.Muted), button("配置每周项目巡检", func() {
-			a.selectTeamPage("new")
-			a.team.title = "每周项目巡检"
-			a.team.prompt = "检查本项目近期变更、测试状态和待处理风险，给出有证据的周报。"
-			a.team.workflow.SetValue("team_goal")
-			a.team.access.SetValue("read-only")
-			a.team.frequency.SetValue("10080")
-		}, kit.ButtonGhost).Render(cx))
-	case "members":
-		root.Child(el.Text("成员的职责、Harness 和模型会注入新任务。正在运行的会话保留原配置。").TextSize(13).TextColor(theme.Muted), button("添加成员", func() { a.editTeamMember(domain.Member{Enabled: true, Harness: "codex"}) }, kit.ButtonPrimary).Render(cx))
-		if m.memberOpen {
-			root.Child(el.Div().P(16).Rounded(10).Bg(theme.Subtle).Gap(12).Child(field("team-member-name", "成员名称", &m.member.Name).WFull(), m.memberHarness.Render(cx), field("team-member-model", "模型（留空使用默认）", &m.member.Model).WFull(), el.TextArea().ID("team-member-profile").Name("成员职责").Bind(&m.member.Profile).AutoGrow(3, 8).WFull().Bg(theme.Surface).P(10), el.Div().Row().Gap(8).Child(button("保存成员", func() {
-				if m.member.ID == "" {
-					m.member.ID = "member_" + rand.Text()
-				}
-				member := m.member
-				member.Harness = m.memberHarness.Value()
-				a.teamAction(func(ctx context.Context) error { return a.backend.service.SaveTeamMember(ctx, member) })
-			}, kit.ButtonPrimary).Loading(a.team.busy).Render(cx), button("关闭编辑", func() { m.memberOpen = false }, kit.ButtonGhost).Render(cx))))
-		}
-		for _, member := range a.team.snapshot.Members {
-			state := "已启用"
-			if !member.Enabled {
-				state = "已停用"
-			}
-			toggle := "停用"
-			if !member.Enabled {
-				toggle = "启用"
-			}
-			root.Child(el.Div().P(18).Rounded(10).Bg(theme.Subtle).Gap(10).Child(el.Text(member.Name+" · "+member.Harness+" · "+state).TextSize(16).Medium(), el.Text(member.Profile).TextSize(13), el.Div().Row().Gap(8).Child(button("编辑", func() { a.editTeamMember(member) }, kit.ButtonGhost).Render(cx), button(toggle, func() {
-				member.Enabled = !member.Enabled
-				a.teamAction(func(ctx context.Context) error { return a.backend.service.SaveTeamMember(ctx, member) })
-			}, kit.ButtonGhost).Loading(a.team.busy).Render(cx))))
-		}
-	case "memory":
-		root.Child(a.team.workspace.Render(cx), button("同步偏好到项目 AGENTS.md 和 CLAUDE.md", func() {
-			id := a.team.workspace.Value()
-			a.teamAction(func(ctx context.Context) error { return a.backend.service.SyncTeamRules(ctx, id) })
-		}, kit.ButtonGhost).Loading(a.team.busy).Render(cx))
-		root.Child(el.Text("只有已确认的记忆会注入任务。Agent 提出的经验先进入待确认；修改和删除保留在审计记录中。").TextSize(13).TextColor(theme.Muted), button("添加记忆", func() { m.memory = domain.Memory{}; m.memoryOpen = true }, kit.ButtonPrimary).Render(cx))
-		if m.memoryOpen {
-			root.Child(el.Div().P(16).Rounded(10).Bg(theme.Subtle).Gap(10).Child(el.TextArea().ID("team-memory-text").Name("记忆内容").Bind(&m.memory.Text).AutoGrow(3, 8).WFull().Bg(theme.Surface).P(10), el.Text("手动新增记忆默认适用于所有项目；编辑保留原有项目和成员范围。").TextSize(12).TextColor(theme.Muted), button("保存记忆", func() {
-				if m.memory.ID == "" {
-					m.memory.ID = "memory_" + rand.Text()
-				}
-				memory := m.memory
-				a.teamAction(func(ctx context.Context) error { return a.backend.service.SaveTeamMemory(ctx, memory) })
-			}, kit.ButtonPrimary).Loading(a.team.busy).Render(cx), button("关闭编辑", func() { m.memoryOpen = false }, kit.ButtonGhost).Render(cx)))
-		}
-		for _, memory := range a.team.snapshot.Memories {
-			state := "待确认"
-			if memory.Approved {
-				state = "已确认"
-			}
-			scope := "全局"
-			if memory.WorkspaceID != "" {
-				scope = memory.WorkspaceID
-			}
-			if memory.MemberID != "" {
-				scope += " · " + memory.MemberID
-			}
-			card := el.Div().P(16).Rounded(10).Bg(theme.Subtle).Gap(10).Child(el.Text(state+" · "+scope).TextSize(12).TextColor(theme.Muted), el.Text(memory.Text).TextSize(14))
-			actions := el.Div().Row().Gap(8)
-			if !memory.Approved {
-				actions.Child(button("确认记忆", func() {
-					a.teamAction(func(ctx context.Context) error { return a.backend.service.TeamMemoryAction(ctx, memory.ID, "approve") })
-				}, kit.ButtonPrimary).Loading(a.team.busy).Render(cx))
-			}
-			actions.Child(button("编辑", func() { m.memory = memory; m.memoryOpen = true }, kit.ButtonGhost).Render(cx), button("删除", func() {
-				a.teamAction(func(ctx context.Context) error { return a.backend.service.TeamMemoryAction(ctx, memory.ID, "delete") })
-			}, kit.ButtonGhost).Loading(a.team.busy).Render(cx))
-			root.Child(card.Child(actions))
-		}
-	case "decisions":
-		if m.answers == nil {
-			m.answers = map[string]string{}
-		}
-		root.Child(el.Text("回答发送到原任务的暂停轮次。工具权限审批仍在对话中处理，历史决定不会替代授权。").TextSize(13).TextColor(theme.Muted))
-		for i := len(a.team.snapshot.Decisions) - 1; i >= 0; i-- {
-			d := a.team.snapshot.Decisions[i]
-			card := el.Div().P(18).Rounded(10).Bg(theme.Subtle).Gap(10).Child(el.Text(d.Question).TextSize(16).Medium())
-			if !d.RemindedAt.IsZero() && !d.Applied && !d.Closed {
-				card.Child(el.Text("等待你的决定 · " + d.RemindedAt.Local().Format("01-02 15:04")).TextSize(12).TextColor(theme.Muted))
-			}
-			if d.ShadowAnswer != "" {
-				card.Child(el.Text("影子裁决：" + d.ShadowAnswer + " · " + d.ShadowReason).TextSize(13).TextColor(theme.Muted))
-			}
-			if d.Recommendation != "" {
-				card.Child(el.Text("建议：" + d.Recommendation).TextSize(13).TextColor(theme.Muted))
-			}
-			if d.Applied || d.Closed {
-				answer := d.Answer
-				if answer == "" {
-					answer = "原问题已结束"
-				}
-				card.Child(el.Text(answer).TextSize(13))
-				if d.Applied && !d.Automatic {
-					label := "授权自主模式复用此决定"
-					if d.Repeat {
-						label = "撤销复用授权"
-					}
-					card.Child(button(label, func() {
-						a.teamAction(func(ctx context.Context) error { return a.backend.service.RepeatTeamDecision(ctx, d.ID, !d.Repeat) })
-					}, kit.ButtonGhost).Render(cx))
-				}
-				if d.Automatic {
-					card.Child(el.Text("已按历史授权回答").TextSize(12))
-				}
-				root.Child(card)
-				continue
-			}
-			for _, option := range d.Options {
-				card.Child(button(option, func() { m.answers[d.ID] = option }, kit.ButtonGhost).Selected(m.answers[d.ID] == option).Render(cx))
-			}
-			card.Child(el.Input().ID("team-decision/" + d.ID).Name("你的决定").Value(m.answers[d.ID]).OnChange(func(value string) { m.answers[d.ID] = value }).Placeholder("选择选项或输入自己的决定").WFull().Bg(theme.Surface).P(10))
-			if d.Error != "" {
-				card.Child(el.Text(d.Error).TextSize(12).TextColor(accessWarningColor()))
-			}
-			card.Child(el.Div().Row().Gap(8).Child(button("提交并继续", func() {
-				answer := m.answers[d.ID]
-				a.teamAction(func(ctx context.Context) error { return a.backend.service.AnswerTeamDecision(ctx, d.ID, answer) })
-			}, kit.ButtonPrimary).Loading(a.team.busy).Render(cx), button("查看对话", func() { a.openTeamTask(d.TaskID) }, kit.ButtonGhost).Render(cx)))
-			root.Child(card)
-		}
-		if len(a.team.snapshot.Decisions) == 0 {
-			root.Child(el.Text("暂无任务级决定；运行中的提问与审批会显示在待处理列表。").TextSize(13).TextColor(theme.Muted))
-		}
-	case "activity":
-		for i := len(a.team.snapshot.Audit) - 1; i >= 0; i-- {
-			e := a.team.snapshot.Audit[i]
-			root.Child(el.Div().P(14).Rounded(8).Bg(theme.Subtle).Gap(6).Child(el.Text(e.At.Local().Format("01-02 15:04")+" · "+e.Kind).TextSize(12).TextColor(theme.Muted), el.Text(e.Text).TextSize(13)))
-		}
-	case "policy":
-		repair := !a.team.snapshot.AutoRepair
-		repairLabel := "启用失败后自动诊修"
-		if !repair {
-			repairLabel = "停用失败后自动诊修"
-		}
-		root.Child(button(repairLabel, func() {
-			a.teamAction(func(ctx context.Context) error { return a.backend.service.SetTeamAutoRepair(ctx, repair) })
-		}, kit.ButtonGhost).Loading(a.team.busy).Render(cx))
-		root.Child(field("team-account-dir", "已登录账号的本地配置目录", &m.accountDir).WFull())
-		accounts := el.Div().Row().Wrap().Gap(8)
-		for _, harness := range []string{"codex", "claude"} {
-			accounts.Child(button("添加 "+harness+" 账号目录", func() {
-				dir := m.accountDir
-				a.teamAction(func(ctx context.Context) error { return a.backend.service.AddTeamAccount(ctx, harness, dir) }, func() { m.accountDir = "" })
-			}, kit.ButtonGhost).Loading(a.team.busy).Render(cx))
-		}
-		root.Child(accounts)
-		judgeLabel := "启用影子裁决"
-		if a.team.snapshot.JudgeEnabled {
-			judgeLabel = "停用影子裁决"
-		}
-		scored, agreed := 0, 0
-		for _, d := range a.team.snapshot.Decisions {
-			if !d.Automatic && d.ShadowAgreed != nil {
-				scored++
-				if *d.ShadowAgreed {
-					agreed++
-				}
-			}
-		}
-		if a.team.snapshot.Autonomy != "autonomous" && scored >= 10 && agreed*10 >= scored*9 {
-			root.Child(el.Text("最近记录中至少 10 项人工决定与影子建议的匹配率达到 90%，可在下方选择自主等级并保存。").TextSize(13))
-		}
-		root.Child(el.Text(fmt.Sprintf("影子裁决会额外运行一个只读 Agent，参考历史决定给出建议；自主模式下，仅当同一目标的问题、选项和建议与已授权答案完全一致时自动回答。已比较 %d 次，其中 %d 次一致。", scored, agreed)).TextSize(13).TextColor(theme.Muted), button(judgeLabel, func() {
-			enabled := !a.team.snapshot.JudgeEnabled
-			a.teamAction(func(ctx context.Context) error { return a.backend.service.SetTeamJudge(ctx, enabled) })
-		}, kit.ButtonGhost).Loading(a.team.busy).Render(cx))
+	return el.Div().P(10).Rounded(8).Bg(teamTintedBg(accessWarningColor(), 20)).Border(1, mixColor(accessWarningColor(), seamColor, 0.4)).Child(
+		el.Text(msg).TextColor(accessWarningColor()).TextSize(12.5),
+	)
+}
 
-		if m.policy == nil {
-			m.policy = teamSelect(a.team.snapshot.Autonomy, kit.SelectOption{Value: "onboarding", Label: "谨慎：所有自主提案先确认"}, kit.SelectOption{Value: "assisted", Label: "辅助：只读子任务自动执行"}, kit.SelectOption{Value: "autonomous", Label: "自主：目标范围内子任务自动执行"})
-			m.concurrency = strconv.Itoa(a.team.snapshot.MaxActive)
-			if m.concurrency == "0" {
-				m.concurrency = "2"
-			}
+func (a *app) teamSettingsMembersGroups() []kit.SettingGroup {
+	return []kit.SettingGroup{{
+		Title: "成员",
+		Items: []kit.SettingItem{{
+			Label:    "团队成员",
+			Keywords: []string{"成员", "角色", "协调员", "幕僚长", "工程师", "审查员", "研究员", "Harness", "模型"},
+			Content:  el.ViewFunc(a.teamSettingsMembersContent),
+		}},
+	}}
+}
+
+func (a *app) teamSettingsMembersContent(cx *el.Context) el.Element {
+	m := &a.team.manage
+	root := el.Div().ID("team-management").WFull().Gap(12)
+	if banner := a.teamSettingsErrorBanner(); banner != nil {
+		root.Child(banner)
+	}
+	root.Child(el.Div().Row().Wrap().Items(el.Center).Gap(10).Child(
+		el.Text("成员的职责、Harness 和模型会注入新任务。正在运行的会话保留原配置。").TextSize(12.5).TextColor(theme.Muted).Grow().W(el.Dp(0)),
+		teamActionBtn("添加成员", func() { a.editTeamMember(domain.Member{Enabled: true, Harness: "codex"}) }, true).Render(cx),
+	))
+	var editor el.Element
+	if m.memberOpen {
+		editor = el.Div().P(14).Rounded(10).Bg(theme.Subtle).Border(1, seamColor).Gap(10).Child(
+			el.Text("编辑团队成员").TextSize(14).Medium(),
+			field("team-member-name", "成员名称", &m.member.Name).WFull().H(el.Dp(34)).Bg(theme.Surface).Border(1, seamColor),
+			el.Div().Grid(2).Gap(10).Items(el.Stretch).Child(
+				el.Div().Gap(4).Items(el.Stretch).Child(
+					el.Text("Harness").TextSize(12).TextColor(theme.Muted),
+					el.Div().H(el.Dp(34)).Justify(el.Center).Bg(theme.Surface).Border(1, seamColor).Rounded(8).Px(6).Child(m.memberHarness.Render(cx)),
+				),
+				el.Div().Gap(4).Items(el.Stretch).Child(
+					el.Text("模型（留空使用默认）").TextSize(12).TextColor(theme.Muted),
+					field("team-member-model", "例如 gpt-5.4 / claude-sonnet-4", &m.member.Model).WFull().H(el.Dp(34)).Bg(theme.Surface).Border(1, seamColor),
+				),
+			),
+			textArea("team-member-profile", "成员职责", &m.member.Profile, 3, 6).WFull(),
+			el.Div().Row().Gap(8).Child(
+				teamActionBtn("保存成员", func() {
+					if m.member.ID == "" {
+						m.member.ID = "member_" + rand.Text()
+					}
+					member := m.member
+					member.Harness = m.memberHarness.Value()
+					a.teamAction(func(ctx context.Context) error { return a.backend.service.SaveTeamMember(ctx, member) }, func() { m.memberOpen = false })
+				}, true).Loading(a.team.busy).Render(cx),
+				teamActionBtn("关闭编辑", func() { m.memberOpen = false }, false).Render(cx),
+			),
+		)
+		if m.member.ID == "" || !slices.ContainsFunc(a.team.snapshot.Members, func(v domain.Member) bool { return v.ID == m.member.ID }) {
+			root.Child(editor)
 		}
-		root.Child(el.Text("自主等级只控制 Agent 提出的后续任务；不会修改沙箱、提升工具权限。").TextSize(13).TextColor(theme.Muted), m.policy.Render(cx), field("team-max-active", "同时派发的任务数（1–16）", &m.concurrency).W(el.Dp(300)), button("保存调度策略", func() {
-			n, err := strconv.Atoi(strings.TrimSpace(m.concurrency))
-			if err != nil {
-				a.team.err = "请输入 1–16 的整数"
+	}
+	list := el.Div().WFull()
+	for idx, member := range a.team.snapshot.Members {
+		item := member
+		if idx > 0 {
+			list.Child(el.Div().WFull().H(el.Dp(1)).Bg(seamColor))
+		}
+		if editor != nil && m.member.ID == item.ID {
+			list.Child(editor)
+			continue
+		}
+		toggle := "停用"
+		if !item.Enabled {
+			toggle = "启用"
+		}
+		meta := item.Harness
+		if item.Model != "" {
+			meta += " · " + item.Model
+		}
+		info := el.Div().Grow().W(el.Dp(0)).Gap(4).Child(
+			el.Div().Row().Items(el.Center).Gap(6).Child(el.Text(item.Name).TextSize(14).Medium(), el.Text(item.ID).TextSize(11).TextColor(theme.Muted).MaxLines(1).Grow().W(el.Dp(0))),
+			el.Text(item.Profile).TextSize(12.5).TextColor(theme.Muted).LineHeight(1.45).MaxLines(3))
+		edit := button(meta, func() { a.editTeamMember(item) }, kit.ButtonSecondary).Name("编辑 " + item.Name).Compact(true).Size(30).Content(el.ViewFunc(func(cx *el.Context) el.Element {
+			return el.Div().Row().Gap(6).Items(el.Center).Child(el.Text(meta).TextSize(12).MaxW(el.Dp(105)).MaxLines(1), kit.Icon(kit.IconChevronDown).Size(12).Render(cx))
+		})).Render(cx)
+		controls := el.Div().Row().Items(el.Center).Gap(6).Child(edit, button(toggle, func() {
+			item.Enabled = !item.Enabled
+			a.teamAction(func(ctx context.Context) error { return a.backend.service.SaveTeamMember(ctx, item) })
+		}, kit.ButtonGhost).Loading(a.team.busy).Compact(true).Size(28).Render(cx))
+		row := el.Div().Row().Items(el.Center).Gap(12).Child(teamSenderBadge(cx, item.Name, false), info)
+		width, _ := cx.ViewportSize()
+		if a.teamHome() && !a.sidebarCollapsed(cx) {
+			width -= a.sidebarWidth(cx)
+		}
+		if width < 680 {
+			list.Child(el.Div().Py(12).Gap(6).Child(row, controls))
+		} else {
+			list.Child(row.Py(12).Child(controls))
+		}
+	}
+	root.Child(list)
+	return root
+}
+
+func (a *app) teamSettingsMemoryGroups() []kit.SettingGroup {
+	return []kit.SettingGroup{
+		{
+			Title: "规则同步",
+			Items: []kit.SettingItem{{
+				Label:    "同步偏好到 AGENTS.md / CLAUDE.md",
+				Keywords: []string{"同步", "AGENTS.md", "CLAUDE.md", "记忆", "快照"},
+				Content:  el.ViewFunc(a.teamSettingsMemorySyncContent),
+			}},
+		},
+		{
+			Title: "分层记忆",
+			Items: []kit.SettingItem{{
+				Label:    "分层记忆",
+				Keywords: []string{"当前重心", "工作原则", "品味偏好", "经验教训", "Focus", "Principles", "Taste", "Lessons"},
+				Content:  el.ViewFunc(a.teamSettingsMemoryListContent),
+			}},
+		},
+	}
+}
+
+func (a *app) teamSettingsMemorySyncContent(cx *el.Context) el.Element {
+	a.syncTeamPickers()
+	return el.Div().WFull().Gap(8).Child(
+		el.Div().Row().Wrap().Items(el.Center).Gap(8).Child(
+			el.Div().W(el.Dp(220)).Child(teamFieldBox(a.team.workspace.Render(cx))),
+			teamActionBtn("同步偏好到 AGENTS.md / CLAUDE.md", func() {
+				id := a.team.workspace.Value()
+				a.teamAction(func(ctx context.Context) error { return a.backend.service.SyncTeamRules(ctx, id) })
+			}, false).Size(32).Loading(a.team.busy).Render(cx),
+		),
+		el.Text("已确认记忆会按分类自动镜像到数据目录 team/memory/*.md（保留 14 天每日快照），也可以直接在「主会话」说“记住…”。").TextSize(12).TextColor(theme.Muted).LineHeight(1.45),
+	)
+}
+
+func (a *app) teamSettingsMemoryListContent(cx *el.Context) el.Element {
+	m := &a.team.manage
+	if m.memoryCategory == nil {
+		m.memoryCategory = teamSelect(domain.MemoryFocus,
+			kit.SelectOption{Value: domain.MemoryFocus, Label: "当前重心（Focus）"},
+			kit.SelectOption{Value: domain.MemoryPrinciples, Label: "工作原则（Principles）"},
+			kit.SelectOption{Value: domain.MemoryTaste, Label: "品味偏好（Taste）"},
+			kit.SelectOption{Value: domain.MemoryLessons, Label: "经验教训（Lessons）"},
+		)
+	}
+	root := el.Div().WFull().Gap(12)
+	if banner := a.teamSettingsErrorBanner(); banner != nil {
+		root.Child(banner)
+	}
+	catTabs := teamSegmentedBar()
+	for _, cat := range []struct{ id, label string }{
+		{"", "全部"},
+		{domain.MemoryFocus, "当前重心"},
+		{domain.MemoryPrinciples, "工作原则"},
+		{domain.MemoryTaste, "品味偏好"},
+		{domain.MemoryLessons, "经验教训"},
+	} {
+		cid := cat.id
+		catTabs.Child(button(cat.label, func() { m.memoryFilter = cid }, kit.ButtonGhost).Selected(m.memoryFilter == cid).Compact(true).Size(28).Render(cx))
+	}
+	root.Child(el.Div().Row().Wrap().Items(el.Center).Gap(10).Child(
+		catTabs,
+		el.Div().Grow(),
+		teamActionBtn("添加记忆", func() {
+			cat := m.memoryFilter
+			if cat == "" {
+				cat = domain.MemoryFocus
+			}
+			m.memory = domain.Memory{Category: cat}
+			m.memoryCategory.SetValue(cat)
+			m.memoryOpen = true
+		}, true).Render(cx),
+	))
+	if m.memoryOpen {
+		root.Child(el.Div().P(14).Rounded(10).Bg(theme.Subtle).Border(1, seamColor).Gap(10).Child(
+			el.Text("编辑团队记忆").TextSize(14).Medium(),
+			el.Div().W(el.Dp(240)).Child(el.Div().H(el.Dp(34)).Justify(el.Center).Bg(theme.Surface).Border(1, seamColor).Rounded(8).Px(6).Child(m.memoryCategory.Render(cx))),
+			textArea("team-memory-text", "记忆内容", &m.memory.Text, 3, 6).WFull(),
+			el.Text("手动新增记忆默认适用于所有项目；编辑保留原有项目和成员范围。").TextSize(12).TextColor(theme.Muted),
+			el.Div().Row().Gap(8).Child(
+				teamActionBtn("保存记忆", func() {
+					if m.memory.ID == "" {
+						m.memory.ID = "memory_" + rand.Text()
+					}
+					memory := m.memory
+					memory.Category = m.memoryCategory.Value()
+					a.teamAction(func(ctx context.Context) error { return a.backend.service.SaveTeamMemory(ctx, memory) }, func() { m.memoryOpen = false })
+				}, true).Loading(a.team.busy).Render(cx),
+				teamActionBtn("关闭编辑", func() { m.memoryOpen = false }, false).Render(cx),
+			),
+		))
+	}
+	list := el.Div().WFull()
+	shown := 0
+	for _, memory := range a.team.snapshot.Memories {
+		item := memory
+		cat := domain.NormalizeMemoryCategory(item.Category)
+		if m.memoryFilter != "" && cat != m.memoryFilter {
+			continue
+		}
+		if shown > 0 {
+			list.Child(el.Div().WFull().H(el.Dp(1)).Bg(seamColor))
+		}
+		shown++
+		state, tone := "待确认", "warn"
+		if item.Approved {
+			state, tone = "已确认", "ok"
+		}
+		scope := "全局"
+		if item.WorkspaceID != "" {
+			scope = a.teamWorkspaceName(item.WorkspaceID)
+		}
+		if item.MemberID != "" {
+			scope += " · " + item.MemberID
+		}
+		header := el.Div().Row().Wrap().Items(el.Center).Gap(8).Child(
+			el.Div().Px(7).Py(2).Rounded(5).Bg(theme.Subtle).Child(
+				el.Text(domain.MemoryCategoryLabel(cat)).TextSize(11).Medium().TextColor(theme.Text),
+			),
+			el.Text(scope).TextSize(12).TextColor(theme.Muted),
+			teamStatusPill(state, tone),
+			el.Div().Grow(),
+		)
+		if !item.Approved {
+			header.Child(teamActionBtn("确认记忆", func() {
+				a.teamAction(func(ctx context.Context) error { return a.backend.service.TeamMemoryAction(ctx, item.ID, "approve") })
+			}, true).Loading(a.team.busy).Render(cx))
+		}
+		header.Child(
+			teamActionBtn("编辑", func() {
+				m.memory = item
+				m.memoryCategory.SetValue(cat)
+				m.memoryOpen = true
+			}, false).Render(cx),
+			button("删除", func() {
+				a.teamAction(func(ctx context.Context) error { return a.backend.service.TeamMemoryAction(ctx, item.ID, "delete") })
+			}, kit.ButtonGhost).Loading(a.team.busy).Compact(true).Size(28).Render(cx),
+		)
+		list.Child(el.Div().Py(12).Gap(6).Child(
+			header,
+			el.Text(item.Text).TextSize(13).LineHeight(1.5),
+		))
+	}
+	if shown == 0 {
+		list.Child(el.Div().Py(16).Gap(4).Child(
+			el.Text("当前分类下还没有记忆").TextSize(13.5).Medium(),
+			el.Text("可以直接在「主会话」说“记住…”，或点击右上角「添加记忆」。").TextSize(12).TextColor(theme.Muted),
+		))
+	}
+	root.Child(list)
+	return root
+}
+
+func (a *app) teamSettingsPolicyGroups() []kit.SettingGroup {
+	return []kit.SettingGroup{
+		{
+			Title: "自主与调度",
+			Items: []kit.SettingItem{
+				{
+					Label:       "自主等级",
+					Description: "控制 Agent 提出的后续子任务是否需要你批准；不会放宽沙箱或跳过工具权限。",
+					Keywords:    []string{"自主", "谨慎", "辅助", "调度"},
+					Control:     el.ViewFunc(a.teamPolicyAutonomyControl),
+				},
+				{
+					Label:       "同时派发任务上限",
+					Description: "允许同时推进的自主团队任务数量（1–16）。",
+					Keywords:    []string{"并发", "任务数", "上限"},
+					Control:     el.ViewFunc(a.teamPolicyMaxActiveControl),
+				},
+				{
+					Label:       "闲时幕僚长巡检",
+					Description: "无活跃任务且间隔满 12 小时后只读扫描并给出候选菜单。",
+					Keywords:    []string{"幕僚长", "巡检", "闲时", "简报"},
+					Control:     el.ViewFunc(a.teamPolicyAutoBriefingControl),
+				},
+				{
+					Label:       "影子裁决",
+					Description: "在后台模拟判断待决策事项，用于统计与你的一致率。",
+					Keywords:    []string{"影子", "裁决", "Judge"},
+					Control:     el.ViewFunc(a.teamPolicyJudgeControl),
+				},
+				{
+					Label:       "失败后自动诊修",
+					Description: "任务执行失败时自动派发诊断与修复任务。",
+					Keywords:    []string{"诊修", "失败", "自动修复"},
+					Control:     el.ViewFunc(a.teamPolicyAutoRepairControl),
+				},
+			},
+		},
+		{
+			Title: "硬门控保护（Hard Gates）",
+			Items: []kit.SettingItem{{
+				Label:    "自定义永久硬门控",
+				Keywords: []string{"硬门控", "Hard Gates", "强推", "发布", "删库", "禁令"},
+				Content:  el.ViewFunc(a.teamPolicyHardGatesContent),
+			}},
+		},
+		{
+			Title: "工作主题频道",
+			Items: []kit.SettingItem{{
+				Label:    "工作主题频道",
+				Keywords: []string{"主题", "频道", "Channel", "归档"},
+				Content:  el.ViewFunc(a.teamPolicyChannelsContent),
+			}},
+		},
+		{
+			Title: "多账号目录轮换",
+			Items: []kit.SettingItem{{
+				Label:    "多账号目录轮换",
+				Keywords: []string{"账号", "轮换", "限流", "codex", "claude"},
+				Content:  el.ViewFunc(a.teamPolicyAccountsContent),
+			}},
+		},
+	}
+}
+
+func (a *app) teamPolicyAutonomyControl(cx *el.Context) el.Element {
+	m := &a.team.manage
+	autonomy := a.team.snapshot.Autonomy
+	if autonomy == "" {
+		autonomy = "onboarding"
+	}
+	if m.policy == nil {
+		m.policy = teamSelect(autonomy,
+			kit.SelectOption{Value: "onboarding", Label: "谨慎：所有自主提案先确认"},
+			kit.SelectOption{Value: "assisted", Label: "辅助：只读子任务自动执行"},
+			kit.SelectOption{Value: "autonomous", Label: "自主：目标范围内子任务自动执行"},
+		).OnChange(func(level string) {
+			n := a.team.snapshot.MaxActive
+			if n < 1 {
+				n = 2
+			}
+			a.teamAction(func(ctx context.Context) error { return a.backend.service.ConfigureTeam(ctx, level, n) })
+		})
+	} else if m.policy.Value() != autonomy && !a.team.busy {
+		m.policy.SetValue(autonomy)
+	}
+	m.policy.SetDisabled(a.team.busy)
+	return el.Div().W(el.Dp(252)).MaxW(el.Full).Child(m.policy.Render(cx))
+}
+
+func (a *app) teamPolicyMaxActiveControl(cx *el.Context) el.Element {
+	m := &a.team.manage
+	cur := a.team.snapshot.MaxActive
+	if cur < 1 {
+		cur = 2
+	}
+	if m.maxActiveInput == nil {
+		m.maxActiveInput = kit.NumberInput("").Size(32).Decimals(0).Range(1, 16).VerticalButtons(true).OnChange(func(value float64) {
+			n := int(value)
+			if n < 1 || n > 16 || n == a.team.snapshot.MaxActive {
 				return
 			}
-			level := m.policy.Value()
+			level := a.team.snapshot.Autonomy
+			if level == "" {
+				level = "onboarding"
+			}
 			a.teamAction(func(ctx context.Context) error { return a.backend.service.ConfigureTeam(ctx, level, n) })
-		}, kit.ButtonPrimary).Loading(a.team.busy).Render(cx), el.Text(fmt.Sprintf("当前已记录 %d 条决定、%d 条记忆、%d 条审计事件。", len(a.team.snapshot.Decisions), len(a.team.snapshot.Memories), len(a.team.snapshot.Audit))).TextSize(13))
+		})
+	}
+	if int(m.maxActiveInput.Value()) != cur && !a.team.busy {
+		m.maxActiveInput.SetValue(float64(cur))
+	}
+	m.maxActiveInput.SetDisabled(a.team.busy)
+	return el.Div().W(el.Dp(80)).MaxW(el.Full).Bg(theme.Subtle).Rounded(8).Items(el.Stretch).Child(m.maxActiveInput.Render(cx))
+}
+
+func (a *app) teamPolicyAutoBriefingControl(cx *el.Context) el.Element {
+	m := &a.team.manage
+	if m.autoBriefingSw == nil {
+		m.autoBriefingSw = newFilledToggle("闲时幕僚长巡检", a.team.snapshot.AutoBriefing, false)
+		m.autoBriefingSw.hideLabel = true
+		m.autoBriefingSw.onChange = func(on bool) {
+			a.teamAction(func(ctx context.Context) error { return a.backend.service.SetTeamAutoBriefing(ctx, on) })
+		}
+	}
+	m.autoBriefingSw.SetValue(a.team.snapshot.AutoBriefing)
+	m.autoBriefingSw.SetDisabled(a.team.busy)
+	return m.autoBriefingSw.Render(cx)
+}
+
+func (a *app) teamPolicyJudgeControl(cx *el.Context) el.Element {
+	m := &a.team.manage
+	if m.judgeSw == nil {
+		m.judgeSw = newFilledToggle("影子裁决", a.team.snapshot.JudgeEnabled, false)
+		m.judgeSw.hideLabel = true
+		m.judgeSw.onChange = func(on bool) {
+			a.teamAction(func(ctx context.Context) error { return a.backend.service.SetTeamJudge(ctx, on) })
+		}
+	}
+	m.judgeSw.SetValue(a.team.snapshot.JudgeEnabled)
+	m.judgeSw.SetDisabled(a.team.busy)
+	return m.judgeSw.Render(cx)
+}
+
+func (a *app) teamPolicyAutoRepairControl(cx *el.Context) el.Element {
+	m := &a.team.manage
+	if m.autoRepairSw == nil {
+		m.autoRepairSw = newFilledToggle("失败后自动诊修", a.team.snapshot.AutoRepair, false)
+		m.autoRepairSw.hideLabel = true
+		m.autoRepairSw.onChange = func(on bool) {
+			a.teamAction(func(ctx context.Context) error { return a.backend.service.SetTeamAutoRepair(ctx, on) })
+		}
+	}
+	m.autoRepairSw.SetValue(a.team.snapshot.AutoRepair)
+	m.autoRepairSw.SetDisabled(a.team.busy)
+	return m.autoRepairSw.Render(cx)
+}
+
+func (a *app) teamPolicyHardGatesContent(cx *el.Context) el.Element {
+	m := &a.team.manage
+	if !m.extraGatesInit {
+		m.extraGatesText = strings.Join(a.team.snapshot.ExtraGates, "\n")
+		m.extraGatesInit = true
+	}
+	scored, agreed := 0, 0
+	for _, d := range a.team.snapshot.Decisions {
+		if !d.Automatic && d.ShadowAgreed != nil {
+			scored++
+			if *d.ShadowAgreed {
+				agreed++
+			}
+		}
+	}
+	root := el.Div().WFull().Gap(10)
+	if banner := a.teamSettingsErrorBanner(); banner != nil {
+		root.Child(banner)
+	}
+	if a.team.snapshot.Autonomy != "autonomous" && scored >= 10 && agreed*10 >= scored*9 {
+		root.Child(el.Div().Px(10).Py(8).Rounded(8).Bg(teamTintedBg(theme.Info, 18)).Child(
+			el.Text(fmt.Sprintf("影子裁决已比较 %d 次，一致率达到 90%%，可考虑在上方切换为自主模式。", scored)).TextSize(12).TextColor(theme.Info),
+		))
+	}
+	root.Child(
+		el.Text("自主团队写任务默认锁定推送 main/master、强推、合并 PR、创建 Release、发布包、pkill/killall 与删库；可在决策卡按需临时解锁本次运行的常规门控，永久禁令与下方自定义禁令始终保持锁定。").TextSize(12).TextColor(theme.Muted).LineHeight(1.5),
+		el.Text("自定义永久硬门控（每行一条规则，例如 Bash(docker push:*)）").TextSize(12).Medium(),
+		textArea("team-extra-gates", "自定义硬门控", &m.extraGatesText, 2, 5).WFull().Mono().TextSize(12).LineHeight(1.45),
+		el.Div().Row().Gap(8).Child(
+			teamActionBtn("保存自定义禁令", func() {
+				lines := strings.Split(m.extraGatesText, "\n")
+				a.teamAction(func(ctx context.Context) error { return a.backend.service.SetTeamExtraGates(ctx, lines) })
+			}, false).Loading(a.team.busy).Render(cx),
+		),
+	)
+	return root
+}
+
+func (a *app) teamPolicyChannelsContent(cx *el.Context) el.Element {
+	m := &a.team.manage
+	root := el.Div().WFull().Gap(10).Child(
+		el.Text("按工作主题自动聚合对话、决定与任务，而非按代码仓库映射。").TextSize(12).TextColor(theme.Muted),
+		el.Div().Row().Wrap().Items(el.Center).Gap(8).Child(
+			field("team-channel-name", "主题名称（如 发布质量）", &m.channelName).W(el.Dp(180)).H(el.Dp(34)).Border(1, seamColor),
+			field("team-channel-goal", "一句话主题目标", &m.channelGoal).Grow().W(el.Dp(200)).H(el.Dp(34)).Border(1, seamColor),
+			teamActionBtn("新建主题", func() {
+				ch := domain.Channel{Name: m.channelName, Goal: m.channelGoal}
+				a.teamAction(func(ctx context.Context) error { _, err := a.backend.service.SaveTeamChannel(ctx, ch); return err }, func() {
+					m.channelName = ""
+					m.channelGoal = ""
+				})
+			}, false).Size(32).Loading(a.team.busy).Render(cx),
+		),
+	)
+	for idx, ch := range a.team.snapshot.Channels {
+		item := ch
+		if idx > 0 {
+			root.Child(el.Div().WFull().H(el.Dp(1)).Bg(seamColor))
+		}
+		label, status, tone := "归档", "活跃", "ok"
+		if item.Archived {
+			label, status, tone = "恢复", "已归档", "muted"
+		}
+		root.Child(el.Div().Py(8).Row().Items(el.Center).Gap(8).Child(
+			el.Div().Grow().W(el.Dp(0)).Gap(2).Child(
+				el.Text("# "+item.Name).TextSize(13).Medium(),
+				el.Text(item.Goal).TextSize(12).TextColor(theme.Muted),
+			),
+			teamStatusPill(status, tone),
+			teamActionBtn(label, func() {
+				a.teamAction(func(ctx context.Context) error {
+					return a.backend.service.ArchiveTeamChannel(ctx, item.Slug, !item.Archived)
+				})
+			}, false).Render(cx),
+		))
 	}
 	return root
 }
+
+func (a *app) teamPolicyAccountsContent(cx *el.Context) el.Element {
+	m := &a.team.manage
+	accounts := el.Div().Row().Wrap().Gap(8)
+	for _, harness := range []string{"codex", "claude"} {
+		h := harness
+		accounts.Child(teamActionBtn("添加 "+h+" 账号目录", func() {
+			dir := m.accountDir
+			a.teamAction(func(ctx context.Context) error { return a.backend.service.AddTeamAccount(ctx, h, dir) }, func() { m.accountDir = "" })
+		}, false).Loading(a.team.busy).Render(cx))
+	}
+	return el.Div().WFull().Gap(10).Child(
+		el.Text("当某一账号触发限流时，调度器会自动跳过该配置目录 30 分钟并切换到备用账号。").TextSize(12).TextColor(theme.Muted),
+		field("team-account-dir", "已登录账号的本地配置目录", &m.accountDir).WFull().H(el.Dp(34)).Border(1, seamColor),
+		accounts,
+	)
+}
+
+func (a *app) teamSettingsActivityGroups() []kit.SettingGroup {
+	return []kit.SettingGroup{
+		{
+			Title: "近两周概览（按 UTC 自然日）",
+			Items: []kit.SettingItem{
+				{
+					Label:    "最近七天",
+					Keywords: []string{"周报", "统计", "派发", "完成"},
+					Control:  el.ViewFunc(func(*el.Context) el.Element { return a.teamWeeklyRow(0) }),
+				},
+				{
+					Label:    "前七天",
+					Keywords: []string{"周报", "统计", "派发", "完成"},
+					Control:  el.ViewFunc(func(*el.Context) el.Element { return a.teamWeeklyRow(1) }),
+				},
+			},
+		},
+		{
+			Title: "审计日志",
+			Items: []kit.SettingItem{{
+				Label:    "审计日志",
+				Keywords: []string{"审计", "日志", "记录", "Audit"},
+				Content:  el.ViewFunc(a.teamAuditLogContent),
+			}},
+		},
+	}
+}
+
+func (a *app) teamWeeklyRow(week int) el.Element {
+	now := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, 1)
+	end := now.AddDate(0, 0, -7*week)
+	start := end.AddDate(0, 0, -7)
+	counts := map[string]int{}
+	if a.team.snapshot.Daily != nil {
+		for k := 0; k < 7; k++ {
+			for kind, n := range a.team.snapshot.Daily[start.AddDate(0, 0, k).Format("2006-01-02")] {
+				counts[kind] += n
+			}
+		}
+	} else {
+		for _, event := range a.team.snapshot.Audit {
+			if !event.At.Before(start) && event.At.Before(end) {
+				counts[event.Kind]++
+			}
+		}
+	}
+	return el.Text(fmt.Sprintf("派发 %d · 完成 %d · 失败 %d · 决定 %d",
+		counts["task.dispatched"], counts["task.completed"], counts["task.failed"], counts["decision.answered"],
+	)).TextSize(12.5).TextColor(theme.Muted).MaxLines(1)
+}
+
+func (a *app) teamAuditLogContent(*el.Context) el.Element {
+	if len(a.team.snapshot.Audit) == 0 {
+		return el.Div().Py(12).Gap(4).Child(
+			el.Text("暂无审计记录").TextSize(13.5).Medium(),
+			el.Text("任务派发、决定回答、记忆变更和门控解锁都会自动记入此处。").TextSize(12).TextColor(theme.Muted),
+		)
+	}
+	list := el.Div().WFull()
+	for i := len(a.team.snapshot.Audit) - 1; i >= 0; i-- {
+		if i < len(a.team.snapshot.Audit)-1 {
+			list.Child(el.Div().WFull().H(el.Dp(1)).Bg(seamColor))
+		}
+		e := a.team.snapshot.Audit[i]
+		list.Child(el.Div().Py(10).Gap(4).Child(
+			el.Div().Row().Items(el.Center).Gap(8).Child(
+				el.Div().Px(6).Py(2).Rounded(4).Bg(theme.Subtle).Child(
+					el.Text(e.Kind).Mono().TextSize(10.5).TextColor(theme.Muted),
+				),
+				el.Div().Grow(),
+				el.Text(e.At.Local().Format("01-02 15:04")).TextSize(11).TextColor(theme.Muted),
+			),
+			el.Text(e.Text).TextSize(13).LineHeight(1.45),
+		))
+	}
+	return list
+}
+
 func (a *app) editTeamMember(m domain.Member) {
 	a.team.manage.member = m
 	a.team.manage.memberOpen = true

@@ -123,6 +123,8 @@ type Run struct {
 	CompletedAt           time.Time                          `json:"completedAt,omitempty"`
 	MaxConcurrency        int                                `json:"maxConcurrency,omitempty"`
 	InterruptGraceSeconds int                                `json:"interruptGraceSeconds,omitempty"`
+	GateOverride          bool                               `json:"gateOverride,omitempty"`
+	ExtraGates            []string                           `json:"extraGates,omitempty"`
 	RuntimeSettings       map[string]ResolvedRuntimeSettings `json:"runtimeSettings,omitempty"`
 }
 

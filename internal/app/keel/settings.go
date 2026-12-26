@@ -42,6 +42,17 @@ type settingsPage struct {
 	harnessExpanded        map[string]bool
 }
 
+func isTeamSettingsSection(id string) bool {
+	return strings.HasPrefix(id, "team-")
+}
+
+func (a *app) openSettingsSection(section string) {
+	a.openSettings()
+	if a.settingsPanel != nil {
+		a.settingsPanel.activateSettingsSection(section)
+	}
+}
+
 func (a *app) openSettings() {
 	if a.settingsPanel != nil {
 		return
@@ -197,7 +208,7 @@ func (p *settingsPage) Render(cx *el.Context) el.Element {
 	if p.section == "experimental" && p.workerSettingsDirty() {
 		root.Child(p.workerSettingsSaveBar(cx))
 	}
-	if p.section != "experimental" && p.section != "mobile" && p.section != "skills" && p.section != "workflows" && p.section != "updates" || p.status != "" {
+	if p.section != "experimental" && p.section != "mobile" && p.section != "skills" && p.section != "workflows" && p.section != "updates" && !isTeamSettingsSection(p.section) || p.status != "" {
 		root.Child(p.settingsFooter(cx, p.section).(*el.DivEl).Px(24).Py(12).NoShrink())
 	}
 	root.Child(el.Div().Absolute().Top(16).Right(16).Child(iconAction(cx, "close-settings", "关闭设置", "x", func() {
@@ -218,6 +229,10 @@ var settingsSections = []struct{ ID, Label, Description, Category string }{
 	{"experimental", "远端 Worker", "敬请期待", "远程连接"},
 	{"execution", "执行", "新流程默认值", "工作流"},
 	{"workflows", "工作流管理", "创建、编辑与预览工作流", "工作流"},
+	{"team-members", "成员", "团队成员职责、Harness 与模型", "自主团队"},
+	{"team-memory", "记忆", "分层团队记忆与规则同步", "自主团队"},
+	{"team-policy", "自主与调度", "自主等级、并发、硬门控、主题与账号轮换", "自主团队"},
+	{"team-activity", "周报与审计", "近两周产出统计与审计日志", "自主团队"},
 	{"updates", "软件更新", "版本、更新说明与安装", "OneCatch"},
 }
 

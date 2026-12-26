@@ -156,6 +156,7 @@ func (r *ClaudeRunner) Run(ctx context.Context, req Request, sink Sink) (Result,
 		// rendered while the model is still generating them.
 		"--include-partial-messages",
 	}
+	disallowed := []string{}
 	if interactivePermissions {
 		// Claude's Agent SDK uses this bidirectional JSONL control channel for
 		// can_use_tool requests. The CLI flag is intentionally compatible with
@@ -163,12 +164,20 @@ func (r *ClaudeRunner) Run(ctx context.Context, req Request, sink Sink) (Result,
 		args = append(args,
 			"--input-format", "stream-json",
 			"--permission-prompt-tool", "stdio",
-			// Preserve the product's read-only contract even when a user can
-			// approve network access from the permission card.
-			"--disallowedTools", "Bash,Edit,Write,NotebookEdit",
 		)
+		// Preserve the product's read-only contract even when a user can
+		// approve network access from the permission card.
+		disallowed = append(disallowed, "Bash", "Edit", "Write", "NotebookEdit")
 	} else {
 		args = append([]string{"-p", req.Prompt}, args...)
+	}
+	for _, tool := range req.DisallowedTools {
+		if trimmed := strings.TrimSpace(tool); trimmed != "" {
+			disallowed = append(disallowed, trimmed)
+		}
+	}
+	if len(disallowed) > 0 {
+		args = append(args, "--disallowedTools", strings.Join(disallowed, ","))
 	}
 	if req.ResumeSessionID != "" {
 		// Continue a prior conversation, preserving its context.

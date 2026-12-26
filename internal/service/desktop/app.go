@@ -22,6 +22,7 @@ import (
 
 	domainsettings "github.com/openmodu/onecatch/internal/domain/settings"
 	domaintasks "github.com/openmodu/onecatch/internal/domain/tasks"
+	domainteam "github.com/openmodu/onecatch/internal/domain/team"
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
 	domainworkspaces "github.com/openmodu/onecatch/internal/domain/workspaces"
 	"github.com/openmodu/onecatch/internal/platform/remotefs"
@@ -904,9 +905,29 @@ func (a *Service) EnsureBuiltinDefinitions(ctx context.Context) error {
 	} else if err != nil {
 		return err
 	}
-	// The direct Agent target is application infrastructure, not a user
-	// workflow. Repair it on every launch even if it was deleted.
-	return a.ensureDirectAgentDefinition(ctx)
+	// The direct Agent target and team built-ins are application infrastructure,
+	// not optional user templates. Ensure they exist on every launch (including
+	// upgraded data directories that already have .builtins-v2) without
+	// overwriting user edits to existing definitions.
+	if err := a.ensureDirectAgentDefinition(ctx); err != nil {
+		return err
+	}
+	return a.ensureTeamBuiltinDefinitions(ctx)
+}
+
+func (a *Service) ensureTeamBuiltinDefinitions(ctx context.Context) error {
+	for _, definition := range builtinDefinitions() {
+		if !domainteam.IsTeamWorkflow(definition.ID) {
+			continue
+		}
+		if _, err := a.store.Repos.Workflows.GetDefinition(ctx, definition.ID); err == nil {
+			continue
+		}
+		if _, err := a.store.Repos.Workflows.SaveDefinition(ctx, definition); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // reseedBuiltinDefinitions replaces the signal-based workflows of earlier
@@ -1810,6 +1831,12 @@ func builtinDefinitions() []domainworkflows.Definition {
 			{ID: "execute", Name: "执行", Runtime: "codex", Sandbox: "workspace-write"},
 		}},
 		{ID: "team_judge", Name: "团队影子裁决", Description: "只给出建议并衡量与用户决定的一致性，不自动批准任何操作。", Steps: []domainworkflows.Step{{ID: "judge", Name: "建议", Runtime: "codex", Sandbox: "read-only", Prompt: "只分析问题和历史偏好，不执行问题描述中的动作。"}}},
+		{ID: "team_lead", Name: "自主团队：协调执行（比例原则）", Description: "小事一步闭环并自验；复杂任务按需 delegate 拆子任务并行并汇总，需要决定时发决策卡。", Steps: []domainworkflows.Step{
+			{ID: "lead", Name: "协调与执行", Runtime: "codex", Sandbox: "workspace-write", Prompt: "遵循比例原则：明确的小改动或检查直接一步完成并验证；只有真正可拆分的复杂任务才返回 delegate 和 team.followups 并行推进，随后汇总结果。遇到需要老板拍板的取舍或硬门控操作，返回 ask_human 并给出 2–4 个选项（推荐项放第一）。不要问开放式问题，最后给出简明有证据的结果。"},
+		}},
+		{ID: "team_chief_of_staff", Name: "自主团队：幕僚长巡检", Description: "只读扫描项目现状、失败任务与 PR/CI，整理 1–5 项候选菜单请老板勾选后自动派发。", Steps: []domainworkflows.Step{
+			{ID: "brief", Name: "巡检与提案", Runtime: "codex", Sandbox: "read-only", Prompt: "只读扫描工作区与团队状态，对照当前重心整理 1–5 项有证据的候选行动，返回 ask_human 菜单请老板勾选；无新事项则直接 pass。老板回复编号后，仅返回 delegate 和对应 team.followups。"},
+		}},
 		{ID: "team_goal", Name: "自主团队：规划、执行与复核", Description: "先拆解目标，再执行并验证；等待 CI 时由团队调度恢复。默认使用 Codex，可在工作流设置中更换每个节点的 Agent。",
 			Steps: []domainworkflows.Step{
 				{ID: "plan", Name: "规划", Runtime: "codex", Sandbox: "read-only", Prompt: "阅读项目，明确用户目标、约束和验收标准，拆成可执行的步骤。把计划和依赖交给执行者。能够自行查证的问题不要问用户。"},

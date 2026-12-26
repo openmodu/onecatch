@@ -1,6 +1,7 @@
 package keeldesktop
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -9,8 +10,8 @@ import (
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/theme"
+	"github.com/dyike/keel/ui/window"
 	uiassets "github.com/openmodu/onecatch/internal/app/keel/assets"
-	"github.com/openmodu/onecatch/internal/app/keel/filepicker"
 	domainworkspaces "github.com/openmodu/onecatch/internal/domain/workspaces"
 	desktopservice "github.com/openmodu/onecatch/internal/service/desktop"
 )
@@ -29,7 +30,7 @@ type projectState struct {
 func (a *app) initProjects() {
 	a.project.Kind = kit.Select("").Hint("项目位置").Appearance(false).Size(32)
 	a.project.Kind.SetEntries(kit.SelectOption{Value: "local", Label: "本地目录"}, kit.SelectOption{Value: "remote", Label: "远端文件系统"})
-	a.project.Access = newAccessSelect()
+	a.project.Access = newAccessSelect().MenuWidth(0)
 	a.project.Kind.SetValue("local")
 	a.project.Access.SetValue("workspace-write")
 	a.project.Auto = newFilledToggle("新任务默认创建 Worktree", false, true)
@@ -96,13 +97,13 @@ func (a *app) projectForm(cx *el.Context) el.Element {
 	p.Access.SetDisabled(p.Saving)
 	p.Access.SetOptionDisabled("full", !a.settings.Security.AllowFullSandbox)
 	p.Auto.SetDisabled(p.Saving || p.Kind.Value() == "remote")
-	column := el.Div().Gap(12).Child(el.Text("设置工作目录和新任务的默认执行方式。").TextSize(13).TextColor(theme.Muted), p.Kind.Render(cx), field("project-name", "项目名称（可选）", &a.projectName).ReadOnly(p.Saving))
+	column := el.Div().Gap(12).Child(el.Text("设置工作目录和新任务的默认执行方式。").TextSize(13).TextColor(theme.Muted), el.Div().Bg(theme.Subtle).Rounded(8).Child(p.Kind.Render(cx)), field("project-name", "项目名称（可选）", &a.projectName).ReadOnly(p.Saving))
 	if p.Kind.Value() == "remote" {
-		column.Child(field("project-host", "SSH Host，例如 my-server", &p.Host).ReadOnly(p.Saving), field("project-user", "SSH 用户名（可选）", &p.Username).ReadOnly(p.Saving), field("project-password", "SSH 密码（可选，保存在系统钥匙串）", &p.Password).Password().ReadOnly(p.Saving), field("project-path", "远端目录，例如 /srv/project", &a.projectPath).ReadOnly(p.Saving), el.TextArea().ID("project-ssh-options").Name("SSH 参数").Bind(&p.SSHOptions).Placeholder("SSH 配置参数，每行一个（可选）").AutoGrow(2, 3).TextSize(12).Bg(theme.Subtle).Rounded(6))
+		column.Child(field("project-host", "SSH Host，例如 my-server", &p.Host).ReadOnly(p.Saving), field("project-user", "SSH 用户名（可选）", &p.Username).ReadOnly(p.Saving), field("project-password", "SSH 密码（可选，保存在系统钥匙串）", &p.Password).Password().ReadOnly(p.Saving), field("project-path", "远端目录，例如 /srv/project", &a.projectPath).ReadOnly(p.Saving), textArea("project-ssh-options", "SSH 参数", &p.SSHOptions, 2, 3).Placeholder("SSH 配置参数，每行一个（可选）"))
 	} else {
 		column.Child(el.Div().Row().Items(el.Center).Gap(6).Child(field("project-path", "文件夹路径，例如 ~/Code/my-project", &a.projectPath).Grow().W(el.Dp(0)).ReadOnly(p.Saving), iconAction(cx, "project-browse", "选择工作目录", "folder", a.chooseProjectDirectory, false)))
 	}
-	column.Child(p.Access.Render(cx), p.Auto.Render(cx))
+	column.Child(el.Div().Bg(theme.Subtle).Rounded(8).Child(p.Access.Render(cx)), p.Auto.Render(cx))
 	if p.Error != "" {
 		column.Child(el.Text(p.Error).TextSize(12).TextColor(theme.DangerText))
 	}
@@ -392,7 +393,11 @@ func (a *app) chooseProjectDirectory() {
 	}
 	a.project.Picking = true
 	version := a.project.Version
-	filepicker.Choose(filepicker.Options{Title: "选择 Agent 工作目录", Directory: true}, func(result filepicker.Result) {
+	window.ChooseFiles(window.FileDialogOptions{
+		Title:            "选择 Agent 工作目录",
+		Directory:        true,
+		DefaultDirectory: strings.TrimSpace(a.projectPath),
+	}, func(result window.FileDialogResult) {
 		core.Update(func() {
 			if a.closed {
 				return
@@ -402,11 +407,16 @@ func (a *app) chooseProjectDirectory() {
 				return
 			}
 			if result.Err != nil {
-				a.project.Error = result.Err.Error()
+				if errors.Is(result.Err, window.ErrFileDialogUnsupported) {
+					a.project.Error = "此平台暂不支持系统文件选择，请输入文件路径"
+				} else {
+					a.project.Error = result.Err.Error()
+				}
 				return
 			}
 			if len(result.Paths) > 0 {
 				a.projectPath = result.Paths[0]
+				a.project.Error = ""
 			}
 		})
 	})
