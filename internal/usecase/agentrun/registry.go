@@ -38,10 +38,6 @@ type Config struct {
 	ModuIntegration string
 	ModuConfigPath  string
 	ModuAgentDir    string
-	// DshSessionRoot is where OneCatch keeps DeepSeek Harness session logs. The
-	// adapter reads the harness's own log to recover its event stream, so it
-	// needs a directory it controls rather than the harness's shared default.
-	DshSessionRoot string
 }
 
 // Binary returns the configured executable for a runtime, or empty to let the
@@ -66,7 +62,8 @@ var descriptors = []descriptor{
 	{RuntimePi, func(c Config) Runner { return NewPiRunner(c.Binary(RuntimePi)) }},
 	{RuntimeGrok, func(c Config) Runner { return NewGrokRunner(c.Binary(RuntimeGrok)) }},
 	{RuntimeTrae, func(c Config) Runner { return NewTraeRunner(c.Binary(RuntimeTrae)) }},
-	{RuntimeDsh, func(c Config) Runner { return NewDshRunner(c.Binary(RuntimeDsh), c.DshSessionRoot) }},
+	{RuntimeDsh, func(c Config) Runner { return NewDshRunner(c.Binary(RuntimeDsh)) }},
+	{RuntimeAgy, func(c Config) Runner { return NewAgyRunner(c.Binary(RuntimeAgy)) }},
 }
 
 // NewEngine builds an engine with every registered runtime runner.
@@ -186,7 +183,7 @@ type HarnessConfiguration struct {
 }
 
 // ConfigurationInspector is implemented by runners that can report their models
-// without starting a session or spending model quota.
+// without sending a prompt or spending model quota.
 type ConfigurationInspector interface {
 	InspectConfiguration(ctx context.Context, cwd string, environment []string) (HarnessConfiguration, error)
 }
@@ -233,6 +230,9 @@ func (e *Engine) Run(ctx context.Context, req Request, sink Sink) (Result, error
 	}
 	if req.Sandbox == "" {
 		req.Sandbox = SandboxWorkspaceWrite
+	}
+	if err := prepareLocalProject(&req, runner); err != nil {
+		return Result{}, fmt.Errorf("register %s project: %w", req.Runtime, err)
 	}
 	return runner.Run(ctx, req, sink)
 }

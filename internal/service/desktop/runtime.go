@@ -25,7 +25,6 @@ type RuntimeConfig struct {
 	ModuIntegration string            `json:"moduIntegration,omitempty"`
 	ModuConfigPath  string            `json:"moduConfigPath,omitempty"`
 	ModuAgentDir    string            `json:"moduAgentDir,omitempty"`
-	DshSessionRoot  string            `json:"dshSessionRoot,omitempty"`
 }
 
 // Binary returns the configured executable for a runtime, or empty to let the
@@ -255,6 +254,9 @@ func (r *RuntimeRegistry) Run(ctx context.Context, request agentrun.Request, sin
 	interruptGrace := r.interruptGrace
 	r.mu.RUnlock()
 	if !request.RuntimeDefaultsResolved {
+		if request.Provider == "" && request.Runtime == agentrun.RuntimeDsh {
+			request.Provider = runtimeSettings.Provider
+		}
 		if request.Model == "" {
 			request.Model = runtimeSettings.DefaultModel
 		}
@@ -688,7 +690,6 @@ func (r *RuntimeRegistry) ApplySettings(runtimes map[string]domainsettings.Runti
 	}
 	config := RuntimeConfig{
 		Binaries: binaries, ModuIntegration: runtimes["modu"].Integration,
-		DshSessionRoot: r.dshSessionRoot(),
 	}
 	config.ModuConfigPath, config.ModuAgentDir = r.moduSDKPaths(runtimes["modu"])
 	r.replace(config)
@@ -753,9 +754,6 @@ func (r *RuntimeRegistry) CheckDraft(runtime string, input domainsettings.Runtim
 		config.ModuIntegration = input.Integration
 		config.ModuConfigPath, config.ModuAgentDir = r.moduSDKPaths(input)
 	}
-	if runtime == string(agentrun.RuntimeDsh) {
-		config.DshSessionRoot = r.dshSessionRoot()
-	}
 	info := runtimeInfo(agentrun.NewEngine(config), agentrun.Runtime(runtime), harness.Name, input.Binary)
 	info.Enabled = input.Enabled
 	info.RemoteFSEnabled = input.RemoteFSEnabled
@@ -766,8 +764,7 @@ func (r *RuntimeRegistry) replace(config RuntimeConfig) {
 	if r.engine != nil && maps.Equal(r.config.Binaries, config.Binaries) &&
 		r.config.ModuIntegration == config.ModuIntegration &&
 		r.config.ModuConfigPath == config.ModuConfigPath &&
-		r.config.ModuAgentDir == config.ModuAgentDir &&
-		r.config.DshSessionRoot == config.DshSessionRoot {
+		r.config.ModuAgentDir == config.ModuAgentDir {
 		return
 	}
 	// Cached Codex processes retain the thread writer between turns. Release
@@ -783,19 +780,7 @@ func newRuntimeEngine(config RuntimeConfig) *agentrun.Engine {
 	return agentrun.NewEngine(agentrun.Config{
 		Binaries: config.Binaries, ModuIntegration: config.ModuIntegration,
 		ModuConfigPath: config.ModuConfigPath, ModuAgentDir: config.ModuAgentDir,
-		DshSessionRoot: config.DshSessionRoot,
 	})
-}
-
-// dshSessionRoot keeps DeepSeek Harness session logs inside OneCatch's own data
-// directory. The adapter recovers its event stream by reading that log, so the
-// harness must write somewhere OneCatch controls rather than into its shared
-// default, where another dsh client's sessions would be mixed in.
-func (r *RuntimeRegistry) dshSessionRoot() string {
-	if r.dataRoot == "" {
-		return ""
-	}
-	return filepath.Join(r.dataRoot, "harnesses", "dsh", "sessions")
 }
 
 func (r *RuntimeRegistry) moduSDKPaths(settings domainsettings.RuntimeSettings) (string, string) {

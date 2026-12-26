@@ -10,7 +10,7 @@ OneCatch does not broker model accounts or require uploading your repository to 
 
 ## What OneCatch does
 
-- **Runs agents directly:** Supports Codex, Claude Code, Modu Code, Pi, Grok Build, and DeepSeek Harness. OneCatch discovers CLIs on `PATH`; Modu Code can also use its embedded SDK. Where supported, you can select the executable, model, reasoning effort, and inherited environment variables.
+- **Runs agents directly:** Supports Codex, Claude Code, Modu Code, Pi, Grok Build, TRAE CLI, DeepSeek Harness, and Antigravity CLI. OneCatch discovers CLIs on `PATH`; Modu Code can also use its embedded SDK. Where supported, you can select the executable, model, reasoning effort, and inherited environment variables.
 - **Orchestrates workflows:** A workflow is a graph of steps. Dependency edges decide order, and independent steps run concurrently. A checking step can return `rework` along a rework edge: the feedback goes back to that earlier step in its own resumed session, and only the steps in between run again. Steps can be agents (each with its own harness and model) or shell commands such as an E2E suite. You can pause a run at any time, leave a step a message, or rerun from any step.
 - **Lets you intervene:** Inspect messages, tool calls, command output, and token usage. Queue instructions for the next turn, or interrupt the current turn and insert a high-priority instruction. Harnesses that support resume reuse their original sessions.
 - **Controls access boundaries:** Each task or node can be read-only, workspace-write, or full access. Full access is disabled by default. If enabled, OneCatch still asks for confirmation before each run by default.

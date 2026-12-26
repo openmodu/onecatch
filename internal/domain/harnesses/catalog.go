@@ -155,12 +155,18 @@ var catalog = []Harness{
 		ID: "dsh", Name: "DeepSeek Harness", Command: "dsh",
 		// The harness routes through named provider entries in its own plugin
 		// composition rather than through a generic provider name.
-		Providers:       []string{"deepseek-official", "pi-ai"},
+		Providers:       []string{"deepseek-official", "pi-ai", "deepseek-account"},
 		Integrations:    []string{IntegrationCLI},
 		EnvironmentHint: "DEEPSEEK_API_KEY, HTTPS_PROXY",
-		// Its one-shot headless profile creates a fresh agent per invocation
-		// and exposes no resume flag.
-		CanResume: false,
+		Efforts:         []string{"off", "low", "high", "max"},
+		CanResume:       true,
+	},
+	{
+		ID: "agy", Name: "Antigravity CLI", Command: "agy",
+		Integrations:    []string{IntegrationCLI},
+		Efforts:         []string{"low", "medium", "high", "xhigh"},
+		EnvironmentHint: "GEMINI_API_KEY, HTTPS_PROXY",
+		CanResume:       true,
 	},
 }
 

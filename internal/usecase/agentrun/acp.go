@@ -27,24 +27,28 @@ import (
 const (
 	acpProtocolVersion = 1
 
-	acpIDInitialize = 1
-	acpIDSession    = 2
-	acpIDPrompt     = 3
+	acpIDInitialize  = 1
+	acpIDSession     = 2
+	acpIDPrompt      = 3
+	acpIDFirstOption = 4
 )
 
 // acpLaunch is everything the shared client needs to drive one harness. The
 // adapter owns the command line; the client owns the protocol.
 type acpLaunch struct {
+	// An inspector consumes the configured session response instead of sending a prompt.
+	inspect func(json.RawMessage) error
 	// runtime and displayName identify the harness in events and errors.
 	runtime     Runtime
 	displayName string
 	// binary is the executable to run.
-	binary string
+	binary       string
+	resumeMethod string // Defaults to session/load.
+	// Some agents ask before leaving their sandbox. Only an explicit
+	// approval or a full-access run may authorize that escalation.
+	requireApproval bool
 	// contextWindow resolves the model's window from the initialize result.
-	// ACP does not standardize a window any more than it standardizes usage,
-	// so the harness that knows where its own handshake keeps it supplies the
-	// reader; the client stays protocol-generic. Nil means the harness does
-	// not report one, which reads downstream as "unknown".
+	// Standard usage_update notifications may supply it later.
 	contextWindow func(initializeResult json.RawMessage, model string) int
 	// command builds the whole invocation for one request.
 	//
@@ -59,12 +63,21 @@ type acpLaunch struct {
 
 // acpCommand is one harness invocation.
 type acpCommand struct {
+	options []acpOption
 	// args is the complete argument vector, subcommands included.
 	args []string
 	// environment is applied over the request's environment. Some harnesses
 	// only expose a setting — a sandbox profile, for instance — as a variable
 	// rather than as a flag on the subcommand being launched.
 	environment []string
+}
+
+type acpOption struct{ id, value string }
+
+func (cmd *acpCommand) setOption(id, value string) {
+	if value != "" {
+		cmd.options = append(cmd.options, acpOption{id, value})
+	}
 }
 
 // acpClient holds the state of one ACP conversation.
@@ -85,9 +98,8 @@ type acpClient struct {
 	succeeded    bool
 	completed    bool
 
-	// toolTitles remembers each tool call's human label so a later
-	// tool_call_update, which carries only the id, can still be described.
-	toolTitles  map[string]string
+	// Dsh sends only a toolCallId when requesting permission.
+	tools       map[string]acpTool
 	toolChanges map[string][]FileChange
 }
 
@@ -104,6 +116,8 @@ type acpEnvelope struct {
 // OneCatch renders are modelled; the rest survives in the event's Raw line.
 type acpUpdate struct {
 	SessionUpdate string `json:"sessionUpdate"`
+	Used          int    `json:"used"`
+	Size          int    `json:"size"`
 	// Content is left raw because ACP spells it two ways: a single content
 	// block on message and thought chunks, and an array of tool-call content
 	// on tool calls. A typed field for one shape fails the whole update on
@@ -122,6 +136,13 @@ type acpUpdate struct {
 	StopReason  string `json:"stop_reason,omitempty"`
 	AgentResult string `json:"agent_result,omitempty"`
 	Message     string `json:"message,omitempty"`
+}
+
+type acpTool struct {
+	ToolCallID string          `json:"toolCallId"`
+	Title      string          `json:"title"`
+	Kind       string          `json:"kind"`
+	RawInput   json.RawMessage `json:"rawInput"`
 }
 
 // acpPermissionOption is one choice the agent offers for a blocked tool call.
@@ -160,6 +181,9 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 	cmd := processexec.CommandContext(ctx, launch.binary, command.args...)
 	cmd.Dir = req.Workspace
 	cmd.Env = req.Environment
+	if len(command.environment) > 0 {
+		cmd.Env = append([]string{}, cmd.Environ()...)
+	}
 	for _, entry := range command.environment {
 		key, value, found := strings.Cut(entry, "=")
 		if !found {
@@ -187,11 +211,11 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 	defer stopACPServer(cmd, stdin)
 
 	client := &acpClient{
-		launch:     launch,
-		now:        now,
-		encoder:    json.NewEncoder(stdin),
-		remote:     remote,
-		toolTitles: make(map[string]string),
+		launch:  launch,
+		now:     now,
+		encoder: json.NewEncoder(stdin),
+		remote:  remote,
+		tools:   make(map[string]acpTool),
 	}
 	capabilities := map[string]any{
 		"fs":       map[string]bool{"readTextFile": false, "writeTextFile": false},
@@ -216,6 +240,31 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 	}
 
 	sessionOpened := false
+	// Apply options serially. Changing the model can replace the effort menu.
+	nextOption := 0
+	advance := func() error {
+		if nextOption < len(command.options) {
+			opt := command.options[nextOption]
+			id := acpIDFirstOption + nextOption
+			nextOption++
+			return client.send(map[string]any{
+				"jsonrpc": "2.0", "id": id, "method": "session/set_config_option",
+				"params": map[string]string{"sessionId": client.sessionID, "configId": opt.id, "value": opt.value},
+			})
+		}
+		sessionOpened = true
+		prompt := req.Prompt
+		if remote != nil {
+			prompt = remote.prompt(prompt)
+		}
+		return client.send(map[string]any{
+			"jsonrpc": "2.0", "id": acpIDPrompt, "method": "session/prompt",
+			"params": map[string]any{
+				"sessionId": client.sessionID,
+				"prompt":    []map[string]string{{"type": "text", "text": prompt}},
+			},
+		})
+	}
 	scanner := newJSONLineScanner(stdout)
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -246,7 +295,20 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 			client.handleNotification(envelope, line, sink)
 			continue
 		}
-		switch acpResponseID(envelope.ID) {
+		id := acpResponseID(envelope.ID)
+		if !sessionOpened && nextOption > 0 && id == acpIDFirstOption+nextOption-1 {
+			if len(envelope.Error) > 0 {
+				return Result{}, fmt.Errorf("configure %s %s: %s", launch.displayName, command.options[nextOption-1].id, acpErrorText(envelope.Error))
+			}
+			if launch.inspect != nil && nextOption == len(command.options) {
+				return Result{}, launch.inspect(envelope.Result)
+			}
+			if err := advance(); err != nil {
+				return Result{}, err
+			}
+			continue
+		}
+		switch id {
 		case acpIDInitialize:
 			if len(envelope.Error) > 0 {
 				return Result{}, fmt.Errorf("initialize %s: %s", launch.displayName, envelope.Error)
@@ -260,7 +322,10 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 			}
 			method, params := "session/new", map[string]any{"cwd": cwd, "mcpServers": []any{}}
 			if req.ResumeSessionID != "" {
-				method = "session/load"
+				method = launch.resumeMethod
+				if method == "" {
+					method = "session/load"
+				}
 				params["sessionId"] = req.ResumeSessionID
 			}
 			if err := client.send(map[string]any{"jsonrpc": "2.0", "id": acpIDSession, "method": method, "params": params}); err != nil {
@@ -284,20 +349,12 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 			if response.SessionID == "" {
 				return Result{}, fmt.Errorf("decode %s session: missing session id", launch.displayName)
 			}
-			sessionOpened = true
 			client.sessionID = response.SessionID
 			sink(Event{Kind: KindStarted, Text: response.SessionID, Raw: line, At: now()})
-			prompt := req.Prompt
-			if remote != nil {
-				prompt = remote.prompt(prompt)
+			if launch.inspect != nil && nextOption == len(command.options) {
+				return Result{}, launch.inspect(envelope.Result)
 			}
-			if err := client.send(map[string]any{
-				"jsonrpc": "2.0", "id": acpIDPrompt, "method": "session/prompt",
-				"params": map[string]any{
-					"sessionId": response.SessionID,
-					"prompt":    []map[string]string{{"type": "text", "text": prompt}},
-				},
-			}); err != nil {
+			if err := advance(); err != nil {
 				return Result{}, err
 			}
 		case acpIDPrompt:
@@ -379,7 +436,7 @@ func (c *acpClient) handleNotification(envelope acpEnvelope, line string, sink S
 			title = update.Kind
 		}
 		if update.ToolCallID != "" {
-			c.toolTitles[update.ToolCallID] = title
+			c.tools[update.ToolCallID] = acpTool{ToolCallID: update.ToolCallID, Title: title, Kind: update.Kind, RawInput: update.RawInput}
 		}
 		sink(Event{Kind: KindToolUse, Text: acpToolText(title, update.RawInput), StreamID: c.streamID("tool-" + update.ToolCallID), Raw: line, At: at})
 		c.emitFileChanges(update, line, at, sink)
@@ -390,7 +447,8 @@ func (c *acpClient) handleNotification(envelope acpEnvelope, line string, sink S
 		if update.Status != "completed" && update.Status != "failed" {
 			return
 		}
-		title := c.toolTitles[update.ToolCallID]
+		title := c.tools[update.ToolCallID].Title
+		delete(c.tools, update.ToolCallID)
 		if title == "" {
 			title = update.ToolCallID
 		}
@@ -401,6 +459,12 @@ func (c *acpClient) handleNotification(envelope acpEnvelope, line string, sink S
 			Failed:   update.Status == "failed",
 			Raw:      line, At: at,
 		})
+	case "usage_update":
+		if update.Size > 0 && update.Used >= 0 {
+			c.context = ContextUsage{Window: update.Size, Tokens: update.Used}
+			snapshot := c.context
+			sink(Event{Kind: KindUsage, Context: &snapshot, Raw: line, At: at})
+		}
 	case "plan":
 		sink(Event{Kind: KindReasoning, Text: acpRawText(envelope.Params), Raw: line, At: at})
 	case "turn_completed":
@@ -468,14 +532,9 @@ func (c *acpClient) handleRemoteRequest(ctx context.Context, envelope acpEnvelop
 // resolved from the sandbox: a read-only run must never auto-approve.
 func (c *acpClient) handlePermission(ctx context.Context, envelope acpEnvelope, req Request, line string, sink Sink) {
 	var params struct {
-		SessionID string `json:"sessionId"`
-		ToolCall  struct {
-			ToolCallID string          `json:"toolCallId"`
-			Title      string          `json:"title"`
-			Kind       string          `json:"kind"`
-			RawInput   json.RawMessage `json:"rawInput"`
-		} `json:"toolCall"`
-		Options []acpPermissionOption `json:"options"`
+		SessionID string                `json:"sessionId"`
+		ToolCall  acpTool               `json:"toolCall"`
+		Options   []acpPermissionOption `json:"options"`
 	}
 	if err := json.Unmarshal(envelope.Params, &params); err != nil {
 		_ = c.send(map[string]any{
@@ -485,6 +544,17 @@ func (c *acpClient) handlePermission(ctx context.Context, envelope acpEnvelope, 
 		return
 	}
 
+	if tool, ok := c.tools[params.ToolCall.ToolCallID]; ok {
+		if params.ToolCall.Title == "" {
+			params.ToolCall.Title = tool.Title
+		}
+		if params.ToolCall.Kind == "" {
+			params.ToolCall.Kind = tool.Kind
+		}
+		if len(params.ToolCall.RawInput) == 0 {
+			params.ToolCall.RawInput = tool.RawInput
+		}
+	}
 	allowOnce := acpOptionID(params.Options, "allow_once", "allow_always")
 	allowAlways := acpOptionID(params.Options, "allow_always")
 	rejectOnce := acpOptionID(params.Options, "reject_once", "reject_always")
@@ -511,7 +581,7 @@ func (c *acpClient) handlePermission(ctx context.Context, envelope acpEnvelope, 
 		if resolved, err := req.PermissionHandler(ctx, request); err == nil {
 			decision = resolved
 		}
-	} else if req.Sandbox != SandboxReadOnly {
+	} else if req.Sandbox == SandboxFull || (req.Sandbox != SandboxReadOnly && !c.launch.requireApproval) {
 		decision = PermissionDecision{Behavior: "allow", DecisionClassification: "auto_workspace"}
 	}
 

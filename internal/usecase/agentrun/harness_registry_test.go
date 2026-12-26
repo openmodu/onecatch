@@ -9,7 +9,7 @@ import (
 )
 
 func TestRuntimeValidityCoversEveryHarness(t *testing.T) {
-	for _, runtime := range []Runtime{RuntimeCodex, RuntimeClaude, RuntimeModu, RuntimePi, RuntimeGrok, RuntimeTrae, RuntimeDsh} {
+	for _, runtime := range []Runtime{RuntimeCodex, RuntimeClaude, RuntimeModu, RuntimePi, RuntimeGrok, RuntimeTrae, RuntimeDsh, RuntimeAgy} {
 		if !runtime.Valid() {
 			t.Fatalf("runtime %q must be valid", runtime)
 		}
@@ -21,7 +21,7 @@ func TestRuntimeValidityCoversEveryHarness(t *testing.T) {
 
 func TestEngineRegistersEveryHarness(t *testing.T) {
 	engine := NewEngine(Config{})
-	for _, runtime := range []Runtime{RuntimeCodex, RuntimeClaude, RuntimeModu, RuntimePi, RuntimeGrok, RuntimeTrae, RuntimeDsh} {
+	for _, runtime := range []Runtime{RuntimeCodex, RuntimeClaude, RuntimeModu, RuntimePi, RuntimeGrok, RuntimeTrae, RuntimeDsh, RuntimeAgy} {
 		if engine.Runner(runtime) == nil {
 			t.Fatalf("no runner registered for %q", runtime)
 		}
@@ -32,9 +32,9 @@ func TestEngineRejectsUninstalledHarness(t *testing.T) {
 	// Point every new harness at a binary that cannot resolve, so the engine
 	// must fail fast rather than spawn anything.
 	engine := NewEngine(Config{Binaries: map[string]string{
-		"trae": "onecatch-absent-trae", "pi": "onecatch-absent-pi", "grok": "onecatch-absent-grok", "dsh": "onecatch-absent-dsh",
+		"trae": "onecatch-absent-trae", "pi": "onecatch-absent-pi", "grok": "onecatch-absent-grok", "dsh": "onecatch-absent-dsh", "agy": "onecatch-absent-agy",
 	}})
-	for _, runtime := range []Runtime{RuntimePi, RuntimeGrok, RuntimeTrae, RuntimeDsh} {
+	for _, runtime := range []Runtime{RuntimePi, RuntimeGrok, RuntimeTrae, RuntimeDsh, RuntimeAgy} {
 		if engine.Available(runtime) {
 			t.Fatalf("runtime %q reported available with a missing binary", runtime)
 		}
@@ -52,10 +52,10 @@ func TestAvailableRuntimesKeepsAStableOrder(t *testing.T) {
 		NewPiRunner(stub),
 		NewGrokRunner(stub),
 		NewTraeRunner(stub),
-		NewDshRunner(stub, t.TempDir()),
+		NewDshRunner(stub), NewAgyRunner(stub),
 	)
 	got := engine.AvailableRuntimes()
-	want := []Runtime{RuntimePi, RuntimeGrok, RuntimeTrae, RuntimeDsh}
+	want := []Runtime{RuntimePi, RuntimeGrok, RuntimeTrae, RuntimeDsh, RuntimeAgy}
 	if len(got) != len(want) {
 		t.Fatalf("available = %v, want %v", got, want)
 	}
@@ -72,7 +72,7 @@ func TestInteractivePermissionCapability(t *testing.T) {
 	stub := stubBinary(t, "", "", 0)
 	engine := NewEngineWithRunners(
 		NewClaudeRunner(stub), NewGrokRunner(stub), NewPiRunner(stub),
-		NewDshRunner(stub, t.TempDir()), NewCodexRunner(stub), NewTraeRunner(stub),
+		NewDshRunner(stub), NewAgyRunner(stub), NewCodexRunner(stub), NewTraeRunner(stub),
 	)
 	for _, testCase := range []struct {
 		runtime Runtime
@@ -91,9 +91,12 @@ func TestInteractivePermissionCapability(t *testing.T) {
 		// The full sandbox is blanket consent for unattended automation; there
 		// is nobody watching to answer a card.
 		{RuntimeGrok, SandboxFull, false, "grok full"},
-		// Neither harness has a channel to ask through.
+
 		{RuntimePi, SandboxWorkspaceWrite, false, "pi"},
-		{RuntimeDsh, SandboxWorkspaceWrite, false, "dsh"},
+		{RuntimeDsh, SandboxWorkspaceWrite, true, "dsh"},
+		{RuntimeDsh, SandboxReadOnly, true, "dsh read-only"},
+		{RuntimeAgy, SandboxReadOnly, false, "agy read-only"},
+		{RuntimeAgy, SandboxWorkspaceWrite, true, "agy"},
 		{RuntimeCodex, SandboxReadOnly, true, "codex read-only"},
 		{RuntimeCodex, SandboxWorkspaceWrite, true, "codex workspace-write"},
 		{RuntimeCodex, SandboxFull, false, "codex full"},
@@ -132,24 +135,5 @@ func TestCatalogAndEngineAgree(t *testing.T) {
 	}
 	if len(engine.Runtimes()) != len(domainharnesses.Catalog()) {
 		t.Fatalf("engine registers %d runtimes for %d catalogued harnesses", len(engine.Runtimes()), len(domainharnesses.Catalog()))
-	}
-}
-
-// The catalog claims what each harness can do; the adapters have to agree, or a
-// user is offered a control the run will reject.
-func TestCatalogResumeClaimsMatchAdapters(t *testing.T) {
-	stub := stubBinary(t, "", "", 0)
-	engine := NewEngine(Config{Binaries: map[string]string{"dsh": stub}, DshSessionRoot: t.TempDir()})
-	for _, harness := range domainharnesses.Catalog() {
-		if harness.CanResume {
-			continue
-		}
-		runner := engine.Runner(Runtime(harness.ID))
-		_, err := runner.Run(context.Background(), Request{
-			Prompt: "carry on", Workspace: t.TempDir(), ResumeSessionID: "session-1",
-		}, nil)
-		if err == nil {
-			t.Fatalf("harness %q is catalogued as unable to resume but accepted one", harness.ID)
-		}
 	}
 }

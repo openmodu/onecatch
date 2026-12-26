@@ -770,6 +770,15 @@ readLoop:
 			if err := process.encoder.Encode(map[string]any{"method": "initialized", "params": map[string]any{}}); err != nil {
 				return Result{}, err
 			}
+		}
+		if id := responseID(envelope.ID); id == 1 || id == codexProjectListID || id == codexProjectImportID {
+			pending, err := codexProjectStep(process.encoder, &req, envelope)
+			if err != nil {
+				return Result{}, err
+			}
+			if pending {
+				continue
+			}
 			params := map[string]any{"cwds": []string{req.Workspace}, "forceReload": true}
 			if err := process.encoder.Encode(map[string]any{"id": 2, "method": "skills/list", "params": params}); err != nil {
 				return Result{}, err
@@ -905,6 +914,9 @@ func sendCodexThreadRequest(encoder *json.Encoder, req Request, method string) e
 		cwd = filepath.Clean(cwd)
 	}
 	params := map[string]any{"cwd": cwd, "approvalPolicy": codexApprovalPolicy(req), "sandbox": codexSandbox(req.Sandbox)}
+	if method == "thread/start" && req.codexProjectID != "" {
+		params["projectId"] = req.codexProjectID
+	}
 	if req.Ephemeral && method == "thread/start" {
 		params["ephemeral"] = true
 	}

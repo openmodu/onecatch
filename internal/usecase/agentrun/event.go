@@ -45,8 +45,9 @@ const (
 	RuntimeGrok Runtime = "grok"
 	// RuntimeTrae drives TRAE CLI through its app-server protocol.
 	RuntimeTrae Runtime = "trae"
-	// RuntimeDsh drives DeepSeek Harness via its one-shot headless profile.
+	// RuntimeDsh drives DeepSeek Harness via dsh acp.
 	RuntimeDsh Runtime = "dsh"
+	RuntimeAgy Runtime = "agy"
 )
 
 // Valid reports whether r names a harness in the catalog. The constants above

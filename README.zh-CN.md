@@ -10,7 +10,7 @@ OneCatch 不代管模型账号，也不要求把项目复制到它的服务器�
 
 ## 能做什么
 
-- **直接运行 Agent**：支持 Codex、Claude Code、Modu Code、Pi、Grok Build 和 DeepSeek Harness。OneCatch 从 `PATH` 自动发现 CLI；Modu Code 还可以使用内嵌 SDK。可用时，你可以指定可执行文件、模型、推理强度和允许继承的环境变量。
+- **直接运行 Agent**：支持 Codex、Claude Code、Modu Code、Pi、Grok Build、TRAE CLI、DeepSeek Harness 和 Antigravity CLI。OneCatch 从 `PATH` 自动发现 CLI；Modu Code 还可以使用内嵌 SDK。可用时，你可以指定可执行文件、模型、推理强度和允许继承的环境变量。
 - **编排工作流**：工作流是一张步骤图。依赖连线决定顺序，互不依赖的步骤并行执行；审查类步骤可以沿返工连线返回 `rework`，意见会交回给上游步骤原来的会话，只重跑两者之间的步骤。步骤可以是 Agent（各自选择 Harness 和模型），也可以是 E2E 测试之类的 shell 命令。运行中随时可以暂停、给某个步骤留言，或者从任意步骤重跑。
 - **在运行中介入**：查看消息、工具调用、命令输出和 token 用量；排队下一轮指令，或打断当前轮次后插入高优先级指令。支持续接的 Harness 会复用原会话。
 - **控制访问边界**：每个任务或节点可选择只读、工作区读写或完全访问。完全访问默认关闭；启用后，OneCatch 默认仍会在每次运行前要求确认。

@@ -2,7 +2,7 @@
 
 OneCatch normalizes every coding harness behind `agentrun.Runner`. A runner may
 use a child process (Codex app-server, Claude stream JSON, Modu CLI, Pi print
-mode), a protocol client (Grok over ACP), a log reader (DeepSeek Harness), or an
+mode), a protocol client (Grok, DeepSeek Harness and Antigravity over ACP), or an
 in-process SDK. Every form publishes the same `agentrun.Event` stream and returns
 an `agentrun.Result`, so workflows do not depend on the transport.
 
@@ -14,7 +14,8 @@ an `agentrun.Result`, so workflows do not depend on the transport.
 | `modu` | native Go SDK, or `modu_code -p … -json` | `--resume` | n/a |
 | `pi` | `pi -p --mode json` | `--session <id>` | `--tools` allowlist |
 | `grok` | ACP over stdio (`grok agent … stdio`) | `session/load` | `GROK_SANDBOX` profile |
-| `dsh` | headless profile + its own JSONL session log | none | `DSH_PERMISSION_MODE` |
+| `dsh` | `dsh acp` over stdio | `session/resume` | `DSH_PERMISSION_MODE` |
+| `agy` | `agy acp` over stdio | `session/resume` | `--sandbox` or explicit full access |
 
 ## Codex session ownership
 
@@ -118,7 +119,7 @@ along with `onecatch_headless` to omit desktop dependencies.
 ## Agent Client Protocol
 
 `acp.go` is a harness-neutral ACP client: it drives `initialize` → `session/new`
-(or `session/load`) → `session/prompt` over stdio and translates `session/update`
+(or `session/load` or `session/resume`) → `session/prompt` over stdio and translates `session/update`
 notifications into the normalized event stream. An adapter supplies only an
 `acpLaunch` — the command to run and how that harness spells model, effort, and
 sandbox — so the protocol lives in one place.
@@ -195,30 +196,39 @@ and points at Claude's own interface. No other adapter should set it.
 the tool catalog, so a read-only run passes a `--tools` allowlist rather than a
 sandbox flag. `--list-models` prints a padded table used for model discovery.
 
-## DeepSeek Harness
+## DeepSeek Harness and Antigravity CLI
 
-dsh is the one harness with no machine-readable stdout — its headless profile
-prints only the final assistant message. It is instead plugin-composed, and a
-`--patch` overlay can reconfigure any row of the composed profile by id. The
-adapter uses that documented seam to point the harness's own durable session log
-at a per-run directory with `compression: none` and `packChunks: false`, then
-reads that log as it is written. The events are the ones dsh's own interfaces
-render, not a reconstruction.
+Both use the same ACP client as Grok. Before sending the prompt the client
+waits for each `session/set_config_option` acknowledgement. Dsh uses a JSON
+provider/model pair for `model` and accepts `reasoning_effort`. Agy uses a
+model ID and `thought_level`. Leave fields empty to keep native defaults.
+Dsh now owns session persistence. Old headless logs remain on disk and are
+not imported into ACP.
 
-Two consequences are worth knowing:
+Dsh maps the three sandbox levels to `read-only`, `workspace-write` and
+`danger-full-access`. Agy uses `--sandbox` with default permissions for
+workspace runs. Unattended approval requests are denied unless full access
+was selected. Agy's plan mode cannot enforce a read-only filesystem, so
+read-only runs return an error.
 
-- **No resume.** The headless profile creates one fresh agent per invocation and
-  exposes no resume flag, so `ResumeSessionID` is rejected rather than silently
-  starting a new conversation.
-- **`--expose-internals`.** As of `0.1.1-rc.2` the launcher mounts a hot-reload
-  plugin that refuses to start without that Node flag, which `NODE_OPTIONS` will
-  not carry. `dshCommand` resolves the published script and runs it under `node`
-  explicitly; a non-script binary is launched directly, so a release that drops
-  the requirement needs no change here.
+## Local project registration
 
-Sandbox mode rides `DSH_PERMISSION_MODE`, whose vocabulary
-(`read-only` / `workspace-write` / `danger-full-access`) maps one-to-one onto
-`agentrun.Sandbox`.
+The engine resolves the local directory before running a task. Remote FS
+staging paths and ephemeral helpers are skipped. No trust grants are added.
+
+* Codex app-server lists projects by page and imports a missing root with a
+  stable idempotency key before starting a thread. Older servers without
+  project methods use cwd.
+* Dsh uses the version 2 workspace registry under `DSH_HOME/storages`.
+  Antigravity uses `~/.gemini/config/projects` and matches both plain folder
+  and Git resources, including multi-root projects. These are local file
+  formats checked against dsh 0.3.0-rc.4 and agy 1.6.4. An incompatible dsh
+  registry stops registration so existing data stays intact. ACP receives
+  the working directory independently of project display names.
+* Claude, Pi and Modu CLI store sessions under per-directory paths. OneCatch
+  prepares those directories and leaves session creation to each CLI.
+  Grok and TRAE receive the working directory when opening the session.
+  Visibility in session-based lists depends on the CLI persisting a session.
 
 ## Adding another harness
 

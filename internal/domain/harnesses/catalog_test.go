@@ -53,8 +53,8 @@ func TestSupportsEffortAndProvider(t *testing.T) {
 	}
 
 	dsh, _ := Find("dsh")
-	if dsh.SupportsEffort("high") {
-		t.Fatal("dsh exposes no reasoning control and must reject an effort")
+	if !dsh.SupportsEffort("high") {
+		t.Fatal("dsh ACP supports high effort")
 	}
 	if !dsh.SupportsProvider("pi-ai") || dsh.SupportsProvider("openai") {
 		t.Fatalf("dsh providers = %v", dsh.Providers)
@@ -64,11 +64,7 @@ func TestSupportsEffortAndProvider(t *testing.T) {
 // A harness that cannot resume must say so, because the product offers a
 // continue action and has to know not to.
 func TestResumeClaimsAreExplicit(t *testing.T) {
-	dsh, _ := Find("dsh")
-	if dsh.CanResume {
-		t.Fatal("the DeepSeek Harness headless profile cannot resume")
-	}
-	for _, id := range []string{"codex", "claude", "modu", "pi", "grok", "trae"} {
+	for _, id := range []string{"codex", "claude", "modu", "pi", "grok", "trae", "dsh", "agy"} {
 		harness, _ := Find(id)
 		if !harness.CanResume {
 			t.Fatalf("harness %q is expected to resume", id)
@@ -83,7 +79,7 @@ func TestRemoteFSCapabilitiesAreExplicit(t *testing.T) {
 			t.Fatalf("harness %q must support remote FS", id)
 		}
 	}
-	for _, id := range []string{"pi", "grok", "trae", "dsh"} {
+	for _, id := range []string{"pi", "grok", "trae", "dsh", "agy"} {
 		harness, _ := Find(id)
 		if harness.SupportsRemoteFS {
 			t.Fatalf("harness %q must not advertise remote FS", id)

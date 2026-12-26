@@ -4,7 +4,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
-	"path/filepath"
+
 	"strings"
 	"testing"
 	"time"
@@ -53,73 +53,6 @@ func TestPiAcceptsTheArgumentsWeBuild(t *testing.T) {
 	cmd.Dir = t.TempDir()
 	output, _ := cmd.CombinedOutput()
 	assertNoUsageRejection(t, "pi", string(output))
-}
-
-// TestDshAcceptsTheArgumentsAndPatchWeBuild asks the real dsh to compose its
-// profile with the adapter's own patch overlay and print the result. That is
-// entirely local: it validates the launcher flags, the two `--` separators, and
-// that the generated YAML is accepted and actually reconfigures the session log.
-func TestDshAcceptsTheArgumentsAndPatchWeBuild(t *testing.T) {
-	runner := NewDshRunner("", t.TempDir())
-	if !runner.Available() {
-		t.Skip("dsh CLI not installed")
-	}
-	root := t.TempDir()
-	patchPath, cleanup, err := writeDshPatch(root, Request{Model: "deepseek-v4-flash"})
-	if err != nil {
-		t.Fatalf("write patch: %v", err)
-	}
-	defer cleanup()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
-	defer cancel()
-	name, args := dshCommand("dsh", patchPath, "say hi")
-	// Replace the task with the launcher's own config dump, which composes the
-	// whole profile and exits without booting an agent.
-	args = append(args[:len(args)-3], "--dump-config")
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir = t.TempDir()
-	output, err := cmd.CombinedOutput()
-	assertNoUsageRejection(t, "dsh", string(output))
-	if err != nil {
-		t.Fatalf("dsh could not compose the profile with our patch: %v\n%s", err, strings.TrimSpace(string(output)))
-	}
-	composed := string(output)
-	// The adapter recovers its event stream by reading this log, so the patch
-	// has to actually land: plain text, unpacked, and under our own root.
-	for _, want := range []string{"session-persistence-jsonl", "compression: none", "packChunks: false", root} {
-		if !strings.Contains(composed, want) {
-			t.Fatalf("composed profile is missing %q; the patch did not take effect", want)
-		}
-	}
-}
-
-// TestDshLaunchResolvesTheNodeScript pins the launch shape against the real
-// installation: the published dsh command is a Node script whose loader refuses
-// to start without --expose-internals, a flag NODE_OPTIONS will not carry.
-func TestDshLaunchResolvesTheNodeScript(t *testing.T) {
-	resolved, err := exec.LookPath("dsh")
-	if err != nil {
-		t.Skip("dsh CLI not installed")
-	}
-	target, err := filepath.EvalSymlinks(resolved)
-	if err != nil {
-		t.Fatalf("resolve dsh: %v", err)
-	}
-	name, args := dshCommand("dsh", "/tmp/patch.yml", "say hi")
-	if !strings.HasSuffix(target, ".js") && !strings.HasSuffix(target, ".mjs") {
-		// A future release shipping a real executable needs no Node wrapper.
-		if name != "dsh" {
-			t.Fatalf("a non-script dsh must launch directly, got %s", name)
-		}
-		return
-	}
-	if name != "node" || args[0] != "--expose-internals" {
-		t.Fatalf("a script dsh must launch under node --expose-internals, got %s %v", name, args)
-	}
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed")
-	}
 }
 
 // TestGrokProbeAndRunShareOneLaunchShape guards against the two paths drifting:

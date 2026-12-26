@@ -101,9 +101,6 @@ func Run() {
 	engine := agentrun.NewEngine(agentrun.Config{
 		ModuIntegration: "cli",
 		Binaries:        configuredBinaries(binaryFlags),
-		// DeepSeek Harness recovers its event stream by reading its own session
-		// log, so it needs a directory this worker owns.
-		DshSessionRoot: filepath.Join(stateRoot, "harnesses", "dsh", "sessions"),
 	})
 	service := worker.NewServer(*id, *name, secret, nil, engine, *maxConcurrency)
 	if err := service.SetWorkspaceRegistry(context.Background(), worker.NewWorkspaceRegistry(filepath.Join(stateRoot, "workspaces.json"))); err != nil {
