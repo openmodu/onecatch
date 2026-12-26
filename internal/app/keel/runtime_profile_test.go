@@ -1,14 +1,16 @@
 package keeldesktop
 
 import (
+	"context"
 	"fmt"
-	"github.com/dyike/keel/gio/io/key"
-	"github.com/dyike/keel/gio/layout"
 	"math"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/dyike/keel/gio/io/key"
+	"github.com/dyike/keel/gio/layout"
 	"github.com/dyike/keel/ui/core"
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/locale"
@@ -277,5 +279,99 @@ func TestDirectRuntimeProfileModelList(t *testing.T) {
 	choose("恢复默认模型设置")
 	if a.model != "" || a.reasoningEffort != "" || a.serviceTier != "" {
 		t.Fatal("reset did not restore inherited settings")
+	}
+}
+
+func TestDshProfileSelectsExactProvider(t *testing.T) {
+	for _, scale := range []int{1, 2} {
+		a := conversationFixture(t)
+		a.runtime.SetValue("dsh")
+		a.task.Harness = "dsh"
+		a.profile.key = a.runtimeProfileKey()
+		first, second := `["gateway","flash"]`, `["other","flash"]`
+		a.profile.configuration = agentrun.HarnessConfiguration{Model: first, Efforts: []string{"off", "low", "high", "max"}, Models: []agentrun.HarnessModel{
+			{Model: first, DisplayName: "DeepSeek V4.1 Flash · DeepSeek · Gateway", DefaultEffort: "off"},
+			{Model: second, DisplayName: "DeepSeek V4.1 Flash · DeepSeek · Other"},
+		}}
+		root := el.Root(a)
+		router, frame, click := alignmentRouter(root, 1120, 800, scale)
+		choose := func(label string) {
+			t.Helper()
+			b, ok := findSkillControl(router.AppendSemantics(nil), label)
+			if !ok {
+				t.Fatalf("missing %s", label)
+			}
+			click(b)
+			frame()
+			frame()
+		}
+		choose("模型设置：DeepSeek V4.1 Flash 关闭")
+		choose("选择模型")
+		if _, ok := alignmentNode(router.AppendSemantics(nil), "DeepSeek · Other", false); !ok {
+			t.Fatal("missing provider subtitle")
+		}
+		choose("DeepSeek V4.1 Flash · DeepSeek · Other")
+		if a.model != second || a.createTaskInput("hello").Model != second {
+			t.Fatalf("wrong model %q", a.model)
+		}
+	}
+}
+
+// Exercise the real dsh model list and Keel picker without sending a prompt.
+func TestLiveDshModelPicker(t *testing.T) {
+	dir := os.Getenv("ONECATCH_KEEL_PREVIEWS")
+	if dir == "" || !agentrun.NewDshRunner("").Available() {
+		t.Skip("requires dsh and ONECATCH_KEEL_PREVIEWS")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	config, err := agentrun.NewDshRunner("").InspectConfiguration(ctx, home, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := conversationFixture(t)
+	a.runtime.SetValue("dsh")
+	a.task.Harness = "dsh"
+	a.profile.key = a.runtimeProfileKey()
+	a.profile.configuration = config
+	a.dark = true
+	applyPalette(true)
+	defer applyPalette(false)
+	root := el.Root(a)
+	router, frame, click := alignmentRouter(root, 1120, 800, 1)
+	choose := func(label string) {
+		t.Helper()
+		b, ok := findSkillControl(router.AppendSemantics(nil), label)
+		if !ok {
+			t.Fatalf("missing %s", label)
+		}
+		click(b)
+		frame()
+		frame()
+	}
+	capture := func(name string) {
+		widget := core.Func(func(gtx layout.Context) layout.Dimensions { gtx.Source = router.Source(); return root.Layout(gtx) })
+		if err := window.ScreenshotAtScale(screenshotRoot{widget}, 1120, 800, 1, filepath.Join(dir, name+".png")); err != nil {
+			t.Fatal(err)
+		}
+		frame()
+		frame()
+	}
+	choose("模型设置：" + a.runtimeProfileLabel())
+	if a.profile.popover != nil {
+		capture("dsh-effort")
+		choose("选择模型")
+	}
+	capture("dsh-models")
+	choose(config.Models[0].DisplayName)
+	if a.createTaskInput("hello").Model != config.Models[0].Model {
+		t.Fatal("lost selected ACP model")
 	}
 }

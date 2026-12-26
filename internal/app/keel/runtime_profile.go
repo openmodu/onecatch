@@ -212,6 +212,9 @@ func (a *app) inheritedProfileTier() string {
 func (a *app) profileModelLabel(value string, compact bool) string {
 	model := a.selectedProfileModel(value)
 	label := firstProfileValue(model.DisplayName, model.Model, "运行环境默认值")
+	if a.runtime.Value() == "dsh" {
+		label, _, _ = strings.Cut(label, " · ")
+	}
 	if compact && a.runtime.Value() == "codex" {
 		if strings.HasPrefix(strings.ToLower(label), "gpt-") {
 			label = label[4:]
@@ -323,12 +326,17 @@ func (a *app) buildRuntimeProfileMenu() {
 	if a.runtime.Value() == "claude" {
 		inheritedDescription = "跟随 Claude Code 配置"
 	}
-	addProfileChoice(menu, "默认", inheritedDescription, a.model == "", func() { a.setProfileModel("") })
+	addProfileChoice(menu, "默认", "默认", inheritedDescription, a.model == "", func() { a.setProfileModel("") })
 	menu.SetItemDisabled("默认", disabled || a.profile.loading)
 	for _, model := range a.profileConfiguration().Models {
 		model := model
 		label := firstProfileValue(model.DisplayName, model.Model)
-		addProfileChoice(menu, label, modelCapacityDescription(model.Load), a.model == model.Model, func() { a.setProfileModel(model.Model) })
+		title, subtitle := label, modelCapacityDescription(model.Load)
+		if a.runtime.Value() == "dsh" {
+			// Keep the full label as the menu identity when two routes share a name.
+			title, subtitle, _ = strings.Cut(label, " · ")
+		}
+		addProfileChoice(menu, label, title, subtitle, a.model == model.Model, func() { a.setProfileModel(model.Model) })
 		menu.SetItemDisabled(label, disabled || a.profile.loading)
 	}
 	if a.profile.loading {
@@ -372,10 +380,10 @@ func modelCapacityDescription(load *agentrun.HarnessModelLoad) string {
 	return strings.Join(details, " · ")
 }
 
-func addProfileChoice(menu *kit.MenuView, label, description string, selected bool, selectOption func()) {
+func addProfileChoice(menu *kit.MenuView, label, title, description string, selected bool, selectOption func()) {
 	menu.CheckItem(label, "", selected, func(bool) { selectOption() })
 	menu.SetItemContent(label, el.ViewFunc(func(*el.Context) el.Element {
-		content := el.Div().W(el.Dp(190)).Gap(3).Py(3).Child(el.Text(label).TextSize(13).Medium().MaxLines(1))
+		content := el.Div().W(el.Dp(190)).Gap(3).Py(3).Child(el.Text(title).TextSize(13).Medium().MaxLines(1))
 		if description != "" {
 			content.Child(el.Text(description).TextSize(11).Weight(font.Normal).TextColor(theme.Muted).MaxLines(1))
 		}

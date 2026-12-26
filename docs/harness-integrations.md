@@ -201,7 +201,16 @@ sandbox flag. `--list-models` prints a padded table used for model discovery.
 Both use the same ACP client as Grok. Before sending the prompt the client
 waits for each `session/set_config_option` acknowledgement. Dsh uses a JSON
 provider/model pair for `model` and accepts `reasoning_effort`. Agy uses a
-model ID and `thought_level`. Leave fields empty to keep native defaults.
+model ID and `thought_level`. Both report `configOptions` on session creation.
+Inspection stops before the prompt. A temporary persistence root keeps dsh
+inspection sessions out of the user's history.
+
+Dsh's bundled ACP plugin can pin `deepseek-official` even when the user has
+configured another route. A menu selection keeps the exact ACP provider/model
+value. With no selected model, an explicit `acp` route in the user's
+`profiles/acp/cordis.patch.yml` takes precedence over `agent-default-model`.
+With neither override, the server chooses its own default.
+
 Dsh now owns session persistence. Old headless logs remain on disk and are
 not imported into ACP.
 
