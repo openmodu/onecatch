@@ -208,13 +208,17 @@ func piCommandArgs(req Request) []string {
 		// prompt as the next turn.
 		args = append(args, "--session", req.ResumeSessionID)
 	}
+	for _, path := range req.LocalImages {
+		args = append(args, "@"+path)
+	}
 	return append(args, adaptSkillMentions(req.Prompt, "/skill:"))
 }
 
 // piEnvelope is the discriminated JSONL line pi writes in --mode json. The
 // first line is the session header; every later line is one agent event.
 type piEnvelope struct {
-	Type string `json:"type"`
+	Result json.RawMessage
+	Type   string `json:"type"`
 	// Session header fields.
 	ID  string `json:"id,omitempty"`
 	Cwd string `json:"cwd,omitempty"`
@@ -297,6 +301,9 @@ func (p *piParser) parse(line string, at time.Time, sink Sink) {
 			sink(Event{Kind: KindFileChange, Text: change.Path, FileChanges: []FileChange{change}, Raw: line, At: at})
 		}
 	case "tool_execution_end":
+		if emitImageBlocks(envelope.Result, at, sink) {
+			line = ""
+		}
 		sink(Event{
 			Kind: KindToolResult, Text: envelope.ToolName, Failed: envelope.IsError,
 			StreamID: p.toolStreamID(envelope.ToolCallID), Raw: line, At: at,
@@ -331,6 +338,9 @@ func (p *piParser) handleAssistantMessage(raw json.RawMessage, line string, at t
 	var message piMessage
 	if err := json.Unmarshal(raw, &message); err != nil || message.Role != "assistant" {
 		return
+	}
+	if emitImageBlocks(raw, at, sink) {
+		line = ""
 	}
 	var text strings.Builder
 	for _, content := range message.Content {

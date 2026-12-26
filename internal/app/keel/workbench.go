@@ -148,29 +148,35 @@ func (a *app) toggleInspector(tab string) {
 		a.loadInspector()
 	}
 }
+
+const inspectorSeamWidth = 12
+
 func (a *app) inspectorWidth(cx *el.Context) float32 {
 	width, _ := cx.ViewportSize()
 	if !a.sidebarCollapsed(cx) {
 		width -= a.sidebarWidth(cx) + 1
 	}
 	if a.workbench.Maximized || a.page == "" && a.terminal.Maximized {
-		return max(0, width-12)
+		return max(0, width-inspectorSeamWidth)
 	}
-	return min(a.workbench.Width, max(0, width-292))
+	return min(a.workbench.Width, max(0, width-inspectorSeamWidth-280))
 }
 func (a *app) inspectorSeam(cx *el.Context) el.Element {
+	// All moves queued for this layout use the same seam-local coordinates.
+	// Reusing the width written by an earlier move would count its delta twice.
+	renderedWidth := a.inspectorWidth(cx)
 	line := el.Div().W(el.Dp(3)).H(el.Dp(64)).Rounded(2).NoShrink()
 	if cx.Hovered("inspector-resize") || a.workbench.Resizing {
 		line.Bg(mixColor(theme.Muted, theme.Bg, .45))
 	}
-	return el.Div().W(el.Dp(12)).NoShrink().HFull().Center().Child(line).ID("inspector-resize").Role("separator").Name("调整检查面板宽度").Focusable(true).Cursor(pointer.CursorColResize).OnDrag(func(e el.DragEvent) {
+	return el.Div().W(el.Dp(inspectorSeamWidth)).NoShrink().HFull().Center().Child(line).ID("inspector-resize").Role("separator").Name("调整检查面板宽度").Focusable(true).Cursor(pointer.CursorColResize).OnDrag(func(e el.DragEvent) {
 		switch e.Kind {
 		case el.DragStart:
 			a.workbench.DragX = e.X
 			a.workbench.Resizing = true
-			a.workbench.Width = a.inspectorWidth(cx)
+			a.workbench.Width = renderedWidth
 		case el.DragMove:
-			a.workbench.Width = max(240, min(820, a.inspectorWidth(cx)+a.workbench.DragX-e.X))
+			a.workbench.Width = max(240, min(820, renderedWidth+a.workbench.DragX-e.X))
 		case el.DragEnd:
 			a.workbench.Resizing = false
 		}
@@ -640,25 +646,34 @@ func (a *app) statusInspector(cx *el.Context) el.Element {
 	if d.Run.ID != "" && d.Workflow.ID != "" && d.Workflow.ID != "single_agent" {
 		column.Child(a.sessionWorkflowConfig(cx))
 	}
-	var input, output, cached, created, reasoning int
+	input, output, cached, created, reasoning, session := inspectorTokens(d)
 	duration := sessionDuration(d, time.Now())
-	for _, step := range d.StepRuns {
-		input += normalizedSessionInput(step.InputTokens, step.CachedInputTokens, step.CacheCreationInputTokens)
-		created += step.CacheCreationInputTokens
-		output += step.OutputTokens
-		cached += step.CachedInputTokens
-		reasoning += step.ReasoningOutputTokens
-
+	label, reasoningValue := "累计 Token", sessionNumber(reasoning)
+	if session != "" {
+		label = "当前会话 Token"
+		if reasoning == 0 {
+			reasoningValue = "—"
+		}
 	}
 	metric := func(label, value string) el.Element {
 		return el.Div().Row().Items(el.Center).Gap(8).Child(el.Text(label).TextSize(11).TextColor(theme.Muted).Grow(), el.Text(value).TextSize(12).Medium())
 	}
-	column.Child(el.Div().Row().Items(el.Center).Child(el.Text("累计 Token").TextSize(11).TextColor(theme.Muted), el.Div().Grow(), el.Text(sessionNumber(input+output)).TextSize(15).Medium()))
-	inputCard := el.Div().Bg(theme.Subtle).Rounded(10).P(12).Gap(8).Child(el.Text("输入总 Token").TextSize(12).TextColor(theme.Muted), el.Text(sessionNumber(input)).TextSize(26).Medium())
-
-	inputCard.Child(el.Div().Bg(theme.Surface).Rounded(8).P(12).Gap(10).Child(metric("缓存命中率", sessionCacheRate(input, cached)), metric("缓存读取", sessionNumber(cached)), metric("缓存写入", sessionNumber(created))))
-	column.Child(inputCard, el.Div().Bg(theme.Subtle).Rounded(10).P(12).Gap(8).Child(el.Text("输出总 Token").TextSize(12).TextColor(theme.Muted), el.Text(sessionNumber(output)).TextSize(26).Medium(), metric("推理输出", sessionNumber(reasoning))))
-	column.Child(el.Div().Row().Bg(theme.Subtle).Rounded(10).P(16).Gap(16).Child(el.Div().Grow().W(el.Dp(0)).Gap(8).Child(el.Text("已记录耗时").TextSize(11).TextColor(theme.Muted), el.Text(sessionElapsed(duration)).TextSize(16).Medium()), el.Div().Grow().W(el.Dp(0)).Gap(8).Child(el.Text("执行次数").TextSize(11).TextColor(theme.Muted), el.Text(fmt.Sprint(len(d.StepRuns))).TextSize(16).Medium())))
+	column.Child(el.Div().Row().Items(el.Center).Child(el.Text(label).TextSize(11).TextColor(theme.Muted), el.Div().Grow(), el.Text(sessionNumber(input+output)).TextSize(15).Medium()))
+	summaryCard := cardRing(cardBorderColor, 10, el.Div().Bg(theme.Bg).P(12).Gap(10).Child(
+		el.Div().Row().Gap(12).Child(
+			el.Div().Grow().W(el.Dp(0)).Gap(3).Child(el.Text("输入 Token").TextSize(11).TextColor(theme.Muted), el.Text(sessionNumber(input)).TextSize(18).Medium()),
+			el.Div().W(el.Dp(1)).H(el.Dp(34)).Bg(seamColor),
+			el.Div().Grow().W(el.Dp(0)).Gap(3).Child(el.Text("输出 Token").TextSize(11).TextColor(theme.Muted), el.Text(sessionNumber(output)).TextSize(18).Medium()),
+		),
+		el.Div().H(el.Dp(1)).WFull().Bg(seamColor),
+		metric("缓存命中率", sessionCacheRate(input, cached)),
+		metric("缓存读取 / 写入", sessionNumber(cached)+" / "+sessionNumber(created)),
+		metric("推理输出", reasoningValue),
+		el.Div().H(el.Dp(1)).WFull().Bg(seamColor),
+		metric("已记录耗时", sessionElapsed(duration)),
+		metric("执行次数", fmt.Sprint(len(d.StepRuns))),
+	))
+	column.Child(summaryCard)
 
 	if len(d.Workflow.Steps) > 1 {
 		column.Child(a.workflowProgress(cx), a.sessionRecovery(cx))

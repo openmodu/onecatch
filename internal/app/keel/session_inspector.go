@@ -23,7 +23,7 @@ func sessionCacheRate(input, read int) string {
 	return fmt.Sprintf("%.1f%%", float64(read)/float64(input)*100)
 }
 
-var safeResumeID = regexp.MustCompile(`^[A-Za-z0-9._:/-]+$`)
+var safeResumeID = regexp.MustCompile(`^[A-Za-z0-9._:/][A-Za-z0-9._:/-]*$`)
 
 func runtimeResumeCommand(runtime, id string) string {
 	if !safeResumeID.MatchString(id) {
@@ -116,7 +116,7 @@ func (a *app) sessionRecovery(cx *el.Context) el.Element {
 				a.terminal.Maximized = false
 				a.createTerminalCommand("", session.Command)
 			}, kit.ButtonGhost).Compact(true).Size(28).Render(cx))
-			card.Child(el.Text("在项目终端填入命令，按 Enter 恢复。").TextSize(10).TextColor(theme.Muted))
+			card.Child(el.Text("点击「在终端恢复」将在新的项目终端中执行此命令。").TextSize(10).TextColor(theme.Muted))
 		}
 		section.Child(card.Child(actions))
 	}
@@ -162,4 +162,37 @@ func sessionElapsed(ms int64) string {
 		return fmt.Sprintf("%d 分 %d 秒", seconds/60, seconds%60)
 	}
 	return fmt.Sprintf("%d 秒", seconds)
+}
+
+// One direct task can contain older, unrelated Dsh session IDs. Match
+// the session offered by the resume control, keeping workflow totals intact.
+func inspectorTokens(d *desktopservice.RunDetail) (input, output, cached, created, reasoning int, session string) {
+	if d.Run.WorkflowID == "single_agent" {
+		for _, step := range d.StepRuns {
+			if step.Runtime != "dsh" {
+				session = ""
+				break
+			}
+			if step.SessionIDAfter != "" {
+				session = step.SessionIDAfter
+			} else if step.SessionIDBefore != "" {
+				session = step.SessionIDBefore
+			}
+		}
+	}
+	for _, step := range d.StepRuns {
+		id := step.SessionIDAfter
+		if id == "" {
+			id = step.SessionIDBefore
+		}
+		if session != "" && id != session {
+			continue
+		}
+		input += normalizedSessionInput(step.InputTokens, step.CachedInputTokens, step.CacheCreationInputTokens)
+		output += step.OutputTokens
+		cached += step.CachedInputTokens
+		created += step.CacheCreationInputTokens
+		reasoning += step.ReasoningOutputTokens
+	}
+	return
 }

@@ -57,16 +57,16 @@ func messageEditor(cx *el.Context, input *el.InputEl) *el.DivEl {
 }
 
 func messageBox(id string) *el.DivEl {
-	return el.Div().ID(id).Role("group").Name("消息输入框").WFull().Px(12).Py(9).Gap(8).Rounded(20).Bg(theme.Subtle)
+	return el.Div().ID(id).Role("group").Name("消息输入框").WFull().Px(14).Py(11).Gap(8).Rounded(15).Bg(theme.Surface)
 }
 
 func sendButton(cx *el.Context, id, label string, send func(), busy, disabled bool) el.Element {
 	b := button("", send, kit.ButtonPrimary).ID(id).Name(label).Compact(true).Size(30).Loading(busy).
 		Content(el.ViewFunc(func(cx *el.Context) el.Element { return uiassets.Lucide(cx, "arrow-up", 16, theme.OnColor) }))
 	b.SetDisabled(disabled)
-	box := b.Render(cx).(*el.DivEl).Rounded(16).Size(el.Dp(32)).Px(0).NoShrink()
+	box := b.Render(cx).(*el.DivEl).Rounded(9).Size(el.Dp(32)).Px(0).NoShrink()
 	if disabled {
-		box.DisabledStyle(func(s *el.Style) { s.Bg(mixColor(theme.Primary, theme.Subtle, .5)) })
+		box.DisabledStyle(func(s *el.Style) { s.Bg(mixColor(theme.Primary, theme.Subtle, .42)) })
 	}
 	return box
 }

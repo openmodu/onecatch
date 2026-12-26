@@ -283,17 +283,24 @@ func (a *app) sidebarPanelHeader(cx *el.Context, peek bool) el.Element {
 	}
 	// Status filtering sits beside the search it narrows.
 	search := el.Div().Row().Items(el.Center).Gap(4).Child(a.sidebarSearch(cx), a.ui.Filters.Render(cx))
-	// Match Sidebar's 10dp section-heading inset inside its outer padding.
-	heading := el.Div().Row().Items(el.Center).H(el.Dp(28)).Pl(10).Child(el.Text(uiText("项目管理")).TextSize(theme.TextSm).TextColor(theme.Muted).Weight(sectionTitleWeight))
-	return header.Child(search, heading)
+	return header.Child(search)
 }
 
 // sidebarSearch opens the shared search palette without filtering the sidebar.
 func (a *app) sidebarSearch(cx *el.Context) el.Element {
-	return el.Div().ID("task-search-box").Name("搜索任务").Role("button").Focusable(true).
-		Row().Items(el.Center).Gap(8).Grow().W(el.Dp(0)).H(el.Dp(32)).Px(10).Rounded(8).Bg(theme.Subtle).
-		CursorPointer().OnClick(a.focusTaskSearch).Hover(func(s *el.Style) { s.Bg(theme.SubtleHover) }).
-		Child(uiassets.Lucide(cx, "search", 16, theme.Muted), el.Text(uiText("搜索")).TextColor(theme.Muted).Grow())
+	shortcut := "Ctrl K"
+	if runtime.GOOS == "darwin" {
+		shortcut = "⌘K"
+	}
+	inner := el.Div().ID("task-search-box").Name("搜索任务").Role("button").Focusable(true).
+		Row().Items(el.Center).Gap(7).WFull().H(el.Dp(32)).Px(9).Bg(theme.Surface).
+		CursorPointer().OnClick(a.focusTaskSearch).Hover(func(s *el.Style) { s.Bg(theme.SubtleHover) }).FocusStyle(neutralFocus).
+		Child(
+			uiassets.Lucide(cx, "search", 14, theme.Muted),
+			el.Text(uiText("搜索")).TextSize(12.5).TextColor(theme.Muted).Grow(),
+			el.Text(shortcut).Mono().TextSize(10).TextColor(theme.Muted).Bg(theme.Subtle).Rounded(4).Px(5).Py(1),
+		)
+	return el.Div().Grow().W(el.Dp(0)).P(1).Rounded(9).Bg(cardBorderColor).Child(inner.Rounded(8))
 }
 
 func (a *app) sidebarTask(t domaintasks.Task) kit.SidebarItem {
@@ -315,13 +322,13 @@ func (a *app) sidebarTask(t domaintasks.Task) kit.SidebarItem {
 		if updated, ok := a.cachedTask(t.ID); ok {
 			current = updated
 		}
-		if current.Status == domaintasks.StatusRunning {
+		if current.Status == domaintasks.StatusRunning && a.settingsPanel == nil && (a.ui.SearchPalette == nil || !a.ui.SearchPalette.Value()) {
 			// Status changes redraw this light; a steady status must not keep
 			// the entire window and its GPU buffers animating indefinitely.
-			// Paint the leading light outside Sidebar's clipped icon slot,
-			// preserving the original gap and the icon/title alignment.
-			icon.Child(el.Div().ID("task-running/" + t.ID).Role("image").Name("正在运行").Absolute().Left(-10).Top(5).
-				Size(el.Dp(6)).Rounded(3).Bg(color.NRGBA{R: 34, G: 179, B: 99, A: 255}).
+			// Skip deferred paint while a modal overlay covers the sidebar so
+			// the dot can never bleed through fullscreen dialogs.
+			icon.Child(el.Div().ID("task-running/" + t.ID).Role("image").Name("正在运行").Absolute().Left(-9).Top(5).
+				Size(el.Dp(5)).Rounded(3).Bg(theme.Success).
 				Decorate(func(gtx core.C, draw func()) {
 					macro := op.Record(gtx.Ops)
 					draw()
@@ -534,13 +541,19 @@ func (a *app) sidebarPeek(cx *el.Context) el.Element {
 	}
 	probe := el.Div().ID("sidebar-peek-trigger").Absolute().Left(left).Top((mainTitleBarHeight - 28) / 2).Size(el.Dp(28))
 	position := el.Div().ID("sidebar-peek-position").Absolute().Left(sidebarPeekInset).Top(sidebarPeekInset - 1).Size(el.Dp(1))
-	trigger := el.Div().Absolute().Left(0).Top(0).Child(probe, position)
+	trigger := el.Div().Absolute().Left(0).Top(0).Child(position)
+	// Desktop headers sit outside the content area. Their button already
+	// handles hover, so a second trigger here would cover the first row.
+	if !usesDesktopHeader(runtime.GOOS) {
+		trigger.Child(probe)
+	}
 	if !a.sidebarCollapsed(cx) {
 		a.ui.SidebarPeek = false
 		return trigger
 	}
 	hovered := cx.Hovered("sidebar-peek-trigger") || cx.Hovered("show-sidebar") || cx.Hovered("peek-show-sidebar")
-	if !hovered && !cx.Hovered("sidebar-peek-panel") {
+	// The collapse frame still reports hover on the outgoing button.
+	if !hovered && !cx.Hovered("hide-sidebar") && !cx.Hovered("sidebar-peek-panel") {
 		a.ui.SidebarPeekBlocked = false
 	}
 	if (hovered || cx.FocusVisible("show-sidebar")) && !a.ui.SidebarPeekBlocked {
@@ -560,7 +573,7 @@ func (a *app) sidebarPeek(cx *el.Context) el.Element {
 		cx.AfterEnabled("sidebar-peek-panel", "sidebar-peek-hide", 120*time.Millisecond, func() { a.ui.SidebarPeek = false })
 	}
 	_, height := cx.ViewportSize()
-	panelHeight := min(float32(560), max(float32(80), height-16))
+	panelHeight := min(float32(560), max(float32(80), sidebarContentHeight(runtime.GOOS, height)-2*sidebarPeekInset))
 	panel := el.Div().ID("sidebar-peek-panel").Role("navigation").Name("侧栏预览").W(el.Dp(a.sidebarWidth(cx))).H(el.Dp(panelHeight)).Bg(sidebarPanelColor(true)).Rounded(16).Shadow(theme.ElevationMd)
 	dismiss := func() { a.ui.SidebarPeek = false; a.ui.SidebarPeekBlocked = true }
 	cx.Overlay("sidebar-peek", el.Anchored("sidebar-peek-position", panel).Placement(el.Bottom, el.Start).Offset(0).OnDismiss(dismiss))

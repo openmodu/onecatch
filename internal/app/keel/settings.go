@@ -17,6 +17,10 @@ import (
 )
 
 type settingsPage struct {
+	dshWebLink             string
+	dshWebStatus           string
+	dshPairCancel          context.CancelFunc
+	dshWebChecking         bool
 	numbers                map[string]*kit.NumberInputView
 	app                    *app
 	runtime                *kit.SelectView
@@ -87,7 +91,8 @@ func (a *app) settingsOverlay(cx *el.Context) {
 	// Only the workflow canvas may take over the window; Esc first leaves full
 	// screen and returns to the Settings dialog.
 	fullscreen := a.workflowFullscreen()
-	panel := el.Div().Role("dialog").Name("设置").W(el.Dp(min(1120, max(0, width-64)))).H(el.Dp(min(760, max(0, height-128)))).Bg(theme.Surface).Rounded(16).Items(el.Stretch)
+	panel := el.Div().Role("dialog").Name("设置").W(el.Dp(min(1120, max(0, width-64)))).H(el.Dp(min(760, max(0, height-128)))).P(1).Rounded(16).Bg(cardBorderColor).Shadow(theme.ElevationMd).Items(el.Stretch)
+	panelBody := el.Div().WFull().Grow().H(el.Dp(0)).Bg(theme.Surface).Rounded(15).Items(el.Stretch)
 	if fullscreen {
 		panel = el.Div().Role("dialog").Name("编排工作流").W(el.Dp(width)).H(el.Dp(height)).Bg(theme.Surface).Items(el.Stretch).Pt(40).Px(16)
 	}
@@ -102,7 +107,7 @@ func (a *app) settingsOverlay(cx *el.Context) {
 		panel.Child(a.ui.WorkflowConfirm.Render(cx), a.workflowSettings(cx))
 		return
 	}
-	panel.Child(p.Render(cx))
+	panel.Child(panelBody.Child(p.Render(cx)))
 }
 
 func (p *settingsPage) selectRuntime(id string) {
@@ -220,11 +225,11 @@ func (p *settingsPage) Render(cx *el.Context) el.Element {
 }
 
 var settingsSections = []struct{ ID, Label, Description, Category string }{
-	{"", "外观", "语言、显示与主题", "Settings"},
-	{"harness", "Harness", "配置各 Harness 的 Agent", "Settings"},
-	{"skills", "Skills", "Skill 同步目标与目录", "Settings"},
-	{"security", "安全", "授权与诊断", "Settings"},
-	{"storage", "存储与日志", "本机数据管理", "Settings"},
+	{"", "外观", "语言、显示与主题", "通用"},
+	{"harness", "Harness", "配置各 Harness 的 Agent", "通用"},
+	{"skills", "Skills", "Skill 同步目标与目录", "通用"},
+	{"security", "安全", "授权与诊断", "通用"},
+	{"storage", "存储与日志", "本机数据管理", "通用"},
 	{"mobile", "手机连接", "把这台电脑作为手机端的远程 Worker", "远程连接"},
 	{"experimental", "远端 Worker", "敬请期待", "远程连接"},
 	{"execution", "执行", "新流程默认值", "工作流"},

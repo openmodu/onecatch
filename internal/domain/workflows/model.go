@@ -190,9 +190,10 @@ const (
 // Message is one piece of input waiting for a step. From is a step ID for
 // rework feedback, or MessageFromHuman.
 type Message struct {
-	From string    `json:"from"`
-	Text string    `json:"text"`
-	At   time.Time `json:"at"`
+	Attachments []string  `json:"attachments,omitempty"`
+	From        string    `json:"from"`
+	Text        string    `json:"text"`
+	At          time.Time `json:"at"`
 }
 
 // Outcome is the verdict a step reports when it finishes. Agents choose a

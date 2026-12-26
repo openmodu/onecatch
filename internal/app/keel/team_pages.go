@@ -50,10 +50,11 @@ func teamSenderBadge(cx *el.Context, name string, assistant bool) el.Element {
 }
 
 func teamInputBar(id string) *el.DivEl {
-	return messageBox(id).Row().MaxW(el.Dp(860)).Items(el.Center).Gap(4).Px(6).Py(5).Rounded(22).Bg(theme.Surface).Border(1, seamColor).Shadow(theme.ElevationSm)
+	return messageBox(id).Row().MaxW(el.Dp(860)).Items(el.Center).Gap(6).Px(10).Py(6).Rounded(15).Bg(theme.Surface)
 }
 func teamInputWrap(box el.Element) el.Element {
-	return el.Div().NoShrink().Items(el.Center).Px(24).Pt(6).Pb(12).Child(box)
+	framed := el.Div().WFull().MaxW(el.Dp(860)).P(1).Rounded(16).Bg(cardBorderColor).Shadow(theme.ElevationSm).Child(box)
+	return el.Div().NoShrink().Items(el.Center).Px(24).Pt(6).Pb(14).Child(framed)
 }
 
 // Keep team documents separate from workbench selection, links and image state.
@@ -91,6 +92,9 @@ func (a *app) showTeamSettings(id string) {
 	if id == "memory" {
 		return
 	}
+	if s.settingsTab == "" {
+		s.settingsTab = "成员"
+	}
 	if s.settings == nil {
 		s.settings = kit.Settings().Searchable(false).PageHeading(false).GroupVariant(kit.GroupBoxNormal).
 			Page(kit.SettingPage{Title: "成员", Icon: kit.IconUser, Groups: a.teamSettingsMembersGroups()}).
@@ -99,19 +103,77 @@ func (a *app) showTeamSettings(id string) {
 			Page(kit.SettingPage{Title: "自主与调度", Icon: kit.IconSettings, Groups: a.teamSettingsPolicyGroups()}).
 			Page(kit.SettingPage{Title: "周报与审计", Icon: kit.IconReceipt, Groups: a.teamSettingsActivityGroups()})
 	}
+	s.settings.SetValue(s.settingsTab)
 }
+
 func (a *app) teamSettingsPage(cx *el.Context) el.Element {
 	if a.team.view == "memory" {
 		return el.Div().ID("team-memory").Grow().H(el.Dp(0)).ScrollY().P(24).Gap(20).Child(a.teamSettingsMemoryListContent(cx), a.teamSettingsMemorySyncContent(cx))
 	}
-	if a.team.settings == nil {
+	s := &a.team
+	if s.settings == nil {
 		a.showTeamSettings("settings")
 	}
-	w, _ := cx.ViewportSize()
-	if !a.sidebarCollapsed(cx) {
-		w -= a.sidebarWidth(cx)
+	if v := s.settings.Value(); v != "" {
+		s.settingsTab = v
 	}
-	return el.Div().ID("team-settings").Grow().H(el.Dp(0)).Child(a.team.settings.AvailableWidth(w).Render(cx))
+	if s.settingsTab == "" {
+		s.settingsTab = "成员"
+	}
+	tabs := []struct {
+		id, label string
+		groups    func() []kit.SettingGroup
+	}{
+		{"members", "成员", a.teamSettingsMembersGroups},
+		{"routines", "例行任务", a.routineSettingsGroups},
+		{"memory", "规则与记忆", a.teamSettingsMemoryGroups},
+		{"policy", "自主与调度", a.teamSettingsPolicyGroups},
+		{"activity", "周报与审计", a.teamSettingsActivityGroups},
+	}
+	bar := teamSegmentedBar()
+	var activeGroups []kit.SettingGroup
+	for _, tab := range tabs {
+		t := tab
+		selected := s.settingsTab == t.label || s.settingsTab == t.id
+		if selected {
+			activeGroups = t.groups()
+		}
+		bar.Child(button(t.label, func() {
+			s.settingsTab = t.label
+			if s.settings != nil {
+				s.settings.SetValue(t.label)
+			}
+		}, kit.ButtonGhost).ID("team-settings-tab/" + t.id).Selected(selected).Compact(true).Size(28).Render(cx))
+	}
+	body := el.Div().WFull().MaxW(el.Dp(860)).Gap(16).Child(el.Div().Row().Child(bar))
+	for _, g := range activeGroups {
+		section := el.Div().WFull().Gap(10)
+		if g.Title != "" {
+			section.Child(el.Text(uiText(g.Title)).TextSize(15).Medium())
+		}
+		card := el.Div().WFull().Bg(theme.Surface).P(16).Gap(14)
+		for i, item := range g.Items {
+			if i > 0 {
+				card.Child(el.Div().H(el.Dp(1)).WFull().Bg(seamColor))
+			}
+			if item.Content != nil {
+				card.Child(item.Content.Render(cx))
+				continue
+			}
+			left := el.Div().Grow().W(el.Dp(0)).Gap(3).Child(el.Text(uiText(item.Label)).TextSize(13.5).Medium())
+			if item.Description != "" {
+				left.Child(el.Text(uiText(item.Description)).TextSize(12).TextColor(theme.Muted))
+			}
+			row := el.Div().WFull().Row().Items(el.Center).Gap(12).Child(left)
+			if item.Control != nil {
+				row.Child(item.Control.Render(cx))
+			}
+			card.Child(row)
+		}
+		section.Child(cardRing(cardBorderColor, 12, card))
+		body.Child(section)
+	}
+	return el.Div().ID("team-settings").Grow().H(el.Dp(0)).ScrollY().P(24).Items(el.Center).Child(body)
 }
 
 func (a *app) teamPendingPage(cx *el.Context) el.Element {

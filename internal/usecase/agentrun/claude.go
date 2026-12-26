@@ -2,6 +2,7 @@ package agentrun
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -168,6 +169,8 @@ func (r *ClaudeRunner) Run(ctx context.Context, req Request, sink Sink) (Result,
 		// Preserve the product's read-only contract even when a user can
 		// approve network access from the permission card.
 		disallowed = append(disallowed, "Bash", "Edit", "Write", "NotebookEdit")
+	} else if len(req.LocalImages) > 0 {
+		args = append(args, "-p", "--input-format", "stream-json")
 	} else {
 		args = append([]string{"-p", req.Prompt}, args...)
 	}
@@ -224,10 +227,20 @@ func (r *ClaudeRunner) Run(ctx context.Context, req Request, sink Sink) (Result,
 		cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 		cmd.WaitDelay = req.InterruptGrace
 	}
-	if interactivePermissions {
-		return r.runInteractive(ctx, cmd, req, sink)
+	if interactivePermissions || len(req.LocalImages) > 0 {
+		prompt, err := claudePrompt(req)
+		if err != nil {
+			return Result{}, err
+		}
+		if interactivePermissions {
+			return r.runInteractive(ctx, cmd, req, sink, prompt)
+		}
+		data, err := json.Marshal(prompt)
+		if err != nil {
+			return Result{}, err
+		}
+		cmd.Stdin = bytes.NewReader(append(data, '\n'))
 	}
-	cmd.Stdin = nil
 	return streamProcess(ctx, cmd, &claudeParser{onSkills: func(names []string) { r.skillCatalog.remember(req.Workspace, names) }}, r.now, sink)
 }
 
@@ -276,11 +289,24 @@ type claudeInputMessageBody struct {
 }
 
 type claudeInputContent struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
+	Type   string            `json:"type"`
+	Text   string            `json:"text,omitempty"`
+	Source map[string]string `json:"source,omitempty"`
 }
 
-func (r *ClaudeRunner) runInteractive(ctx context.Context, cmd *exec.Cmd, req Request, sink Sink) (Result, error) {
+func claudePrompt(req Request) (claudeInputMessage, error) {
+	content := []claudeInputContent{{Type: "text", Text: req.Prompt}}
+	for _, path := range req.LocalImages {
+		img, err := readPromptImage(path)
+		if err != nil {
+			return claudeInputMessage{}, err
+		}
+		content = append(content, claudeInputContent{Type: "image", Source: map[string]string{"type": "base64", "media_type": img.mime, "data": img.data}})
+	}
+	return claudeInputMessage{Type: "user", Message: claudeInputMessageBody{Role: "user", Content: content}}, nil
+}
+
+func (r *ClaudeRunner) runInteractive(ctx context.Context, cmd *exec.Cmd, req Request, sink Sink, prompt claudeInputMessage) (Result, error) {
 	if sink == nil {
 		sink = func(Event) {}
 	}
@@ -298,10 +324,7 @@ func (r *ClaudeRunner) runInteractive(ctx context.Context, cmd *exec.Cmd, req Re
 		return Result{}, fmt.Errorf("start %s: %w", cmd.Path, err)
 	}
 	encoder := json.NewEncoder(stdin)
-	if err := encoder.Encode(claudeInputMessage{
-		Type: "user", SessionID: "", ParentToolUseID: nil,
-		Message: claudeInputMessageBody{Role: "user", Content: []claudeInputContent{{Type: "text", Text: req.Prompt}}},
-	}); err != nil {
+	if err := encoder.Encode(prompt); err != nil {
 		_ = stdin.Close()
 		_ = cmd.Wait()
 		return Result{}, fmt.Errorf("write Claude Code prompt: %w", err)
@@ -445,6 +468,7 @@ type claudeMessage struct {
 }
 
 type claudeContent struct {
+	Source   struct{ Type, Data string }
 	Type     string          `json:"type"`
 	Text     string          `json:"text"`
 	Thinking string          `json:"thinking"`
@@ -581,6 +605,11 @@ func (p *claudeParser) handleAssistant(msg claudeMessage, line string, at time.T
 	var text, thinking strings.Builder
 	for _, c := range msg.Content {
 		switch c.Type {
+		case "image":
+			if c.Source.Type == "base64" {
+				emitInlineImage(c.Source.Data, at, sink)
+				line = ""
+			}
 		case "text":
 			text.WriteString(c.Text)
 		case "thinking":
@@ -612,7 +641,12 @@ func (p *claudeParser) handleAssistant(msg claudeMessage, line string, at time.T
 func (p *claudeParser) handleToolResults(msg claudeMessage, line string, at time.Time, sink Sink) {
 	for _, c := range msg.Content {
 		if c.Type == "tool_result" {
-			sink(Event{Kind: KindToolResult, Text: string(c.Content), Raw: line, Failed: c.IsError, At: at})
+			text := string(c.Content)
+			if emitImageBlocks(c.Content, at, sink) {
+				line = ""
+				text = traeContentText(c.Content)
+			}
+			sink(Event{Kind: KindToolResult, Text: text, Raw: line, Failed: c.IsError, At: at})
 		}
 	}
 }

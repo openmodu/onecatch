@@ -3,6 +3,7 @@ package agentrun
 import (
 	"context"
 	"fmt"
+	"time"
 )
 
 // ErrUnknownRuntime is returned when a request names a runtime the engine has
@@ -230,6 +231,16 @@ func (e *Engine) Run(ctx context.Context, req Request, sink Sink) (Result, error
 	}
 	if req.Sandbox == "" {
 		req.Sandbox = SandboxWorkspaceWrite
+	}
+	if req.Runtime == RuntimeDsh {
+		web, err := localDshWeb(ctx, req)
+		if err != nil {
+			if sink != nil {
+				sink(Event{Kind: KindError, Text: err.Error(), At: time.Now()})
+			}
+			return Result{}, err
+		}
+		req.dshWeb = web
 	}
 	if err := prepareLocalProject(&req, runner); err != nil {
 		return Result{}, fmt.Errorf("register %s project: %w", req.Runtime, err)

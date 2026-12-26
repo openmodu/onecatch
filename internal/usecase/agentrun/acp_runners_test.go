@@ -3,6 +3,7 @@ package agentrun
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -42,6 +43,10 @@ while IFS= read -r frame;do
  esac
 done
 `
+			if rt == RuntimeAgy {
+				script = strings.Replace(script, `"size":512`, `"size":512,"_meta":{"antigravity":{"turnUsage":{"inputTokens":50,"cachedReadTokens":10,"outputTokens":6,"thoughtTokens":4}}}`, 1)
+				script = strings.Replace(script, `"stopReason":"end_turn"`, `"stopReason":"end_turn","usage":{"inputTokens":80,"cachedReadTokens":20,"cachedWriteTokens":5,"outputTokens":9,"thoughtTokens":7,"totalTokens":114}`, 1)
+			}
 			if err := os.WriteFile(stub, []byte(script), 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -59,7 +64,19 @@ done
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			for _, method := range []string{"session/new", "session/resume"} {
-				result, err := engine.Run(ctx, req, nil)
+				var snapshots []Usage
+				result, err := engine.Run(ctx, req, func(e Event) {
+					if e.Kind == KindUsage && e.Usage != nil {
+						snapshots = append(snapshots, *e.Usage)
+					}
+				})
+				if rt == RuntimeAgy {
+					live := Usage{InputTokens: 60, CachedInputTokens: 10, OutputTokens: 6, ReasoningOutputTokens: 4}
+					final := Usage{InputTokens: 105, CachedInputTokens: 20, CacheCreationInputTokens: 5, OutputTokens: 9, ReasoningOutputTokens: 7}
+					if len(snapshots) != 2 || snapshots[0] != live || snapshots[1] != final || result.Usage != final {
+						t.Fatalf("snapshots %v, result %+v, err %v", snapshots, result, err)
+					}
+				}
 				if err != nil || !result.Succeeded || result.FinalMessage != "OK" || result.SessionID != "s" || result.Context.Tokens != 43 {
 					t.Fatalf("%+v %v", result, err)
 				}
@@ -83,6 +100,25 @@ done
 				}
 				if err := os.Remove(filepath.Join(home, "log")); err != nil {
 					t.Fatal(err)
+				}
+			}
+			if rt == RuntimeDsh {
+				raw, err := os.ReadFile(filepath.Join(home, ".dsh", "storages", "workspace.json"))
+				var registry struct {
+					Tables struct {
+						Workspaces map[string]struct {
+							Path       string
+							SessionIDs []string
+						}
+					}
+				}
+				if err != nil || json.Unmarshal(raw, &registry) != nil || len(registry.Tables.Workspaces) != 1 {
+					t.Fatalf("registry: %s %v", raw, err)
+				}
+				for _, row := range registry.Tables.Workspaces {
+					if !sameProject(ws, row.Path) || len(row.SessionIDs) != 1 || row.SessionIDs[0] != "s" {
+						t.Fatalf("workspace: %+v", row)
+					}
 				}
 			}
 			if rt == RuntimeAgy {
@@ -149,5 +185,69 @@ func TestDshApprovalUsesPrecedingToolDetails(t *testing.T) {
 	c.handlePermission(t.Context(), frame, req, "", sink)
 	if !strings.Contains(output.String(), `"optionId":"yes"`) {
 		t.Fatal(output.String())
+	}
+}
+
+func TestDshResumePreservesThinking(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fixture")
+	}
+	for _, effort := range []string{"", "off", "max"} {
+		t.Run("effort-"+effort, func(t *testing.T) {
+			dir := t.TempDir()
+			stub := filepath.Join(dir, "dsh")
+			script := `#!/bin/sh
+while IFS= read -r frame;do
+ printf '%s\n' "$frame" >> requests
+ case "$frame" in
+ *'"method":"initialize"'*) echo '{"id":1,"result":{"protocolVersion":1}}';;
+ *'"method":"session/resume"'*) echo '{"id":2,"result":{"configOptions":[{"id":"model","currentValue":"[\"gw\",\"flash\"]"},{"id":"reasoning_effort","currentValue":"high"}]}}';;
+ *'"configId":"reasoning_effort"'*) echo '{"id":4,"result":{}}';;
+ *'"method":"session/prompt"'*) echo '{"id":3,"result":{"stopReason":"end_turn"}}';;
+ *) exit 1;;
+ esac
+done
+`
+			if err := os.WriteFile(stub, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			result, err := NewDshRunner(stub).Run(ctx, Request{Workspace: dir, ResumeSessionID: "prior", Model: `["gw","flash"]`, ReasoningEffort: effort, Prompt: "next"}, nil)
+			raw, _ := os.ReadFile(filepath.Join(dir, "requests"))
+			if err != nil || !result.Succeeded || strings.Contains(string(raw), `"configId":"model"`) {
+				t.Fatalf("%v %s", err, raw)
+			}
+			if effort == "" && strings.Contains(string(raw), "set_config_option") || effort != "" && !strings.Contains(string(raw), `"value":"`+effort+`"`) {
+				t.Fatal(string(raw))
+			}
+		})
+	}
+}
+
+func TestDshBusyResumeDoesNotForkOrPrompt(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fixture")
+	}
+	dir := t.TempDir()
+	stub := filepath.Join(dir, "dsh")
+	if err := os.WriteFile(stub, []byte(`#!/bin/sh
+while IFS= read -r frame; do
+ echo "$frame" >> frames
+ case "$frame" in
+ *'"method":"initialize"'*) echo '{"id":1,"result":{"protocolVersion":1}}';;
+ *'"method":"session/resume"'*) echo '{"id":2,"error":{"code":-32603,"message":"Internal error","data":{"details":"session is already owned by an active write handle"}}}';;
+ *) exit 1;;
+ esac
+done
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err := NewDshRunner(stub).Run(ctx, Request{Workspace: dir, Environment: []string{"HOME=" + dir}, ResumeSessionID: "prior", Prompt: "must not send"}, nil)
+	raw, _ := os.ReadFile(filepath.Join(dir, "frames"))
+	if !errors.Is(err, ErrDshSessionBusy) || strings.Count(string(raw), "session/resume") != 1 || strings.Contains(string(raw), "session/new") || strings.Contains(string(raw), "session/prompt") {
+		t.Fatalf("%v %s", err, raw)
 	}
 }

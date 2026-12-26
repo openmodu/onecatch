@@ -537,11 +537,17 @@ func TestKeelSidebarDirectPinAndConfirmedDeletePersist(t *testing.T) {
 		}
 		return box
 	}
-	hover := func() {
-		b := find(task.Title)
+	move := func(b image.Rectangle) {
 		router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: f32.Pt(float32(b.Min.X+b.Dx()/2), float32(b.Min.Y+b.Dy()/2))})
 		frame()
 		frame()
+	}
+	openActions := func() {
+		t.Helper()
+		move(find(task.Title))
+		// Let the task preview close when the pointer reaches the suffix.
+		move(find("任务操作"))
+		click(find("任务操作"))
 	}
 	getTask := func() (domaintasks.Task, error) {
 		items, e := a.backend.service.ListTasks(a.ctx, w.ID)
@@ -566,8 +572,7 @@ func TestKeelSidebarDirectPinAndConfirmedDeletePersist(t *testing.T) {
 		}
 	}
 
-	hover()
-	click(find("任务操作"))
+	openActions()
 	click(find("置顶"))
 	wait(func() bool {
 		current, e := getTask()
@@ -580,23 +585,19 @@ func TestKeelSidebarDirectPinAndConfirmedDeletePersist(t *testing.T) {
 	a.tasks[w.ID] = []domaintasks.Task{task}
 	frame()
 	frame()
-	hover()
-	click(find("任务操作"))
+	openActions()
 	click(find("取消置顶"))
 	wait(func() bool {
 		current, e := getTask()
 		return e == nil && !current.Pinned
 	})
-	hover()
-	click(find("任务操作"))
+	openActions()
 	click(find("删除"))
 	click(find("取消"))
 	if _, err = getTask(); err != nil {
 		t.Fatal("cancel deleted the persisted task", err)
 	}
-	hover()
-	hover()
-	click(find("任务操作"))
+	openActions()
 	click(find("删除"))
 	click(find("删除"))
 	wait(func() bool { items, e := a.backend.service.ListTasks(a.ctx, w.ID); return e == nil && len(items) == 0 })

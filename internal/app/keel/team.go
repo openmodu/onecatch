@@ -28,6 +28,7 @@ type teamState struct {
 	routineForm                                     bool
 	menu                                            *kit.PopoverView
 	settings                                        *kit.SettingsView
+	settingsTab                                     string
 	jobID, focusID                                  string
 	hideQueue, hideRecent                           bool
 	threads                                         map[string]*teamThread
@@ -59,11 +60,11 @@ func teamSelect(value string, options ...kit.SelectOption) *kit.SelectView {
 }
 
 func teamCard() *el.DivEl {
-	return el.Div().Rounded(12).Bg(theme.Surface).Border(1, seamColor)
+	return el.Div().Rounded(12).Bg(theme.Surface).Shadow(theme.ElevationSm)
 }
 
 func teamAttentionCard() *el.DivEl {
-	return el.Div().Rounded(12).Bg(theme.Surface).Border(1, mixColor(accessWarningColor(), seamColor, 0.45))
+	return el.Div().Rounded(12).Bg(teamTintedBg(accessWarningColor(), 10)).Shadow(theme.ElevationSm)
 }
 
 func teamFieldBox(child el.Element) el.Element {
@@ -400,13 +401,20 @@ func (a *app) syncTeamPickers() {
 		}
 	}
 	flows := []kit.SelectOption{}
+	selectedOK := false
 	for _, d := range a.definitions {
-		if !d.LoopEnabled && d.ID != "team_judge" && d.ID != "team_chief_of_staff" &&
-			!strings.HasPrefix(d.ID, "team-goal-") && !strings.HasPrefix(d.ID, "team-lead-") && !strings.HasPrefix(d.ID, "team-cos-") {
+		if !d.LoopEnabled && isTeamWorkflow(d.ID) && !isEphemeralTeamWorkflow(d.ID) &&
+			d.ID != "team_judge" && d.ID != "team_chief_of_staff" {
 			flows = append(flows, kit.SelectOption{Value: d.ID, Label: d.Name})
+			if d.ID == a.team.workflow.Value() {
+				selectedOK = true
+			}
 		}
 	}
 	a.team.workflow.SetEntries(flows...)
+	if !selectedOK && len(flows) > 0 {
+		a.team.workflow.SetValue(flows[0].Value)
+	}
 	agents := []kit.SelectOption{}
 	for _, r := range a.runtimes {
 		agents = append(agents, kit.SelectOption{Value: r.ID, Label: r.Name, Disabled: !r.Enabled || !r.Available})
@@ -497,9 +505,6 @@ func teamActiveJob(j domain.Job) bool {
 }
 
 func teamStatus(j domain.Job) string {
-	if !j.Enabled && !domain.Busy(j.Status) {
-		return "已停用"
-	}
 	switch j.Status {
 	case "proposed":
 		return "等待批准"
@@ -510,6 +515,9 @@ func teamStatus(j domain.Job) string {
 	case "waiting":
 		return "等待 CI"
 	case "scheduled":
+		if !j.Enabled {
+			return "已停用"
+		}
 		return "待执行"
 	case "dispatching":
 		return "正在派发"
@@ -531,6 +539,9 @@ func teamStatus(j domain.Job) string {
 		return "执行失败"
 	case "cancelled":
 		return "已取消"
+	}
+	if !j.Enabled {
+		return "已停用"
 	}
 	return j.Status
 }
@@ -635,7 +646,11 @@ func (a *app) teamPage(cx *el.Context) el.Element {
 // owner messages, brain replies, embedded one-tap decision cards, and outcomes.
 func (a *app) teamChannelPage(cx *el.Context) el.Element {
 	s := &a.team
-	stream := el.Div().WFull().MaxW(el.Dp(860)).Gap(28).Pt(22).Pb(16)
+	bottomInset := a.teamComposerHeight
+	if bottomInset <= 0 {
+		bottomInset = 88
+	}
+	stream := el.Div().WFull().MaxW(el.Dp(860)).Gap(28).Pt(22).Pb(bottomInset + 16)
 	if s.loadErr != "" {
 		stream.Child(el.Text(s.loadErr).TextSize(13).TextColor(accessWarningColor()))
 	}
@@ -670,7 +685,20 @@ func (a *app) teamChannelPage(cx *el.Context) el.Element {
 		stream.Child(a.teamChannelEmptyState(cx))
 	}
 	timeline := el.Div().ID("team-channel-feed").Grow().H(el.Dp(0)).ScrollY().StickToBottom().ScrollToEndOn(s.scrollVersion).Px(24).Child(el.Div().WFull().Items(el.Center).Child(stream))
-	return el.Div().Grow().H(el.Dp(0)).Child(s.selectableTimeline(cx, timeline), a.teamChatComposer(cx))
+	composerOverlay := el.Div().ID("team-composer-dock").Absolute().Left(0).Right(14).Bottom(0).Bg(theme.Bg).
+		Decorate(func(gtx core.C, draw func()) {
+			if gtx.Enabled() {
+				scale := gtx.Metric.PxPerDp
+				if scale <= 0 {
+					scale = 1
+				}
+				if h := float32(gtx.Constraints.Max.Y) / scale; h > 0 {
+					a.teamComposerHeight = h
+				}
+			}
+			draw()
+		}).Child(a.teamChatComposer(cx))
+	return el.Div().Grow().H(el.Dp(0)).Child(s.selectableTimeline(cx, timeline), composerOverlay)
 }
 
 // teamLiveWorkSection shows currently scheduled, running, waiting, or failing
@@ -1102,7 +1130,7 @@ func (a *app) teamDecisionCard(cx *el.Context, d domain.Decision) el.Element {
 	if d.Kind == "menu" {
 		badge = "幕僚长菜单"
 	}
-	card := teamAttentionCard().ID("team-decision-card/" + d.ID).P(16).Gap(10).Child(
+	card := el.Div().ID("team-decision-card/" + d.ID).Bg(theme.Surface).P(16).Gap(10).Child(
 		el.Div().Row().Items(el.Center).Gap(8).Child(
 			el.Text(d.Question).TextSize(15).Medium().LineHeight(1.4).Grow().W(el.Dp(0)),
 			teamStatusPill(badge, "warn"),
@@ -1129,11 +1157,38 @@ func (a *app) teamDecisionCard(cx *el.Context, d domain.Decision) el.Element {
 		card.Child(optRow)
 	}
 	if d.Kind != "menu" {
-		unlockLabel := "同时临时解锁本次硬门控（合并/推送/发布）"
 		unlocked := a.team.unlockGate[d.ID]
-		card.Child(el.Div().Row().Items(el.Center).Gap(8).Child(
-			teamActionBtn(unlockLabel, func() { a.team.unlockGate[d.ID] = !unlocked }, false).Selected(unlocked).Render(cx),
-		))
+		warnColor := accessWarningColor()
+		var box el.Element
+		if unlocked {
+			box = el.Div().Size(el.Dp(16)).Rounded(4).Bg(theme.Danger).Center().NoShrink().Child(
+				uiassets.Lucide(cx, "check", 11, theme.OnColor),
+			)
+		} else {
+			box = el.Div().Size(el.Dp(16)).P(1).Rounded(4).Bg(cardBorderColor).NoShrink().Child(
+				el.Div().WFull().HFull().Rounded(3).Bg(theme.Surface),
+			)
+		}
+		stateText, stateBg, stateFg := "未开启 · 仅提交决定", theme.Subtle, theme.Muted
+		rowBg := theme.Subtle
+		labelText := "同时临时解锁本次硬门控（合并/推送/发布）"
+		if unlocked {
+			stateText, stateBg, stateFg = "已开启临时授权", mixColor(warnColor, theme.Surface, 0.16), warnColor
+			rowBg = mixColor(warnColor, theme.Surface, 0.08)
+			labelText = "提交决定时将附带本次临时硬门控解锁（合并/推送/发布）"
+		}
+		toggleRow := el.Div().ID("team-decision-unlock/" + d.ID).Role("checkbox").Name(labelText).Selected(unlocked).Focusable(true).CursorPointer().
+			Row().Wrap().Items(el.Center).Gap(8).Px(10).Py(7).Rounded(8).Bg(rowBg).
+			OnClick(func() { a.team.unlockGate[d.ID] = !unlocked }).
+			Hover(func(st *el.Style) { st.Bg(theme.SubtleHover) }).FocusStyle(neutralFocus).
+			Child(
+				box,
+				el.Text(labelText).TextSize(12).Medium().TextColor(theme.Text).Grow(),
+				el.Div().Px(7).Py(2).Rounded(6).Bg(stateBg).NoShrink().Child(
+					el.Text(stateText).TextSize(11).Medium().TextColor(stateFg),
+				),
+			)
+		card.Child(toggleRow)
 	}
 	if d.Error != "" {
 		card.Child(el.Text(d.Error).TextSize(12).TextColor(accessWarningColor()))
@@ -1153,7 +1208,7 @@ func (a *app) teamDecisionCard(cx *el.Context, d domain.Decision) el.Element {
 		button("查看对话", func() { a.openTeamTask(d.TaskID) }, kit.ButtonGhost).Compact(true).Size(28).Render(cx),
 	)
 	card.Child(customRow)
-	return card
+	return cardRing(mixColor(accessWarningColor(), cardBorderColor, 0.55), 12, card)
 }
 
 func (a *app) teamAnsweredDecisionRow(cx *el.Context, d domain.Decision, ts string) el.Element {
@@ -1309,28 +1364,11 @@ func (a *app) teamComposerAccessPicker(cx *el.Context) el.Element {
 
 func (a *app) teamTasksPage(cx *el.Context) el.Element {
 	s := &a.team
-	title, subtitle := "任务", "查看并管理团队正在推进、待处理和已完成的目标。"
 	pauseLabel := "暂停调度"
 	if s.snapshot.Paused {
 		pauseLabel = "恢复调度"
 	}
-	header := teamPageHeader(
-		title,
-		subtitle,
-		nil,
-		button(pauseLabel, func() {
-			paused := !s.snapshot.Paused
-			a.teamAction(func(ctx context.Context) error { return a.backend.service.PauseTeam(ctx, paused) })
-		}, kit.ButtonGhost).ID("team-pause").Loading(s.busy).Compact(true).Size(28).Render(cx),
-		teamActionBtn("新建目标", func() {
-			s.manage.editing = ""
-			a.syncTeamPickers()
-			s.frequency.SetEntries(cadenceOptions(0, true)...)
-			s.form = !s.form
-		}, true).ID("team-new").Render(cx),
-	)
-
-	body := el.Div().WFull().MaxW(el.Dp(860)).Gap(14).Pt(6).Pb(24)
+	body := el.Div().WFull().MaxW(el.Dp(860)).Gap(14).Pt(16).Pb(24)
 
 	active, attention, _, _ := a.teamCounts()
 	tabs := teamSegmentedBar()
@@ -1343,12 +1381,27 @@ func (a *app) teamTasksPage(cx *el.Context) el.Element {
 		id := tab.id
 		tabs.Child(button(tab.label, func() { s.filter = id }, kit.ButtonGhost).Selected(s.filter == id).Compact(true).Size(28).Render(cx))
 	}
-	body.Child(el.Div().Row().Child(tabs))
+	topRow := el.Div().Row().Wrap().Items(el.Center).Gap(10).Child(
+		tabs,
+		el.Div().Grow(),
+		button(pauseLabel, func() {
+			paused := !s.snapshot.Paused
+			a.teamAction(func(ctx context.Context) error { return a.backend.service.PauseTeam(ctx, paused) })
+		}, kit.ButtonGhost).ID("team-pause").Loading(s.busy).Compact(true).Size(28).Render(cx),
+		teamActionBtn("新建目标", func() {
+			s.manage.editing = ""
+			a.syncTeamPickers()
+			s.frequency.SetEntries(cadenceOptions(0, true)...)
+			s.form = !s.form
+		}, true).ID("team-new").Render(cx),
+	)
+	body.Child(topRow, el.Text("查看并管理团队正在推进、待处理和已完成的目标。").TextSize(12).TextColor(theme.Muted))
 	if s.loadErr != "" {
 		body.Child(el.Text(s.loadErr).TextSize(13).TextColor(accessWarningColor()))
 	}
 	if s.err != "" {
-		body.Child(el.Div().ID("team-error").P(12).Rounded(10).Bg(teamTintedBg(accessWarningColor(), 20)).Border(1, mixColor(accessWarningColor(), seamColor, 0.4)).Child(el.Text(s.err).TextColor(accessWarningColor()).TextSize(13)))
+		errColor := accessWarningColor()
+		body.Child(cardRing(mixColor(errColor, cardBorderColor, 0.5), 10, el.Div().ID("team-error").P(12).Bg(mixColor(errColor, theme.Surface, 0.08)).Child(el.Text(s.err).TextColor(errColor).TextSize(13))))
 	}
 	if s.form {
 		body.Child(a.teamForm(cx))
@@ -1370,13 +1423,12 @@ func (a *app) teamTasksPage(cx *el.Context) el.Element {
 	if count == 0 {
 		emptyTitle := "这里还没有任务"
 		emptyDesc := "在「主会话」直接说一句话就能让团队开始干活，或点击右上角「新建目标」。"
-		body.Child(teamCard().P(28).Gap(8).Child(
+		body.Child(cardRing(cardBorderColor, 12, teamCard().P(24).Gap(8).Child(
 			el.Text(emptyTitle).TextSize(15).Medium(),
 			el.Text(emptyDesc).TextSize(13).TextColor(theme.Muted).LineHeight(1.5),
-		))
+		)))
 	}
 	return el.Div().Grow().H(el.Dp(0)).Child(
-		header,
 		el.Div().ID("team-page").Grow().H(el.Dp(0)).ScrollY().Px(24).Child(el.Div().WFull().Items(el.Center).Child(body)),
 	)
 }
@@ -1423,9 +1475,11 @@ func (a *app) teamForm(cx *el.Context) el.Element {
 }
 
 func (a *app) teamJobCard(cx *el.Context, j domain.Job) el.Element {
-	card := teamCard().ID("team-job/" + j.ID).P(18).Gap(10)
+	stroke := cardBorderColor
+	card := el.Div().ID("team-job/" + j.ID).Bg(theme.Surface).P(16).Gap(10)
 	if teamNeedsAttention(j) {
-		card = teamAttentionCard().ID("team-job/" + j.ID).P(18).Gap(10)
+		stroke = mixColor(accessWarningColor(), cardBorderColor, 0.55)
+		card = el.Div().ID("team-job/" + j.ID).Bg(theme.Surface).P(16).Gap(10)
 	}
 	card.Child(el.Div().Row().Items(el.Center).Gap(10).Child(
 		el.Text(j.Title).Grow().W(el.Dp(0)).TextSize(15).Medium(),
@@ -1441,17 +1495,21 @@ func (a *app) teamJobCard(cx *el.Context, j domain.Job) el.Element {
 	if j.Enabled && (j.Status == "scheduled" || j.Status == "completed" && j.IntervalMinutes > 0) {
 		meta.Child(el.Text("· 下次执行 " + j.NextRun.Local().Format("01-02 15:04")).TextSize(12).TextColor(theme.Muted))
 	}
-	card.Child(
-		meta,
-		el.Text(j.Prompt).MaxLines(3).TextSize(13).LineHeight(1.5),
-	)
+	card.Child(meta)
+	if strings.TrimSpace(j.Prompt) != "" {
+		card.Child(el.Text(j.Prompt).MaxLines(3).TextSize(13).LineHeight(1.5))
+	}
 	if j.Summary != "" {
 		card.Child(el.Div().Px(12).Py(9).Rounded(8).Bg(theme.Subtle).Child(
 			el.Text(j.Summary).MaxLines(5).TextSize(12.5).TextColor(theme.Muted).LineHeight(1.5),
 		))
 	}
 	if j.Error != "" {
-		card.Child(el.Text(j.Error).TextSize(12).TextColor(accessWarningColor()).LineHeight(1.45))
+		errColor := accessWarningColor()
+		card.Child(cardRing(mixColor(errColor, cardBorderColor, 0.45), 8, el.Div().Row().Items(el.Center).Gap(7).Px(10).Py(7).Bg(mixColor(errColor, theme.Surface, 0.08)).Child(
+			kit.Icon(kit.IconWarning).Color(errColor).Size(14).Render(cx),
+			el.Text(j.Error).Mono().TextSize(11.5).TextColor(errColor).LineHeight(1.4).Grow().W(el.Dp(0)),
+		)))
 	}
 	if j.ParentID != "" {
 		card.Child(el.Text("子任务 · " + j.ParentID).TextSize(11).TextColor(theme.Muted))
@@ -1512,7 +1570,11 @@ func (a *app) teamJobCard(cx *el.Context, j domain.Job) el.Element {
 		controls.Child(button(label, func() { action(op) }, kit.ButtonGhost).Loading(a.team.busy).Compact(true).Size(28).Render(cx))
 	}
 	if !domain.Busy(j.Status) {
-		controls.Child(button("移除目标", func() { action("delete") }, kit.ButtonGhost).Loading(a.team.busy).Compact(true).Size(28).Render(cx))
+		removeBtn := button("移除目标", func() { action("delete") }, kit.ButtonGhost).Loading(a.team.busy).Compact(true).Size(28).
+			Content(el.ViewFunc(func(*el.Context) el.Element {
+				return el.Text("移除目标").TextSize(12).TextColor(accessWarningColor())
+			}))
+		controls.Child(removeBtn.Render(cx))
 	}
 	card.Child(controls)
 	if len(j.History) > 1 {
@@ -1525,7 +1587,7 @@ func (a *app) teamJobCard(cx *el.Context, j domain.Job) el.Element {
 		}
 		card.Child(history)
 	}
-	return card
+	return cardRing(stroke, 12, card)
 }
 
 func teamMemberValue(value string) string {

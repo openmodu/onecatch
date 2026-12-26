@@ -1489,6 +1489,7 @@ func (a *Service) GetRunDetail(ctx context.Context, runID string) (RunDetail, er
 	for _, event := range events {
 		detail.Events = append(detail.Events, WorkflowEventView{RunID: event.RunID, Seq: event.Seq, Type: event.Type, StepID: event.StepID, Payload: string(event.Payload), At: event.At.Format(time.RFC3339Nano)})
 	}
+	dshHistory := make(dshHistoryCache)
 	traeTools := map[string]map[string]string{}
 	codexTools := map[string][]agentrun.CodexToolHistory{}
 	for stepIndex, stepRun := range stepRuns {
@@ -1496,10 +1497,11 @@ func (a *Service) GetRunDetail(ctx context.Context, runID string) (RunDetail, er
 		if listErr != nil {
 			return RunDetail{}, listErr
 		}
-		views, usage := foldRuntimeEventViews(stepRun.ID, items, needsUsageBackfill(detail.StepRuns[stepIndex]))
+		views, usage := foldRuntimeEventViewsForRuntime(stepRun.ID, items, needsUsageBackfill(detail.StepRuns[stepIndex]), agentrun.Runtime(stepRun.Runtime))
 		restoreTraeToolArguments(views, traeTools)
 		restoreCodexToolCalls(views, codexTools)
 		applyUsageBackfill(&detail.StepRuns[stepIndex], usage)
+		views = dshHistory.restore(&detail.StepRuns[stepIndex], views)
 		detail.RuntimeEvents = append(detail.RuntimeEvents, views...)
 	}
 	detail.RuntimeEventsTotal = len(detail.RuntimeEvents)
@@ -1521,6 +1523,7 @@ func (a *Service) GetRunTranscript(ctx context.Context, runID string) ([]Runtime
 		return nil, err
 	}
 	out := []RuntimeEventView{}
+	dshHistory := make(dshHistoryCache)
 	traeTools := map[string]map[string]string{}
 	codexTools := map[string][]agentrun.CodexToolHistory{}
 	for _, stepRun := range stepRuns {
@@ -1531,6 +1534,7 @@ func (a *Service) GetRunTranscript(ctx context.Context, runID string) ([]Runtime
 		views, _ := foldRuntimeEventViews(stepRun.ID, items, false)
 		restoreTraeToolArguments(views, traeTools)
 		restoreCodexToolCalls(views, codexTools)
+		views = dshHistory.restore(&stepRun, views)
 		out = append(out, views...)
 	}
 	return out, nil
@@ -1642,10 +1646,18 @@ func grokUsageFromRuntimeRaw(raw string) (agentrun.Usage, bool) {
 // decoding the whole file once per thing we want out of it made opening a run
 // cost three passes over the same megabytes.
 func foldRuntimeEventViews(stepRunID string, items []domainworkflows.RuntimeEvent, withUsage bool) ([]RuntimeEventView, agentrun.Usage) {
+	return foldRuntimeEventViewsForRuntime(stepRunID, items, withUsage, "")
+}
+
+func foldRuntimeEventViewsForRuntime(stepRunID string, items []domainworkflows.RuntimeEvent, withUsage bool, runtime agentrun.Runtime) ([]RuntimeEventView, agentrun.Usage) {
 	views := make([]RuntimeEventView, 0, len(items))
 	streamIndexes := make(map[string]int)
 	queueIndex := -1
 	var usage agentrun.Usage
+	parseUsage := usageFromRuntimeRaw
+	if runtime == agentrun.RuntimeAgy {
+		parseUsage = agentrun.AgyUsageFromRaw
+	}
 	for _, item := range items {
 		var event agentrun.Event
 		if json.Unmarshal(item.Payload, &event) != nil {
@@ -1656,7 +1668,7 @@ func foldRuntimeEventViews(stepRunID string, items []domainworkflows.RuntimeEven
 			if event.Usage != nil {
 				usage = *event.Usage
 			} else if event.Raw != "" {
-				if found, ok := usageFromRuntimeRaw(event.Raw); ok {
+				if found, ok := parseUsage(event.Raw); ok {
 					usage = found
 				}
 			}

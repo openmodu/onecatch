@@ -106,7 +106,6 @@ func (a *app) teamSidebar(cx *el.Context, height float32, peek bool) el.Element 
 	}
 	empty := func(text string) { nav.Child(el.Text(text).TextSize(12).TextColor(theme.Muted).Px(9).Py(4)) }
 	link("channel", "主会话", "message-square")
-	link("memory", "记忆", "file-text")
 	var pending []el.Element
 	add := func(id, title string) {
 		pending = append(pending, teamSideRow(cx, id, title, "", accessWarningColor(), s.view == "pending" && s.focusID == id, func() { s.focusID = id; a.selectTeamPage("pending") }))
@@ -126,7 +125,7 @@ func (a *app) teamSidebar(cx *el.Context, height float32, peek bool) el.Element 
 	}
 	section("待你决定", len(pending), nil)
 	if len(pending) == 0 {
-		empty("没有待办，团队在自己推进")
+		empty("暂无待办")
 	} else {
 		nav.Child(pending...)
 	}
@@ -139,11 +138,14 @@ func (a *app) teamSidebar(cx *el.Context, height float32, peek bool) el.Element 
 		nav.Child(teamSideRow(cx, "job/"+j.ID, j.Title, hint, c, !s.detail && s.view == "job" && s.jobID == j.ID, func() { s.jobID = j.ID; a.selectTeamPage("job") }))
 	}
 	section("进行中", len(running), nil)
-	if len(running) == 0 {
-		empty("空闲")
+	if len(running) == 0 && len(recent) == 0 {
+		empty("当前空闲")
 	}
 	for _, j := range running {
 		jobRow(j, teamAge(j), theme.Success)
+	}
+	for _, j := range recent[:min(3, len(recent))] {
+		jobRow(j, teamAge(j), theme.Muted)
 	}
 	if len(queued) > 0 {
 		section("排队", len(queued), &s.hideQueue)
@@ -153,15 +155,7 @@ func (a *app) teamSidebar(cx *el.Context, height float32, peek bool) el.Element 
 			}
 		}
 	}
-	if len(recent) > 0 {
-		section("最近", 0, &s.hideRecent)
-		if !s.hideRecent {
-			for _, j := range recent {
-				jobRow(j, teamAge(j), theme.Muted)
-			}
-		}
-	}
-	section("团队", 0, nil)
+	section("频道与记录", 0, nil)
 	for _, ch := range s.snapshot.Channels {
 		if ch.Archived {
 			continue
@@ -178,6 +172,7 @@ func (a *app) teamSidebar(cx *el.Context, height float32, peek bool) el.Element 
 	}
 	link("briefing", label, "file-text")
 	link("tasks", "全部任务", "list-tree")
+	link("memory", "记忆", "book-open")
 
 	return el.Div().ID("team-sidebar").W(el.Dp(a.sidebarWidth(cx))).H(el.Dp(height)).NoShrink().Bg(sidebarPanelColor(peek)).P(theme.SpaceLg).Gap(4).Child(
 		a.sidebarPanelHeader(cx, peek), nav,

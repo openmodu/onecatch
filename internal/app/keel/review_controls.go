@@ -20,7 +20,7 @@ func (s *reviewWorkspace) collapseAll(collapsed bool) {
 		s.Collapsed[f.Path] = collapsed
 	}
 }
-func (a *app) reviewPanelHeader(cx *el.Context, maximizeLabel, maximizeIcon string) *el.DivEl {
+func (a *app) reviewPanelHeader(cx *el.Context) *el.DivEl {
 	id := a.workspaceContext()
 	s := a.reviewState(id)
 	if s.FilePicker == nil {
@@ -88,16 +88,14 @@ func (a *app) reviewPanelHeader(cx *el.Context, maximizeLabel, maximizeIcon stri
 	if a.captionGit != nil && a.captionGit.Branch != "" {
 		branch = a.captionGit.Branch
 	}
-	label, icon := maximizeLabel, maximizeIcon
-
-	bar := a.panelHeader(cx, "")
-	if a.workbench.Maximized && a.sidebarCollapsed(cx) {
-		bar.Child(iconAction(cx, "show-sidebar", "展开侧栏", "panel-left", a.toggleSidebar, false))
-	}
+	bar := el.Div().Row().Items(el.Center).H(el.Dp(34)).Px(10).Gap(6).NoShrink().Bg(theme.Bg)
 	s.Options.SetItemChecked("显示改动文件", s.ShowFiles)
-	return bar.Child(iconAction(cx, "review-files", "显示改动文件", "list-tree", func() { s.ShowFiles = !s.ShowFiles }, s.ShowFiles), el.Text(branch+" → 工作区").TextSize(12).TextColor(theme.Muted).MaxLines(1).Grow().W(el.Dp(0)), s.FilePicker.Render(cx),
-		s.Options.Render(cx), iconAction(cx, "maximize-inspector", label, icon, func() { a.workbench.Maximized = !a.workbench.Maximized }, false),
-		iconAction(cx, "hide-inspector", "收起检查面板", "x", func() { a.workbench.Visible = false; a.workbench.Maximized = false }, false))
+	return bar.Child(
+		iconAction(cx, "review-files", "显示改动文件", "list-tree", func() { s.ShowFiles = !s.ShowFiles }, s.ShowFiles),
+		el.Text(branch+" → 工作区").TextSize(12).TextColor(theme.Muted).MaxLines(1).Grow().W(el.Dp(0)),
+		s.FilePicker.Render(cx),
+		s.Options.Render(cx),
+	)
 
 }
 func reviewFileGroup(path string) string {

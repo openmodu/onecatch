@@ -13,6 +13,7 @@ const dagCanvasWidth, dagCanvasHeight = 1600, 1000
 
 type dagState struct {
 	InspectorOpen bool
+	ViewMode      string // "canvas" (default), "split", or "source"
 	SourceError   string
 	ConnectFrom   string
 	// ConnectKind is the edge the next connection creates: a dependency, or a
@@ -24,6 +25,15 @@ type dagState struct {
 	Validation   domainworkflows.ValidationErrors
 	Edges        dagEdgeInput
 	Models       map[workflowModelKey]*workflowModelCatalog
+}
+
+func (s dagState) viewMode() string {
+	switch s.ViewMode {
+	case "split", "source":
+		return s.ViewMode
+	default:
+		return "canvas"
+	}
 }
 
 func (s dagState) connectKind() string {

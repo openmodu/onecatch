@@ -154,6 +154,12 @@ func TestFileChangeLegacyPaths(t *testing.T) {
 	}
 }
 
+func maxChannelDelta(a, b color.Color) int {
+	x := color.NRGBAModel.Convert(a).(color.NRGBA)
+	y := color.NRGBAModel.Convert(b).(color.NRGBA)
+	return max(abs(int(x.R)-int(y.R)), abs(int(x.G)-int(y.G)), abs(int(x.B)-int(y.B)), abs(int(x.A)-int(y.A)))
+}
+
 // Compare actual glyphs and code surfaces, not just semantic bounds: expanding
 // a partial preview must not swap its font, gutter or highlighting.
 func TestFileChangeCodeStyleSurvivesCollapse(t *testing.T) {
@@ -224,8 +230,9 @@ func TestFileChangeCodeStyleSurvivesCollapse(t *testing.T) {
 						for y := field.Bounds.Min.Y; y < field.Bounds.Max.Y; y++ {
 							for x := field.Bounds.Min.X; x < field.Bounds.Max.X-14*scale; x++ {
 								c := color.NRGBAModel.Convert(pixels.At(x, y))
-								added = added || c == theme.Success
-								removed = removed || c == theme.Danger
+								// Thin glyphs may have no fully opaque pixel at 1x.
+								added = added || maxChannelDelta(c, theme.Success) <= 8
+								removed = removed || maxChannelDelta(c, theme.Danger) <= 8
 								addedBG = addedBG || c == wantAddedBG
 								removedBG = removedBG || c == wantRemovedBG
 							}
@@ -245,7 +252,8 @@ func TestFileChangeCodeStyleSurvivesCollapse(t *testing.T) {
 					// and addition, so this checks every diff style and the gutter.
 					for y := before.Min.Y; y < before.Min.Y+76*scale; y++ {
 						for x := before.Min.X; x < before.Max.X-14*scale; x++ {
-							if preview.At(x, y) != expanded.At(x, y) {
+							// Antialiased edges vary by up to two levels in 8-bit captures.
+							if maxChannelDelta(preview.At(x, y), expanded.At(x, y)) > 2 {
 								t.Fatalf("code style changed after expansion at %d,%d: %v -> %v", x, y, preview.At(x, y), expanded.At(x, y))
 							}
 						}

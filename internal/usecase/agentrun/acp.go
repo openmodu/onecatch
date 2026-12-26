@@ -178,6 +178,16 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 		defer remote.Close()
 	}
 
+	if launch.runtime == RuntimeDsh && len(req.LocalImages) > 0 {
+		patch, err := dshImagePatch(command.options)
+		if err != nil {
+			return Result{}, err
+		}
+		if patch != "" {
+			defer os.Remove(patch)
+			command.args = append(command.args, "--patch", patch)
+		}
+	}
 	cmd := processexec.CommandContext(ctx, launch.binary, command.args...)
 	cmd.Dir = req.Workspace
 	cmd.Env = req.Environment
@@ -240,6 +250,9 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 	}
 
 	sessionOpened := false
+	var initCaps struct {
+		AgentCapabilities struct{ PromptCapabilities struct{ Image bool } }
+	}
 	// Apply options serially. Changing the model can replace the effort menu.
 	nextOption := 0
 	advance := func() error {
@@ -254,18 +267,33 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 		}
 		sessionOpened = true
 		prompt := req.Prompt
+		paths := req.LocalImages
+		if len(paths) > 0 && !initCaps.AgentCapabilities.PromptCapabilities.Image {
+			if remote != nil {
+				return fmt.Errorf("%s 未启用原生图片输入，远程工作区不能读取本地图片", launch.displayName)
+			}
+			prompt = imagePathPrompt(prompt, paths)
+			paths = nil
+			sink(Event{Kind: KindMessage, Text: launch.displayName + " 未启用 ACP 图片输入，已改为提供附件路径。模型可能无法查看图片。", At: now()})
+		}
 		if remote != nil {
 			prompt = remote.prompt(prompt)
+		}
+		blocks, err := imagePromptBlocks(prompt, paths, "mimeType")
+		if err != nil {
+			return err
 		}
 		return client.send(map[string]any{
 			"jsonrpc": "2.0", "id": acpIDPrompt, "method": "session/prompt",
 			"params": map[string]any{
 				"sessionId": client.sessionID,
-				"prompt":    []map[string]string{{"type": "text", "text": prompt}},
+				"prompt":    blocks,
 			},
 		})
 	}
 	scanner := newJSONLineScanner(stdout)
+	// ACP can carry a full base64 image in a single notification.
+	scanner.Buffer(make([]byte, 0, 64<<10), 32<<20)
 	for scanner.Scan() {
 		line := scanner.Text()
 		if strings.TrimSpace(line) == "" {
@@ -310,6 +338,7 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 		}
 		switch id {
 		case acpIDInitialize:
+			_ = json.Unmarshal(envelope.Result, &initCaps)
 			if len(envelope.Error) > 0 {
 				return Result{}, fmt.Errorf("initialize %s: %s", launch.displayName, envelope.Error)
 			}
@@ -333,10 +362,19 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 			}
 		case acpIDSession:
 			if len(envelope.Error) > 0 {
+				if launch.runtime == RuntimeDsh && req.ResumeSessionID != "" && DshSessionBusy(string(envelope.Error)) {
+					// A write conflict happens before session/prompt. Never fork
+					// the user's history or send a prompt to another session.
+					return Result{}, fmt.Errorf("%w: %s", ErrDshSessionBusy, req.ResumeSessionID)
+				}
 				return Result{}, fmt.Errorf("open %s session: %s", launch.displayName, envelope.Error)
 			}
 			var response struct {
-				SessionID string `json:"sessionId"`
+				SessionID     string `json:"sessionId"`
+				ConfigOptions []struct {
+					ID           string          `json:"id"`
+					CurrentValue json.RawMessage `json:"currentValue"`
+				} `json:"configOptions"`
 			}
 			if err := json.Unmarshal(envelope.Result, &response); err != nil {
 				return Result{}, fmt.Errorf("decode %s session: %w", launch.displayName, err)
@@ -349,7 +387,23 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 			if response.SessionID == "" {
 				return Result{}, fmt.Errorf("decode %s session: missing session id", launch.displayName)
 			}
+			// Re-selecting an unchanged model can reset its reasoning level
+			// (dsh switches back to off). Keep the resumed selection intact.
+			if req.ResumeSessionID != "" && len(command.options) > 0 && command.options[0].id == "model" {
+				for _, option := range response.ConfigOptions {
+					var current string
+					if option.ID == "model" && json.Unmarshal(option.CurrentValue, &current) == nil && current == command.options[0].value {
+						command.options = command.options[1:]
+						break
+					}
+				}
+			}
 			client.sessionID = response.SessionID
+			if req.dshWorkspaceFile != "" {
+				if err := updateDshProject(req.dshWorkspaceFile, req.Workspace, response.SessionID); err != nil {
+					return client.result(), fmt.Errorf("attach dsh session to workspace: %w", err)
+				}
+			}
 			sink(Event{Kind: KindStarted, Text: response.SessionID, Raw: line, At: now()})
 			if launch.inspect != nil && nextOption == len(command.options) {
 				return Result{}, launch.inspect(envelope.Result)
@@ -373,7 +427,9 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 			// response, not on a standard session/update notification. Record it
 			// before the result so both the terminal event and returned Result
 			// carry the same totals.
-			client.recordUsage(response.Meta, line, sink)
+			if launch.runtime != RuntimeAgy || !client.recordAgyUsage(line, sink) {
+				client.recordUsage(response.Meta, line, sink)
+			}
 			client.finishTurn(response.StopReason, "", line, sink)
 			return client.result(), nil
 		}
@@ -416,6 +472,12 @@ func (c *acpClient) handleNotification(envelope acpEnvelope, line string, sink S
 	}
 	update := params.Update
 	at := c.now()
+	switch update.SessionUpdate {
+	case "agent_message_chunk", "tool_call", "tool_call_update":
+		if emitImageBlocks(update.Content, at, sink) {
+			line = ""
+		}
+	}
 	switch update.SessionUpdate {
 	case "agent_message_chunk":
 		text := acpContentText(update)
@@ -460,8 +522,14 @@ func (c *acpClient) handleNotification(envelope acpEnvelope, line string, sink S
 			Raw:      line, At: at,
 		})
 	case "usage_update":
-		if update.Size > 0 && update.Used >= 0 {
+		hasContext := update.Size > 0 && update.Used >= 0
+		if hasContext {
 			c.context = ContextUsage{Window: update.Size, Tokens: update.Used}
+		}
+		if c.launch.runtime == RuntimeAgy && c.recordAgyUsage(line, sink) {
+			return
+		}
+		if hasContext {
 			snapshot := c.context
 			sink(Event{Kind: KindUsage, Context: &snapshot, Raw: line, At: at})
 		}
@@ -475,6 +543,18 @@ func (c *acpClient) handleNotification(envelope acpEnvelope, line string, sink S
 		}
 	}
 	c.recordUsage(params.Meta, line, sink)
+}
+
+func (c *acpClient) recordAgyUsage(line string, sink Sink) bool {
+	usage, ok := AgyUsageFromRaw(line)
+	if !ok {
+		return false
+	}
+	// A turn can span many prompts. Keep the separate usage_update occupancy.
+	c.usage, c.usageSeen = usage, true
+	context := c.context
+	sink(Event{Kind: KindUsage, Usage: &usage, Context: &context, Raw: line, At: c.now()})
+	return true
 }
 
 func (c *acpClient) recordUsage(raw json.RawMessage, line string, sink Sink) {

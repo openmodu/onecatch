@@ -57,8 +57,8 @@ func Run(options Options) error {
 	applyAppPalette(a.dark, a.ui.Preferences.Accent)
 	a.logo = kit.Image(icon, "OneCatch").Size(22, 22).Rounded(5)
 	a.refresh()
-	// Overflowing views always show their thin scrollbar.
-	el.SetScrollbarDefault(el.ScrollbarAlways)
+	// Show sleek overlay scrollbars on hover/scroll so idle views stay uncluttered.
+	el.SetScrollbarDefault(el.ScrollbarHover)
 	// Tray creation must happen before Main, outside the UI frame lock.
 	if err := a.installTray(icon); err != nil {
 		a.errorText = "初始化托盘失败：" + err.Error()

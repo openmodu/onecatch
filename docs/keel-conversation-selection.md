@@ -101,6 +101,14 @@ ONECATCH_KEEL_PREVIEWS=/tmp/onecatch-parallel-preview go test ./internal/app/kee
 
 2026-10-14 升级至 Keel 主分支固定提交 `74ea9c5` 后，界面包完整测试再次通过。分配量对比及真实客户端内存采样见 [Keel 内存排查](keel-memory.md)。
 
+## Wayland 下粘贴截图没有附件
+
+先区分剪贴板读取失败和添加附件后失焦。原生测试窗口注入 Ctrl+V 时，输入框触发了 `readClipboard`，但 `readRichClipboard` 返回空内容且没有错误。同一时刻 `wl-paste --list-types` 提供 `image/png`，直接读取能拿到完整图片。原来的文本读取分支遇到图片就交回原生路径，因此只测 `applyPastedAttachments` 无法覆盖这次故障。
+
+现在 `waylandClipboardData` 直接按所提供的 MIME 读取图片，优先 PNG，保留同时提供的文本。文件列表、缺少 wl-paste 或读取图片失败时仍走原生读取。图片继续经过已有的大小、像素和附件暂存检查。
+
+`TestWaylandPasteTextAndRichFallback` 覆盖二进制原样读取、图文混合、文件和失败回退。原生测试窗口使用真实 Wayland 剪贴板和模拟按键，验证 360,574 字节 PNG 生成 96×77 缩略图，原草稿保留且可继续输入。未验证已安装客户端或真实输入法候选操作。
+
 ## 空输入框光标不可见与首次聚焦（2026-10-19）
 
 用户反馈输入框再次没有光标，首次找不到焦点。在发布依赖 Keel v0.3.3 上，测试分别复现了两个问题：启动后直接输入没有接收者；点击空输入框后，焦点已在 `prompt`，但像素中没有光标，不能把后者认定为失焦。
@@ -344,3 +352,21 @@ go vet ./internal/repo/workflows ./internal/usecase/workflows ./internal/service
 工具行末尾可直接复制完整命令或参数。展开工具组后可按调用顺序批量复制，调用间用空行隔开，跳过审批、提问和结果。需要输出时，展开对应调用并使用结果区的复制按钮。行尾复制和展开使用独立的点击区域。
 
 离屏回归 `TestToolSummaryCopiesWithoutOpening` 检查单条和整组复制的内容及折叠状态。`TestTeamCrossMessageSelectionAndFullCopy` 在 1× 和 2× 下验证跨消息拖选、其他消息改写后的选区以及整条消息复制。这些测试覆盖事件路由和应用发出的剪贴板写入请求，尚未在安装客户端中验证系统剪贴板或输入法。
+
+## Wayland 输入框粘贴
+
+输入框 Ctrl+V 走 `app.readClipboard`。Keel v0.6.10 的 `clipboard.Read` 需要当前焦点窗口的 Wayland 连接，未设置时可能回退到 X11。每次读取前传入当前窗口的 `WaylandDisplay()`，避免窗口重建后复用旧连接。终端中的 X11 报错本身不能证明对话选区丢失。
+
+已在隔离的 Sway 会话中用 Keel 测试窗口和实际粘贴回调验证中英文文本、PNG 的 Ctrl+V。未在用户正在运行的 OneCatch 窗口验证。回归时还应检查切换焦点后从其他应用粘贴、图片附件预览和空剪贴板处理。
+
+后续用户在加载上述改动后仍报告底部消息框 Ctrl+V 无效。Linux Wayland 下现优先用 `wl-paste` 异步读取纯文本，保留原始换行和空格。缺少命令、超时、读取失败或同时提供图片和文件格式时，回到 Keel 的富剪贴板读取。文本由 Keel 原有输入文档处理，沿用其选区和版本检查。
+
+`TestWaylandPasteTextAndRichFallback` 用模拟命令验证文本保真和附件分流。在隔离的 Sway 原生窗口中，使用 OneCatch 的 `a.composer` 和暂停会话数据连续三次 Ctrl+V，每次追加一份中英文文本，另测 PNG 成功暂存一个附件。模拟键盘立即退出时曾漏掉按键，保持设备连接后空输入框也能接收粘贴。此现象不足以判定用户 Hyprland 环境的故障原因，仍未在该窗口实测。
+
+## Codex app-server 图片输入与回复预览
+
+本机 Codex CLI 0.180.0 的 `app-server generate-ts` 中，`v2/UserInput` 支持 `localImage`。首轮从任务已保存的附件取图，后续从本轮人工消息的附件取图。`composeStepInput` 将图片路径独立传给 `sendCodexTurnStart`，避免把用户正文中看起来像路径的文字误当成图片。普通文件仍保留文字说明。
+
+原先 `item/completed` 未处理 `imageGeneration` 和 `imageView`，工具结果也只提取文本。现在将本地图片转为独立的 Markdown 图片消息，复用异步加载和点击预览。内嵌图片保存到用户缓存目录下的 `onecatch/agent-images`。清理缓存或移动原文件后，相应历史预览可能失效。只有 fileId 且没有本地路径或图片字节时，显示无法预览的提示。
+
+验证覆盖 `TestCodexTurnAttachments`、`TestCodexNativeImageTurn`、`TestCodexImageNotifications`、`TestCodexInlineImages`，以及 `TestConversationMarkdownImageClickPreviewsLoadedPixels` 的 codex-file 分支。协议样例与离屏预览测试不代表已在安装客户端调用真实模型验证。

@@ -54,7 +54,7 @@ func fileGlyph(cx *el.Context, name string) el.Element {
 	}
 	return uiassets.Lucide(cx, "file-text", 14, theme.Muted)
 }
-func (a *app) filesPanelHeader(cx *el.Context, maximizeLabel, maximizeIcon string) *el.DivEl {
+func (a *app) filesPanelHeader(cx *el.Context) *el.DivEl {
 	id := a.workspaceContext()
 	s := a.fileState(id)
 	if s.Menu == nil {
@@ -80,10 +80,7 @@ func (a *app) filesPanelHeader(cx *el.Context, maximizeLabel, maximizeIcon strin
 		}))
 		s.Menu = menu
 	}
-	bar := a.panelHeader(cx, "")
-	if a.workbench.Maximized && a.sidebarCollapsed(cx) {
-		bar.Child(iconAction(cx, "show-sidebar", "展开侧栏", "panel-left", a.toggleSidebar, false))
-	}
+	bar := el.Div().Row().Items(el.Center).H(el.Dp(34)).Px(10).Gap(6).NoShrink().Bg(theme.Bg)
 	bar.Child(iconAction(cx, "files-toggle-tree", "切换文件树", "list-tree", func() { s.HideTree = !s.HideTree }, !s.HideTree))
 	tabs := el.Div().Row().Items(el.Center).Gap(3).Grow().W(el.Dp(0)).ScrollX().Scrollbars(el.ScrollbarHidden)
 	paths := fileTabPaths(s)
@@ -111,7 +108,7 @@ func (a *app) filesPanelHeader(cx *el.Context, maximizeLabel, maximizeIcon strin
 			s.HideTree = false
 			s.SearchFocus = true
 		}
-	}, false), s.Menu.Render(cx), iconAction(cx, "maximize-inspector", maximizeLabel, maximizeIcon, func() { a.workbench.Maximized = !a.workbench.Maximized }, false), iconAction(cx, "hide-inspector", "收起检查面板", "x", func() { a.workbench.Visible = false; a.workbench.Maximized = false }, false))
+	}, false), s.Menu.Render(cx))
 }
 func (a *app) searchFiles(id string) {
 	s := a.fileState(id)

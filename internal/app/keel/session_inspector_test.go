@@ -20,8 +20,10 @@ func TestSessionUsageAndRecoveryParity(t *testing.T) {
 			t.Fatalf("%s: %s", runtime, got)
 		}
 	}
-	if runtimeResumeCommand("codex", "id; touch /tmp/test") != "" {
-		t.Fatal("unsafe ID accepted")
+	for _, id := range []string{"id; touch /tmp/test", "--help", "id\nexit", "id\rexit"} {
+		if runtimeResumeCommand("codex", id) != "" {
+			t.Fatalf("unsafe ID accepted: %q", id)
+		}
 	}
 	d := &desktop.RunDetail{Workflow: workflows.Definition{Steps: []workflows.Step{{ID: "code", Runtime: "codex"}}}, StepRuns: []workflows.StepRun{{StepID: "code", SessionIDBefore: "old"}, {StepID: "code", SessionIDAfter: "latest"}}}
 	sessions := recoverySessions(d)
@@ -145,5 +147,22 @@ func TestSessionDurationDoesNotTickAfterCompletion(t *testing.T) {
 	}
 	if sessionNumber(13087828) != "13,087,828" || sessionElapsed(125000) != "2 分 5 秒" {
 		t.Fatal("metric formatting")
+	}
+}
+
+func TestDshInspectorCurrentSession(t *testing.T) {
+	d := desktop.RunDetail{StepRuns: []workflows.StepRun{
+		{Runtime: "dsh", SessionIDAfter: "old", OutputTokens: 999},
+		{Runtime: "dsh", SessionIDAfter: "current", InputTokens: 12, CachedInputTokens: 7, OutputTokens: 3},
+		{Runtime: "dsh", SessionIDBefore: "current", OutputTokens: 5},
+	}}
+	d.Run.WorkflowID = "single_agent"
+	in, out, read, _, _, id := inspectorTokens(&d)
+	if id != "current" || in != 12 || out != 8 || read != 7 {
+		t.Fatal(in, out, read, id)
+	}
+	d.Run.WorkflowID = "workflow"
+	if _, out, _, _, _, id := inspectorTokens(&d); out != 1007 || id != "" {
+		t.Fatal(out, id)
 	}
 }

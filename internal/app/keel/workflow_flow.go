@@ -261,6 +261,11 @@ func (e dagEdge) labelPoint() f32.Point {
 	if e.Kind == domainworkflows.EdgeRework && len(e.Points) == 4 {
 		return e.Points[1].Add(e.Points[2]).Mul(.5)
 	}
+	// For bent 4-point dependency routes, place the pill on the horizontal
+	// entry/exit segment instead of sitting vertically across the vertical riser.
+	if len(e.Points) == 4 && abs32(e.Points[1].Y-e.Points[2].Y) > 4 {
+		return e.Points[0].Add(e.Points[1]).Mul(.5)
+	}
 	return e.point(.5)
 }
 

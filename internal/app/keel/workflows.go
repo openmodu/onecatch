@@ -9,7 +9,6 @@ import (
 	"github.com/dyike/keel/ui/core"
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/kit"
-	"github.com/dyike/keel/ui/theme"
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
 	desktopservice "github.com/openmodu/onecatch/internal/service/desktop"
 )
@@ -91,9 +90,7 @@ func (a *app) workflowSettings(cx *el.Context) el.Element {
 	if !a.ui.WorkflowSource {
 		return a.workflowLibrary(cx)
 	}
-	back := button("返回工作流", func() { a.ui.WorkflowSource, a.ui.WorkflowFullscreen = false, false }, kit.ButtonGhost).Size(30).Compact(true)
-	toolbar := el.Div().Row().Items(el.Center).H(el.Dp(40)).NoShrink().Child(back.Render(cx), el.Div().Grow(), el.Text(a.ui.WorkflowDraft.Name).MaxLines(1).TextSize(12).TextColor(theme.Muted), a.newWorkflowMenu(cx))
-	return el.Div().Grow().H(el.Dp(0)).Child(toolbar, a.dagEditor(cx))
+	return el.Div().Grow().H(el.Dp(0)).Child(a.dagEditor(cx))
 }
 
 func (a *app) newWorkflow() {

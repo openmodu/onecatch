@@ -57,6 +57,8 @@ type Request struct {
 	Remote *seam.Target
 	// Prompt is the task description handed to the agent.
 	Prompt string
+	// LocalImages contains managed image files attached to this turn only.
+	LocalImages []string
 	// ThreadTitle optionally names a newly started Codex thread so native Codex
 	// clients display the human task title instead of a raw prompt wrapper.
 	ThreadTitle string
@@ -89,6 +91,9 @@ type Request struct {
 	// history) and applies Prompt as the next turn. The id is the SessionID a
 	// previous Result reported.
 	ResumeSessionID string
+	// Set only by local project preparation, never by inspection or helpers.
+	dshWorkspaceFile string
+	dshWeb           *dshWeb
 	// Environment is the complete environment inherited by the child process.
 	// Nil preserves the parent process environment.
 	Environment []string

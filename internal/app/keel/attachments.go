@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/dyike/keel/native/clipboard"
@@ -112,7 +113,34 @@ func attachmentThumbnail(path string) image.Image {
 	draw.CatmullRom.Scale(thumb, thumb.Bounds(), decoded, decoded.Bounds(), draw.Src, nil)
 	return thumb
 }
-func readClipboard(done func(core.ClipboardData, error)) {
+func (a *app) readClipboard(done func(core.ClipboardData, error)) {
+	if runtime.GOOS == "linux" && os.Getenv("WAYLAND_DISPLAY") != "" {
+		win := a.window
+		go func() {
+			if data, ok := waylandClipboardData(); ok {
+				done(data, nil)
+				return
+			}
+			core.Update(func() {
+				if a.closed || win != a.window {
+					return
+				}
+				a.readRichClipboard(done)
+			})
+		}()
+		return
+	}
+	a.readRichClipboard(done)
+}
+
+func (a *app) readRichClipboard(done func(core.ClipboardData, error)) {
+	// Wayland exposes the selection only on the focused window's connection.
+	// Resolve it on every paste because the main window can be recreated.
+	if a.window != nil {
+		clipboard.UseWaylandDisplay(a.window.WaylandDisplay())
+	} else {
+		clipboard.UseWaylandDisplay(nil)
+	}
 	clipboard.Read(func(data clipboard.Data, err error) {
 		result := core.ClipboardData{Text: data.Text, Files: data.Files}
 		for _, item := range data.Images {

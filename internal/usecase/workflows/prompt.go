@@ -3,11 +3,13 @@ package workflows
 import (
 	"crypto/sha256"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	domaintasks "github.com/openmodu/onecatch/internal/domain/tasks"
 	domainteam "github.com/openmodu/onecatch/internal/domain/team"
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
+	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
 
 // composeStepPrompt builds the turn sent to an agent step. The first turn of a
@@ -16,6 +18,14 @@ import (
 // what changed: inbox messages and the latest upstream results.
 func composeStepPrompt(task domaintasks.Task, definition domainworkflows.Definition, step domainworkflows.Step, run domainworkflows.Run, delivered map[string]string) string {
 	inbox := run.Nodes[step.ID].Inbox
+	if directDsh(definition, step) {
+		if message, _ := dshTurn(run.Nodes[step.ID]); message != nil {
+			// Even a launch failure without a session ID must not cause a
+			// previous task to be prepended to the next human instruction.
+			return message.Text
+		}
+		return composeDirectAgentPrompt(task, step, run, "")
+	}
 	if directAgentDefinition(definition) {
 		return composeDirectAgentPrompt(task, step, run, messageTexts(inbox))
 	}
@@ -162,6 +172,19 @@ func stepLabels(definition domainworkflows.Definition, ids []string) string {
 	return strings.Join(labels, ", ")
 }
 
+// The first attempt sends the task itself. Each subsequent turn takes
+// exactly one message, leaving the rest for later ACP prompts.
+func dshTurn(node domainworkflows.NodeState) (*domainworkflows.Message, []domainworkflows.Message) {
+	if node.Attempt <= 1 || len(node.Inbox) == 0 {
+		return nil, node.Inbox
+	}
+	return &node.Inbox[0], node.Inbox[1:]
+}
+
+func directDsh(definition domainworkflows.Definition, step domainworkflows.Step) bool {
+	return directAgentDefinition(definition) && step.Runtime == "dsh"
+}
+
 func directAgentDefinition(definition domainworkflows.Definition) bool {
 	return definition.ID == directAgentWorkflowID && len(definition.Steps) == 1
 }
@@ -203,3 +226,67 @@ func appendTaskAttachments(parts []string, task domaintasks.Task) []string {
 }
 
 func upstreamDigest(summary string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(summary))) }
+
+// Only structured human attachments can become native inputs. Never infer
+// paths from arbitrary prompt text or from another agent's output.
+func composeStepInput(task domaintasks.Task, definition domainworkflows.Definition, step domainworkflows.Step, run domainworkflows.Run, delivered map[string]string) (string, []string) {
+	var images []string
+	native := false
+	switch agentrun.Runtime(step.Runtime) {
+	case agentrun.RuntimeCodex, agentrun.RuntimeAgy, agentrun.RuntimeDsh, agentrun.RuntimeGrok, agentrun.RuntimeClaude, agentrun.RuntimePi, agentrun.RuntimeModu:
+		native = localStep(step)
+	}
+	addImage := func(path string) bool {
+		if native && filepath.IsAbs(path) {
+			switch strings.ToLower(filepath.Ext(path)) {
+			case ".png", ".jpg", ".jpeg", ".gif", ".webp":
+				images = append(images, path)
+				return true
+			}
+		}
+		return false
+	}
+	node := run.Nodes[step.ID]
+	inbox := node.Inbox
+	includeTask := run.Sessions[step.ID] == ""
+	if directDsh(definition, step) {
+		// Match the exact message selected by composeStepPrompt, even if a
+		// previous launch failed before returning its session ID.
+		if message, _ := dshTurn(node); message != nil {
+			inbox = inbox[:1]
+			includeTask = false
+		} else {
+			inbox = nil
+		}
+	}
+	if native && includeTask {
+		files := task.Attachments
+		task.Attachments = nil
+		for _, file := range files {
+			if !addImage(file.StoredPath) {
+				task.Attachments = append(task.Attachments, file)
+			}
+		}
+	}
+	cloned := false
+	for i, msg := range inbox {
+		if msg.From != domainworkflows.MessageFromHuman || len(msg.Attachments) == 0 {
+			continue
+		}
+		var files []string
+		for _, path := range msg.Attachments {
+			if !addImage(path) {
+				files = append(files, path)
+			}
+		}
+		if len(files) > 0 {
+			if !cloned {
+				run = domainworkflows.CloneRun(run)
+				node = run.Nodes[step.ID]
+				cloned = true
+			}
+			node.Inbox[i].Text += "\nAttachments:\n- " + strings.Join(files, "\n- ")
+		}
+	}
+	return composeStepPrompt(task, definition, step, run, delivered), images
+}

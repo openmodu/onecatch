@@ -15,6 +15,14 @@ import (
 // chosen workflow's whole graph; on a paused workflow it says why the run
 // stopped and which step a message will reach.
 func (a *app) composerContext(cx *el.Context) el.Element {
+	if a.detail != nil && !a.detail.Active && !a.remoteConversation() && dshSessionBlocked(a.detail.Run) {
+		return button("DSH Web 连接设置", func() {
+			a.openSettingsSection("harness")
+			p := a.settingsPanel
+			p.harnessExpanded = map[string]bool{"dsh": true}
+			p.checkDshWeb()
+		}, kit.ButtonSecondary).ID("composer-dsh-connect").Render(cx)
+	}
 	if a.task == nil && !a.remoteConversation() && a.workflow.Value() != "single_agent" {
 		if d, ok := a.findDefinition(a.workflow.Value()); ok {
 			clear := iconAction(cx, "composer-workflow-clear", "改为单 Agent", "x", func() { a.selectLocalConversation(a.runtime.Value(), "single_agent") }, false)

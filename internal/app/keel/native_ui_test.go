@@ -15,6 +15,7 @@ import (
 	"github.com/dyike/keel/gio/unit"
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/kit"
+	"github.com/openmodu/onecatch/internal/domain/workspaces"
 )
 
 // Exercise Gio's actual pointer routing, without a GPU or native OS window.
@@ -270,10 +271,44 @@ func TestInspectorResizeWideHitAreaAndCapture(t *testing.T) {
 		if !a.workbench.Resizing || a.workbench.Width != 460 {
 			t.Fatalf("offset %v: drag not captured: %v / %v", offset, a.workbench.Resizing, a.workbench.Width)
 		}
+		for _, distances := range [][]float32{{65}, {70}, {75, 80, 85}, {85}, {80}, {60}} {
+			for _, distance := range distances {
+				router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: f32.Pt(x-distance, 300)})
+			}
+			frame()
+			if want := 400 + distances[len(distances)-1]; a.workbench.Width != want {
+				t.Errorf("offset %v, moves %v: width %v, want %v", offset, distances, a.workbench.Width, want)
+			}
+		}
 		router.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, Position: f32.Pt(x-60, 300)})
 		frame()
 		if a.workbench.Resizing {
 			t.Fatal("resize indicator stuck")
+		}
+	}
+}
+
+func TestNarrowComposerKeepsWorkspaceCaptionOnOneLine(t *testing.T) {
+	for _, scale := range []int{1, 2} {
+		a := sessionPanelFixture(t)
+		a.ui.Preferences.Collapsed = true
+		a.workbench.Width = 820
+		a.workbench.Tab = "status"
+		a.captionGit.Branch = "feat/keel-ui-overhaul"
+		a.captionGit.Files = make([]workspaces.GitFile, 12)
+		a.model = "DeepSeek V4.1 Flash 高"
+		a.prompt = "草稿"
+		router, _, click := alignmentRouter(el.Root(a), 1120, 760, scale)
+		nodes := router.AppendSemantics(nil)
+		project, p := alignmentNode(nodes, a.workspaces[0].Path, true)
+		review, r := alignmentNode(nodes, "12 项未提交改动", true)
+		send, s := alignmentNode(nodes, "发送", true)
+		if !p || !r || !s || project.Bounds.Max.Y <= review.Bounds.Min.Y || project.Bounds.Min.Y >= review.Bounds.Max.Y || review.Bounds.Max.X > (288-38)*scale || send.Bounds.Max.X > (288-38)*scale {
+			t.Fatalf("%dx project %v (%t), review %v (%t), send %v (%t)", scale, project.Bounds, p, review.Bounds, r, send.Bounds, s)
+		}
+		click(review.Bounds)
+		if a.workbench.Tab != "review" {
+			t.Fatal("review action not reachable")
 		}
 	}
 }

@@ -54,7 +54,11 @@ func prepareLocalProject(req *Request, runner Runner) error {
 	}
 	switch req.Runtime {
 	case RuntimeDsh:
-		return registerDshProject(filepath.Join(dir("DSH_HOME", ".dsh"), "storages", "workspace.json"), path)
+		if req.dshWeb != nil {
+			return nil
+		}
+		req.dshWorkspaceFile = filepath.Join(dir("DSH_HOME", ".dsh"), "storages", "workspace.json")
+		return registerDshProject(req.dshWorkspaceFile, path)
 	case RuntimeAgy:
 		return registerAgyProject(filepath.Join(home, ".gemini", "config", "projects"), path)
 	case RuntimeClaude:
@@ -154,6 +158,12 @@ func writeProject(path string, before []byte, doc any) error {
 }
 
 func registerDshProject(file, path string) error {
+	return updateDshProject(file, path, "")
+}
+
+// Dsh ACP persists the session under cwd but leaves workspace membership
+// to the client. Match Dsh's attachSession order without moving existing IDs.
+func updateDshProject(file, path, sessionID string) error {
 	projectMu.Lock()
 	defer projectMu.Unlock()
 	raw, err := os.ReadFile(file)
@@ -185,12 +195,35 @@ func registerDshProject(file, path string) error {
 	if unit["name"] != "workspace" || unit["version"] != json.Number("2") || workspaces == nil || !ok || global["pendingMutation"] != nil {
 		return errors.New("unsupported or busy dsh workspace registry")
 	}
+	var target map[string]any
 	for _, v := range workspaces {
 		row, _ := v.(map[string]any)
 		root, _ := row["path"].(string)
-		if sameProject(path, root) {
-			return nil
+		if sessionID != "" {
+			sessions, ok := row["sessionIds"].([]any)
+			if !ok {
+				return errors.New("invalid dsh workspace session list")
+			}
+			for _, existing := range sessions {
+				if existing == sessionID {
+					return nil
+				}
+			}
 		}
+		if sameProject(path, root) {
+			target = row
+		}
+	}
+	if sessionID != "" {
+		if target == nil {
+			return errors.New("dsh workspace disappeared during session setup")
+		}
+		target["sessionIds"] = append([]any{sessionID}, target["sessionIds"].([]any)...)
+		target["updatedAt"] = time.Now().UTC().Format(time.RFC3339Nano)
+		return writeProject(file, raw, doc)
+	}
+	if target != nil {
+		return nil
 	}
 	id := projectID(path)
 	if _, exists := workspaces[id]; exists {

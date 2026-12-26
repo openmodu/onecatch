@@ -137,6 +137,10 @@ func (t *transcript) history(events []desktopservice.RuntimeEventView) {
 	}
 }
 
+func dshSessionBlocked(run domainworkflows.Run) bool {
+	return run.Status == domainworkflows.RunPaused && run.PauseReason == "dsh_turn_failed" && agentrun.DshSessionBusy(run.LastError)
+}
+
 func (t *transcript) detail(d desktopservice.RunDetail) {
 	attachments := make([]conversationAttachment, 0, len(d.Task.Attachments))
 	for _, item := range d.Task.Attachments {
@@ -180,6 +184,17 @@ func (t *transcript) detail(d desktopservice.RunDetail) {
 			recipient = step.Name
 		}
 		t.items[key] = &entry{key: key, text: i.Content, attachments: instructionAttachments(i.Attachments), user: true, at: at, recipient: recipient}
+	}
+	// A rejected session/resume has no runtime events. Derive the notice
+	// from durable state for both live updates and previously paused runs.
+	if d.Run.ID != "" {
+		const key = "dsh-session-busy"
+		if dshSessionBlocked(d.Run) {
+			t.items[key] = &entry{key: key, kind: agentrun.KindError, failed: true, at: d.Run.UpdatedAt,
+				text: "消息未发送。ACP 恢复会话时，另一个 DSH 进程正在使用它。如果 DSH Web 常驻运行，请连接本机 Web 后重新发送，无需关闭 Web。"}
+		} else {
+			delete(t.items, key)
+		}
 	}
 	t.transitions(d)
 	t.history(d.RuntimeEvents)

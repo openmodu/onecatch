@@ -462,3 +462,26 @@ func TestRenderWorkflowFullScreenPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDshWebPairingControls(t *testing.T) {
+	locale.Apply(locale.Chinese())
+	a := conversationFixture(t)
+	a.runtimes = []desktopservice.RuntimeInfo{{ID: "dsh", Name: "DeepSeek Harness", Available: true, Enabled: true}}
+	p := workerTestSettings(a)
+	p.section = "harness"
+	p.harnessExpanded = map[string]bool{"dsh": true}
+	p.dshWebStatus = "未授权，当前使用 ACP"
+	p.dshWebLink = "http://127.0.0.1:3080/?token=test"
+	router, frame, _ := alignmentRouter(el.Root(p), 1120, 760, 1)
+	for _, label := range []string{"本机配对", "检查连接", "连接", "断开"} {
+		if _, ok := findSkillControl(router.AppendSemantics(nil), label); !ok {
+			t.Fatalf("missing %s", label)
+		}
+	}
+	p.dshPairCancel = func() {}
+	p.dshWebStatus = "请在 DSH Web 核对并批准配对码 ABC2 3456"
+	frame()
+	if _, ok := findSkillControl(router.AppendSemantics(nil), "取消配对"); !ok {
+		t.Fatal("no way to cancel pairing")
+	}
+}

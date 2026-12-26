@@ -72,7 +72,12 @@ func TestCollapsedSidebarHoverPreviewAndNestedMenus(t *testing.T) {
 				t.Fatal("hover did not open a temporary preview")
 			}
 			panel, ok := alignmentNode(router.AppendSemantics(nil), "侧栏预览", false)
-			if !ok || panel.Bounds.Min != image.Pt(8*scale, 8*scale) || panel.Bounds.Dy() != 560*scale {
+			// The preview is anchored inside the content, below any desktop header.
+			top := 8
+			if usesDesktopHeader(runtime.GOOS) {
+				top += 44
+			}
+			if !ok || panel.Bounds.Min != image.Pt(8*scale, top*scale) || panel.Bounds.Dy() != 560*scale {
 				t.Fatal("preview misplaced", panel.Bounds)
 			}
 			project := find("modu")

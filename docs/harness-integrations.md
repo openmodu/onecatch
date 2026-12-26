@@ -14,7 +14,7 @@ an `agentrun.Result`, so workflows do not depend on the transport.
 | `modu` | native Go SDK, or `modu_code -p … -json` | `--resume` | n/a |
 | `pi` | `pi -p --mode json` | `--session <id>` | `--tools` allowlist |
 | `grok` | ACP over stdio (`grok agent … stdio`) | `session/load` | `GROK_SANDBOX` profile |
-| `dsh` | `dsh acp` over stdio | `session/resume` | `DSH_PERMISSION_MODE` |
+| `dsh` | Local DSH Web when authorized, otherwise `dsh acp` | Same session ID | Web permission preset or `DSH_PERMISSION_MODE` |
 | `agy` | `agy acp` over stdio | `session/resume` | `--sandbox` or explicit full access |
 
 ## Codex session ownership
@@ -198,6 +198,35 @@ sandbox flag. `--list-models` prints a padded table used for model discovery.
 
 ## DeepSeek Harness and Antigravity CLI
 
+For local interactive Dsh runs, leave `dsh web` running. In **设置 → Harness →
+DeepSeek Harness**, click **本机配对**. The default is `http://127.0.0.1:3080`.
+For a custom port, enter the local origin first. Verify the displayed code
+in the signed-in DSH Web **设置 → 远程连接** page and approve the matching
+request. Closing OneCatch settings withdraws a pending request. Alternatively,
+paste the full local login link (including `?token=…`) and click **连接**.
+**检查连接** tests authorization without opening a session. OneCatch stores
+the origin and cookie in `~/.onecatch/dsh-web.json` (0600 on Unix). **断开**
+removes the local credential. Reconnect after a port change or expiration.
+Use the same Dsh home and profile for the Web service and CLI.
+
+Before each turn, a refused connection to the configured listener selects
+ACP. If a new Web process takes the lock before ACP resumes the session,
+OneCatch checks for authorized Web access once more, only after an explicit
+busy response to `session/resume` and before any prompt. Once Web responds, authentication failures, busy sessions, mismatched
+working directories and ambiguous delivery errors stop the turn without
+replay. New sessions use the project's workspace ID. Both paths resume
+the stored Dsh session ID. Before submitting a prompt, OneCatch opens
+`session/follow` with `assistantStream` enabled. Text and reasoning deltas start
+after the matching user receipt, with a separate stream ID for each.
+The committed message replaces each live block. Successful tool results
+supply file cards from `meta.diffs`, even after a commit clears the Git diff. If the socket closes or misses an event,
+OneCatch reads from the last committed cursor without resending the prompt. OneCatch shows tool approvals in the conversation.
+It matches the Web event to the current session and tool call, then sends
+only a one-time approval or denial. Answering in Web dismisses the local
+card. Other input prompts and unavailable event streams still require Web.
+Selecting a model via Web can update Dsh's own default selection.
+The Web RPC format was tested with Dsh 0.3.0-rc.4.
+
 Both use the same ACP client as Grok. Before sending the prompt the client
 waits for each `session/set_config_option` acknowledgement. Dsh uses a JSON
 provider/model pair for `model` and accepts `reasoning_effort`. Agy uses a
@@ -210,6 +239,45 @@ configured another route. A menu selection keeps the exact ACP provider/model
 value. With no selected model, an explicit `acp` route in the user's
 `profiles/acp/cordis.patch.yml` takes precedence over `agent-default-model`.
 With neither override, the server chooses its own default.
+
+For image turns Dsh 0.3.0-rc.4 decides `promptCapabilities.image` at
+initialization. A later model selection alone cannot enable image input.
+OneCatch supplies the selected provider/model to the ACP plugin through a
+temporary `--patch` file and removes it when the process exits. The regular
+session option checks still apply. A direct Dsh turn consumes only the
+attachments of its selected inbox message, even after a failed launch.
+
+Agy, Dsh and Grok use ACP image blocks with `mimeType` and base64 `data`
+when advertised. Local text-only routes get a visible notice and managed
+attachment paths. Dsh Web uses `mediaType` on `session/prompt` and reads
+returned attachment references through `session/attachment` for the same
+session. A Web rejection never triggers an automatic second submission.
+
+The desktop loads returned image blocks from private files under
+`onecatch/agent-images` in the user cache. Removing the files removes
+those previews. Codex uses `localImage`, Claude uses stream-json image
+sources, Pi uses positional `@file` arguments and Modu SDK uses
+`PromptWithImages`. TRAE and the standalone Modu CLI retain path inputs.
+
+Keel remembers explicit dsh thinking choices per worker and provider/model
+in `keel-ui.json`, including an explicit `off`. Opening a conversation restores
+its run profile first. Dsh model and effort changes keep the session. Reapplying
+the same model on `session/resume` resets the effort in dsh 0.3.0-rc.4, so
+OneCatch skips that option when the returned model already matches.
+
+Direct Dsh tasks send one user message per ACP prompt. Queued instructions
+run in order, each on the same session. A failed turn pauses instead of
+automatically replaying a potentially recorded action. A new follow-up
+does not prepend the original task even if launch failed before session creation.
+
+The status panel for direct Dsh tasks counts OneCatch turns in the current
+session. Input includes cache reads and writes. Reasoning is part of output
+and shows a dash when no separate count is available. To restore older
+turns, the desktop service reads local Dsh v4 compressed logs under
+`DSH_HOME/sessions` (default `~/.dsh/sessions`). A completed turn must match
+the session ID and fit inside the execution interval. This only enriches the
+display, leaving both stores unchanged. Missing logs fall back to recorded
+OneCatch events.
 
 Dsh now owns session persistence. Old headless logs remain on disk and are
 not imported into ACP.
@@ -232,7 +300,9 @@ staging paths and ephemeral helpers are skipped. No trust grants are added.
   Antigravity uses `~/.gemini/config/projects` and matches both plain folder
   and Git resources, including multi-root projects. These are local file
   formats checked against dsh 0.3.0-rc.4 and agy 1.6.4. An incompatible dsh
-  registry stops registration so existing data stays intact. ACP receives
+  registry stops registration so existing data stays intact. After Dsh opens
+  or resumes a local session, OneCatch adds its ID to the matching workspace's
+  `sessionIds` once, preserving existing order and user assignments. ACP receives
   the working directory independently of project display names.
 * Claude, Pi and Modu CLI store sessions under per-directory paths. OneCatch
   prepares those directories and leaves session creation to each CLI.
