@@ -350,3 +350,7 @@ go vet ./internal/repo/workflows ./internal/usecase/workflows ./internal/service
 输入框 Ctrl+V 走 `app.readClipboard`。Keel v0.6.10 的 `clipboard.Read` 需要当前焦点窗口的 Wayland 连接，未设置时可能回退到 X11。每次读取前传入当前窗口的 `WaylandDisplay()`，避免窗口重建后复用旧连接。终端中的 X11 报错本身不能证明对话选区丢失。
 
 已在隔离的 Sway 会话中用 Keel 测试窗口和实际粘贴回调验证中英文文本、PNG 的 Ctrl+V。未在用户正在运行的 OneCatch 窗口验证。回归时还应检查切换焦点后从其他应用粘贴、图片附件预览和空剪贴板处理。
+
+后续用户在加载上述改动后仍报告底部消息框 Ctrl+V 无效。Linux Wayland 下现优先用 `wl-paste` 异步读取纯文本，保留原始换行和空格。缺少命令、超时、读取失败或同时提供图片和文件格式时，回到 Keel 的富剪贴板读取。文本由 Keel 原有输入文档处理，沿用其选区和版本检查。
+
+`TestWaylandPasteTextAndRichFallback` 用模拟命令验证文本保真和附件分流。在隔离的 Sway 原生窗口中，使用 OneCatch 的 `a.composer` 和暂停会话数据连续三次 Ctrl+V，每次追加一份中英文文本，另测 PNG 成功暂存一个附件。模拟键盘立即退出时曾漏掉按键，保持设备连接后空输入框也能接收粘贴。此现象不足以判定用户 Hyprland 环境的故障原因，仍未在该窗口实测。

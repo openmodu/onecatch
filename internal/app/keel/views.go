@@ -473,18 +473,11 @@ func (a *app) composer(cx *el.Context) el.Element {
 	}
 	a.composerSkills(cx)
 	a.composerMentions(cx)
-	hint := "随心输入，@ 选择工作流"
-	if a.detail != nil {
-		hint = "继续发送消息…"
-		if a.detail.Run.Status == domainworkflows.RunPaused && !a.detail.Active {
-			hint = "补充指令并恢复运行…"
-			if dshSessionBlocked(a.detail.Run) {
-				hint = "连接 DSH Web 或释放会话后重新发送…"
-			}
-		}
-		if _, ok := a.mentionWorkflow(); ok {
-			hint = strings.TrimSuffix(hint, "…") + "，@ 某个步骤只发给它…"
-		}
+	hint := "输入消息…"
+	if a.task == nil && !a.remoteConversation() {
+		hint = "输入消息，或用 @ 选择工作流…"
+	} else if _, ok := a.mentionWorkflow(); ok {
+		hint = "输入消息，或用 @ 指定接收消息的步骤…"
 	}
 	rows := 2
 	if a.task == nil {

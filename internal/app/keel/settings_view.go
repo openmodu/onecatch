@@ -1,11 +1,13 @@
 package keeldesktop
 
 import (
+	"context"
 	"fmt"
 	"github.com/dyike/keel/gio/io/key"
 	"strconv"
 	"strings"
 
+	"github.com/dyike/keel/ui/core"
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/locale"
@@ -312,7 +314,12 @@ func (p *settingsPage) harnessCards(cx *el.Context) el.Element {
 		if expanded {
 			arrow = kit.IconChevronDown
 		}
-		toggle := func() { p.harnessExpanded[id] = !p.harnessExpanded[id] }
+		toggle := func() {
+			p.harnessExpanded[id] = !p.harnessExpanded[id]
+			if id == "dsh" && p.harnessExpanded[id] {
+				p.checkDshWeb()
+			}
+		}
 		statusLabel, statusBg, statusFg := "未检测到", theme.Subtle, theme.Muted
 		for _, r := range p.app.runtimes {
 			if r.ID == id {
@@ -384,29 +391,96 @@ func (p *settingsPage) terminalThemeSetting() kit.SettingItem {
 
 }
 
+func (p *settingsPage) checkDshWeb() {
+	if p.dshWebChecking || p.dshPairCancel != nil || p.actions.busy != "" {
+		return
+	}
+	p.dshWebChecking = true
+	p.dshWebStatus = "正在检查连接…"
+	ctx := p.workerContext()
+	go func() {
+		status, err := agentrun.DshWebStatus(ctx)
+		core.Update(func() {
+			if p.workers.closed || p.app.closed {
+				return
+			}
+			p.dshWebChecking = false
+			if err != nil {
+				status = err.Error()
+			}
+			p.dshWebStatus = status
+		})
+	}()
+}
+
+func (p *settingsPage) pairDshWeb() {
+	if p.dshPairCancel != nil {
+		p.dshPairCancel()
+		return
+	}
+	ctx, cancel := context.WithCancel(p.workerContext())
+	p.dshPairCancel = cancel
+	p.dshWebStatus = "正在请求本机配对…"
+	origin := strings.TrimSpace(p.dshWebLink)
+	if origin == "" {
+		origin = agentrun.DefaultDshWebOrigin
+	}
+	go func() {
+		defer cancel()
+		err := agentrun.PairDshWeb(ctx, origin, func(code string) {
+			core.Update(func() {
+				if !p.app.closed && !p.workers.closed && ctx.Err() == nil {
+					p.dshWebStatus = "请在 DSH Web 核对并批准配对码 " + code
+				}
+			})
+		})
+		core.Update(func() {
+			if p.workers.closed || p.app.closed {
+				return
+			}
+			p.dshPairCancel = nil
+			if err != nil {
+				p.dshWebStatus = err.Error()
+				return
+			}
+			p.dshWebLink = ""
+			p.dshWebStatus = "已连接 " + origin + "，当前使用 Web"
+		})
+	}()
+}
+
 func (p *settingsPage) dshWebSettings(cx *el.Context) el.Element {
-	input := field("dsh-web-link", "粘贴 dsh web 启动时显示的完整链接", &p.dshWebLink).
+	input := field("dsh-web-link", "本机配对可留空，或粘贴完整登录链接", &p.dshWebLink).
 		Password().PasteReader(p.app.readClipboard).OnPasteError(p.setStatusError).WFull()
 	connect := button("连接", func() {
 		link, ctx := p.dshWebLink, p.workerContext()
 		p.dshWebLink = ""
 		p.settingsAction("dsh-connect", func() (func(), error) {
 			err := agentrun.ConnectDshWeb(ctx, link)
-			return func() { p.status = "已授权 DSH Web，离线时自动使用 ACP" }, err
+			return func() { p.dshWebStatus = "已连接，当前使用 Web" }, err
 		})
 	}, kit.ButtonPrimary)
 	disconnect := button("断开", func() {
 		p.dshWebLink = ""
 		p.settingsAction("dsh-disconnect", func() (func(), error) {
 			err := agentrun.DisconnectDshWeb()
-			return func() { p.status = "已移除本机授权，后续使用 ACP" }, err
+			return func() { p.dshWebStatus = "未授权，当前使用 ACP" }, err
 		})
 	}, kit.ButtonGhost)
-	busy := p.saving || p.actions.busy != ""
+	busy := p.saving || p.actions.busy != "" || p.dshWebChecking || p.dshPairCancel != nil
+	label := "本机配对"
+	if p.dshPairCancel != nil {
+		label = "取消配对"
+	}
+	pair := button(label, p.pairDshWeb, kit.ButtonSecondary)
+	pair.SetDisabled(busy && p.dshPairCancel == nil)
+	check := button("检查连接", p.checkDshWeb, kit.ButtonGhost)
+	check.SetDisabled(busy)
 	connect.SetDisabled(busy || strings.TrimSpace(p.dshWebLink) == "")
 	disconnect.SetDisabled(busy)
 	return el.Div().Gap(6).Items(el.Stretch).Child(
-		el.Text("本机 DSH Web").TextSize(12).TextColor(theme.Muted),
-		el.Div().Row().Items(el.Center).Gap(8).Child(el.Div().Grow().W(el.Dp(0)).Child(input), connect.Render(cx), disconnect.Render(cx)),
-		el.Text("授权后优先使用 Web，服务关闭时通过 ACP 继续同一会话。断开仅移除本机授权。").TextSize(12).TextColor(theme.Muted))
+		el.Div().Row().Gap(8).Items(el.Center).Child(el.Text("本机 DSH Web").TextSize(12).Medium(),
+			el.Text(p.dshWebStatus).Grow().TextSize(12).TextColor(theme.Muted), check.Render(cx)),
+		el.Div().Row().Items(el.Center).Gap(8).Child(el.Div().Grow().W(el.Dp(0)).Child(input), pair.Render(cx), connect.Render(cx), disconnect.Render(cx)),
+		el.Text("默认配对 127.0.0.1:3080。在 DSH Web 的「设置 → 远程连接」批准申请。Web 离线时用 ACP 继续原会话。").TextSize(12).TextColor(theme.Muted))
 }

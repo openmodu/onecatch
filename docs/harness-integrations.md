@@ -198,20 +198,29 @@ sandbox flag. `--list-models` prints a padded table used for model discovery.
 
 ## DeepSeek Harness and Antigravity CLI
 
-For local interactive Dsh runs, start `dsh web` and paste its full loopback
-launch URL (including `?token=…`) into **本机 DSH Web** in the DeepSeek Harness
-settings. Click **连接**. OneCatch exchanges the URL for a cookie and stores
+For local interactive Dsh runs, leave `dsh web` running. In **设置 → Harness →
+DeepSeek Harness**, click **本机配对**. The default is `http://127.0.0.1:3080`.
+For a custom port, enter the local origin first. Verify the displayed code
+in the signed-in DSH Web **设置 → 远程连接** page and approve the matching
+request. Closing OneCatch settings withdraws a pending request. Alternatively,
+paste the full local login link (including `?token=…`) and click **连接**.
+**检查连接** tests authorization without opening a session. OneCatch stores
 the origin and cookie in `~/.onecatch/dsh-web.json` (0600 on Unix). **断开**
 removes the local credential. Reconnect after a port change or expiration.
 Use the same Dsh home and profile for the Web service and CLI.
 
 Before each turn, a refused connection to the configured listener selects
-ACP. Once Web responds, authentication failures, busy sessions, mismatched
+ACP. If a new Web process takes the lock before ACP resumes the session,
+OneCatch checks for authorized Web access once more, only after an explicit
+busy response to `session/resume` and before any prompt. Once Web responds, authentication failures, busy sessions, mismatched
 working directories and ambiguous delivery errors stop the turn without
 replay. New sessions use the project's workspace ID. Both paths resume
 the stored Dsh session ID. Web output follows recorded events for the
-submitted request, at message granularity. Handle permission prompts in
-DSH Web. Selecting a model via Web can update Dsh's own default selection.
+submitted request, at message granularity. OneCatch shows tool approvals in the conversation.
+It matches the Web event to the current session and tool call, then sends
+only a one-time approval or denial. Answering in Web dismisses the local
+card. Other input prompts and unavailable event streams still require Web.
+Selecting a model via Web can update Dsh's own default selection.
 The Web RPC format was tested with Dsh 0.3.0-rc.4.
 
 Both use the same ACP client as Grok. Before sending the prompt the client

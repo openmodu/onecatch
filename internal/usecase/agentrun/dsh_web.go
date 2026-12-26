@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -101,6 +102,21 @@ func localDshWeb(ctx context.Context, req Request) (*dshWeb, error) {
 	if !filepath.IsAbs(home) {
 		return nil, nil
 	}
+	web, err := savedDshWeb(home)
+	if err != nil || web == nil {
+		return nil, err
+	}
+	// Only a refused connection before any mutation is an offline signal.
+	if err = web.probe(ctx); errors.Is(err, syscall.ECONNREFUSED) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return web, nil
+}
+
+func savedDshWeb(home string) (*dshWeb, error) {
 	var web dshWeb
 	raw, err := os.ReadFile(dshWebFile(home))
 	if errors.Is(err, os.ErrNotExist) {
@@ -116,14 +132,28 @@ func localDshWeb(ctx context.Context, req Request) (*dshWeb, error) {
 	if err != nil || u.RawQuery != "" {
 		return nil, errors.New("DSH Web 本机地址无效")
 	}
-	// Only a refused connection before any mutation is an offline signal.
-	if err = web.probe(ctx); errors.Is(err, syscall.ECONNREFUSED) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
 	return &web, nil
+}
+
+// DshWebStatus checks the saved authorization without acquiring a session.
+func DshWebStatus(ctx context.Context) (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	web, err := savedDshWeb(home)
+	if err != nil {
+		return "", err
+	}
+	if web == nil {
+		return "未授权，当前使用 ACP", nil
+	}
+	if err := web.probe(ctx); errors.Is(err, syscall.ECONNREFUSED) {
+		return "已保存授权，Web 离线，当前使用 ACP", nil
+	} else if err != nil {
+		return "", err
+	}
+	return "已连接 " + web.Origin + "，当前使用 Web", nil
 }
 
 func (w *dshWeb) probe(ctx context.Context) error {
@@ -140,11 +170,15 @@ func (w *dshWeb) probe(ctx context.Context) error {
 type dshArgs map[string]any
 
 func (w *dshWeb) call(ctx context.Context, method string, input dshArgs, out any) error {
-	id := uuid.NewString()
 	args := dshArgs{}
 	if input != nil {
 		args["request"] = input
 	}
+	return w.rpc(ctx, method, args, out)
+}
+
+func (w *dshWeb) rpc(ctx context.Context, method string, args dshArgs, out any) error {
+	id := uuid.NewString()
 	body, err := json.Marshal(dshArgs{"type": "client-request", "rpcId": id, "method": method, "payload": dshArgs{"args": args}})
 	if err != nil {
 		return err
@@ -161,7 +195,7 @@ func (w *dshWeb) call(ctx context.Context, method string, input dshArgs, out any
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return errors.New("DSH Web 授权已失效，请在 Agent 设置中重新连接")
+		return errors.New("DSH Web 授权已失效，请在设置 → Harness → DeepSeek Harness 中重新连接")
 	}
 	if resp.StatusCode != 200 {
 		return fmt.Errorf("DSH Web %s: HTTP %d", method, resp.StatusCode)
@@ -324,6 +358,18 @@ func (w *dshWeb) run(ctx context.Context, req Request, sink Sink) (result Result
 		case "idle":
 			return result, errors.New("DSH Web 已停止，未找到本次消息的完成记录，请检查原会话")
 		case "input-required":
+			if turn.owned && req.PermissionHandler != nil && len(turn.calls) > 0 && !turn.notified &&
+				slices.ContainsFunc(wait.State.PendingInput, func(raw json.RawMessage) bool { return string(raw) == `"approval"` }) {
+				if handled, approvalErr := w.approve(ctx, id, &turn, req, sink); approvalErr != nil {
+					if ctx.Err() != nil {
+						return result, ctx.Err()
+					}
+					sink(Event{Kind: KindMessage, Text: "OneCatch 无法同步审批，请在 DSH Web 核对本次操作。" + approvalErr.Error(), At: time.Now()})
+					turn.notified = true
+				} else if handled {
+					continue
+				}
+			}
 			if !turn.notified {
 				sink(Event{Kind: KindMessage, Text: "请在 DSH Web 中处理待确认的操作。", At: time.Now()})
 				turn.notified = true
@@ -334,6 +380,7 @@ func (w *dshWeb) run(ctx context.Context, req Request, sink Sink) (result Result
 			case <-time.After(time.Second):
 			}
 		case "timeout":
+			turn.notified = false
 		default:
 			return result, errors.New("DSH Web 返回未知运行状态")
 		}
@@ -344,6 +391,7 @@ type webTurn struct {
 	requestID       string
 	cursor          int
 	owned, notified bool
+	calls           map[string]webToolCall
 }
 type webRecord struct {
 	Event struct {
@@ -387,11 +435,11 @@ func (t *webTurn) read(ctx context.Context, w *dshWeb, result *Result, sink Sink
 			}
 			t.cursor = e.Seq
 			var data struct {
-				Name      string
-				Arguments json.RawMessage
-				Source    struct{ RPCID string }
-				Message   struct{ Content []struct{ Type, Text string } }
-				Reason    struct {
+				Name, CallID string
+				Arguments    json.RawMessage
+				Source       struct{ RPCID string }
+				Message      struct{ Content []struct{ Type, Text string } }
+				Reason       struct {
 					Kind    string
 					Message string
 				}
@@ -414,6 +462,13 @@ func (t *webTurn) read(ctx context.Context, w *dshWeb, result *Result, sink Sink
 			emit := func(kind EventKind, text string) { sink(Event{Kind: kind, Text: text, At: time.Now()}) }
 			switch e.Type {
 			case "tool/call":
+				if data.CallID != "" {
+					if t.calls == nil {
+						t.calls = make(map[string]webToolCall)
+					}
+					t.calls[data.CallID] = webToolCall{data.Name, data.Arguments}
+					t.notified = false
+				}
 				emit(KindToolUse, data.Name+" "+string(data.Arguments))
 			case "assistant/message", "tool/result":
 				var b strings.Builder
@@ -423,6 +478,7 @@ func (t *webTurn) read(ctx context.Context, w *dshWeb, result *Result, sink Sink
 					}
 				}
 				if e.Type == "tool/result" {
+					delete(t.calls, data.CallID)
 					emit(KindToolResult, b.String())
 					continue
 				}

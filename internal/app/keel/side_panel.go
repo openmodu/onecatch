@@ -31,7 +31,7 @@ func (a *app) panelHeader(cx *el.Context, title string) *el.DivEl {
 	if runtime.GOOS == "darwin" && (a.workbench.Maximized || a.terminal.Maximized) && a.sidebarCollapsed(cx) {
 		// The panel starts after the 12dp resize seam and 8dp top inset.
 		// Match the main title bar in window coordinates.
-		bar.Pl(macSidebarToggleLeft - 12).H(el.Dp(mainTitleBarHeight - 16))
+		bar.Pl(macSidebarToggleLeft - inspectorSeamWidth).H(el.Dp(mainTitleBarHeight - 16))
 	}
 	return bar
 }

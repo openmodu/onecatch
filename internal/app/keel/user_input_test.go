@@ -73,3 +73,19 @@ func TestQuestionCardRequiresAnswersAndPreventsDuplicateClicks(t *testing.T) {
 		t.Fatal("ended turn still accepts answer")
 	}
 }
+
+func TestDshWebPermissionCard(t *testing.T) {
+	a := &app{detail: &desktop.RunDetail{Active: true}}
+	e := &entry{kind: agentrun.KindPermissionRequest, text: "printf example", permission: &agentrun.PermissionRequest{ID: "dsh-web-event", ToolName: "bash", Description: "需要授权", SuppressAlwaysAllow: true}}
+	root := el.Root(el.ViewFunc(func(cx *el.Context) el.Element { return a.requestMessage(cx, e) }))
+	router, _, _ := alignmentRouter(root, 680, 420, 1)
+	nodes := router.AppendSemantics(nil)
+	for _, label := range []string{"允许一次", "拒绝"} {
+		if _, ok := findSkillControl(nodes, label); !ok {
+			t.Fatalf("missing %s", label)
+		}
+	}
+	if _, ok := findSkillControl(nodes, "始终允许"); ok {
+		t.Fatal("unexpected permanent permission")
+	}
+}

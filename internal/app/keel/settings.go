@@ -18,6 +18,9 @@ import (
 
 type settingsPage struct {
 	dshWebLink             string
+	dshWebStatus           string
+	dshPairCancel          context.CancelFunc
+	dshWebChecking         bool
 	numbers                map[string]*kit.NumberInputView
 	app                    *app
 	runtime                *kit.SelectView

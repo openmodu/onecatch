@@ -148,22 +148,25 @@ func (a *app) toggleInspector(tab string) {
 		a.loadInspector()
 	}
 }
+
+const inspectorSeamWidth = 12
+
 func (a *app) inspectorWidth(cx *el.Context) float32 {
 	width, _ := cx.ViewportSize()
 	if !a.sidebarCollapsed(cx) {
 		width -= a.sidebarWidth(cx) + 1
 	}
 	if a.workbench.Maximized || a.page == "" && a.terminal.Maximized {
-		return max(0, width-12)
+		return max(0, width-inspectorSeamWidth)
 	}
-	return min(a.workbench.Width, max(0, width-292))
+	return min(a.workbench.Width, max(0, width-inspectorSeamWidth-280))
 }
 func (a *app) inspectorSeam(cx *el.Context) el.Element {
 	line := el.Div().W(el.Dp(3)).H(el.Dp(64)).Rounded(2).NoShrink()
 	if cx.Hovered("inspector-resize") || a.workbench.Resizing {
 		line.Bg(mixColor(theme.Muted, theme.Bg, .45))
 	}
-	return el.Div().W(el.Dp(8)).NoShrink().HFull().Center().Child(line).ID("inspector-resize").Role("separator").Name("调整检查面板宽度").Focusable(true).Cursor(pointer.CursorColResize).OnDrag(func(e el.DragEvent) {
+	return el.Div().W(el.Dp(inspectorSeamWidth)).NoShrink().HFull().Center().Child(line).ID("inspector-resize").Role("separator").Name("调整检查面板宽度").Focusable(true).Cursor(pointer.CursorColResize).OnDrag(func(e el.DragEvent) {
 		switch e.Kind {
 		case el.DragStart:
 			a.workbench.DragX = e.X

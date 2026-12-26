@@ -51,7 +51,19 @@ func (r *ACPRunner) Run(ctx context.Context, req Request, sink Sink) (Result, er
 	if r.Runtime() == RuntimeDsh && req.dshWeb != nil {
 		return req.dshWeb.run(ctx, req, sink)
 	}
-	return runACPSession(ctx, r.launch, req, sink, nil)
+	result, err := runACPSession(ctx, r.launch, req, sink, nil)
+	// Web can start after the initial probe but before ACP takes the lock.
+	// Only a rejected resume guarantees that ACP never sent the prompt.
+	if r.Runtime() == RuntimeDsh && errors.Is(err, ErrDshSessionBusy) && ctx.Err() == nil {
+		web, probeErr := localDshWeb(ctx, req)
+		if probeErr != nil {
+			return result, probeErr
+		}
+		if web != nil {
+			return web.run(ctx, req, sink)
+		}
+	}
+	return result, err
 }
 
 func dshCommand(req Request) (acpCommand, error) {

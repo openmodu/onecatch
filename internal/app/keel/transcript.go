@@ -191,7 +191,7 @@ func (t *transcript) detail(d desktopservice.RunDetail) {
 		const key = "dsh-session-busy"
 		if dshSessionBlocked(d.Run) {
 			t.items[key] = &entry{key: key, kind: agentrun.KindError, failed: true, at: d.Run.UpdatedAt,
-				text: "消息未发送。另一个 DSH 进程正在占用这个会话。请在 Agent 设置中连接本机 DSH Web，或等占用进程释放会话后重新发送消息。"}
+				text: "消息未发送。ACP 恢复会话时，另一个 DSH 进程正在使用它。如果 DSH Web 常驻运行，请连接本机 Web 后重新发送，无需关闭 Web。"}
 		} else {
 			delete(t.items, key)
 		}

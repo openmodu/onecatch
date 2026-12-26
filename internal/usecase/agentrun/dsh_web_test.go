@@ -159,6 +159,27 @@ done
 	if _, err = os.Stat(filepath.Join(home, "acp")); !os.IsNotExist(err) {
 		t.Fatal("unsafe ACP replay")
 	}
+	// Simulate Web taking the write handle after the initial offline probe.
+	reject.Store(false)
+	prompts.Store(0)
+	busy := filepath.Join(home, "dsh-busy")
+	if err := os.WriteFile(busy, []byte(`#!/bin/sh
+while IFS= read -r line; do
+ echo "$line" >> "$HOME/blocked"
+ case "$line" in
+ *'"method":"initialize"'*) echo '{"id":1,"result":{}}';;
+ *'"method":"session/resume"'*) echo '{"id":2,"error":{"message":"session is already owned by an active write handle"}}';;
+ *) exit 1;;
+ esac
+done
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	result, err = NewDshRunner(busy).Run(ctx, req, nil)
+	blocked, _ := os.ReadFile(filepath.Join(home, "blocked"))
+	if err != nil || !result.Succeeded || result.SessionID != "same" || prompts.Load() != 1 || strings.Contains(string(blocked), "session/prompt") || strings.Contains(string(blocked), "session/new") {
+		t.Fatalf("failed to hand off busy resume to Web: %v %v %s", result, err, blocked)
+	}
 	server.Close()
 	result, err = engine.Run(ctx, req, nil)
 	frames, _ := os.ReadFile(filepath.Join(home, "acp"))
