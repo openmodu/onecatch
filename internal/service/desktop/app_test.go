@@ -1286,3 +1286,19 @@ func TestRestoreTraeArgumentsUsesKnownCallIdentity(t *testing.T) {
 		t.Fatalf("recovery guessed/overwrote parameters: %+v", views)
 	}
 }
+
+func TestAgyUsageBackfill(t *testing.T) {
+	items := []domainworkflows.RuntimeEvent{
+		runtimeEvent(t, 1, agentrun.Event{Kind: agentrun.KindUsage, Raw: `{"params":{"update":{"sessionUpdate":"usage_update","used":79539,"size":1048576,"_meta":{"antigravity":{"turnUsage":{"inputTokens":83508,"outputTokens":6322,"cachedReadTokens":382728,"thoughtTokens":4721,"totalTokens":472558}}}}}}`}),
+		runtimeEvent(t, 2, agentrun.Event{Kind: agentrun.KindResult, Raw: `{"result":{"stopReason":"end_turn","usage":{"inputTokens":87314,"outputTokens":9217,"cachedReadTokens":459928,"thoughtTokens":6190,"totalTokens":556459}}}`}),
+	}
+	for i, want := range []agentrun.Usage{
+		{InputTokens: 466236, OutputTokens: 6322, CachedInputTokens: 382728, ReasoningOutputTokens: 4721},
+		{InputTokens: 547242, OutputTokens: 9217, CachedInputTokens: 459928, ReasoningOutputTokens: 6190},
+	} {
+		_, got := foldRuntimeEventViewsForRuntime("step", items[:i+1], true, agentrun.RuntimeAgy)
+		if got != want {
+			t.Fatalf("event %d got %+v, want %+v", i+1, got, want)
+		}
+	}
+}

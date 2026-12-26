@@ -506,22 +506,30 @@ func (a *app) composer(cx *el.Context) el.Element {
 		attachment := iconAction(cx, "attach-files", "添加附件", "paperclip", a.chooseAttachments, false)
 		controls.Child(attachment)
 	}
-	controls.Child(a.executorPicker(cx))
-	if a.task != nil {
+	width := a.conversationColumnWidth(cx)
+	if a.task == nil || width >= 480 {
+		controls.Child(a.executorPicker(cx))
+	}
+	if a.task != nil && width >= 620 {
 		label := map[string]string{"full": "完全访问", "read-only": "只读访问", "workspace-write": "工作区访问"}[a.task.Sandbox]
 		if label == "" {
 			label = "工作区访问"
 		}
 		controls.Child(accessValue(cx, a.task.Sandbox, label))
-	} else {
+	} else if a.task == nil {
 		controls.Child(el.Div().W(el.Dp(126)).Child(a.sandbox.Render(cx)))
 	}
-	if gauge := a.contextGauge(cx); gauge != nil {
+	if gauge := a.contextGauge(cx); gauge != nil && width >= 660 {
 		controls.Child(gauge)
 	}
 	leftControls := controls
 	controls = el.Div().Row().Items(el.Center).Gap(8)
-	controls.Child(el.Div().Grow().W(el.Dp(0)).ScrollX().Child(leftControls))
+	left := el.Div().Grow().W(el.Dp(0))
+	if a.task == nil {
+		// Draft selectors remain reachable even at the narrowest window size.
+		left.ScrollX().Scrollbars(el.ScrollbarHidden)
+	}
+	controls.Child(left.Child(leftControls))
 	if !a.remoteConversation() && a.workflow.Value() == "single_agent" {
 		controls.Child(a.runtimeProfilePicker(cx))
 	}

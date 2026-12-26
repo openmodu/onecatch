@@ -398,7 +398,9 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 			// response, not on a standard session/update notification. Record it
 			// before the result so both the terminal event and returned Result
 			// carry the same totals.
-			client.recordUsage(response.Meta, line, sink)
+			if launch.runtime != RuntimeAgy || !client.recordAgyUsage(line, sink) {
+				client.recordUsage(response.Meta, line, sink)
+			}
 			client.finishTurn(response.StopReason, "", line, sink)
 			return client.result(), nil
 		}
@@ -485,8 +487,14 @@ func (c *acpClient) handleNotification(envelope acpEnvelope, line string, sink S
 			Raw:      line, At: at,
 		})
 	case "usage_update":
-		if update.Size > 0 && update.Used >= 0 {
+		hasContext := update.Size > 0 && update.Used >= 0
+		if hasContext {
 			c.context = ContextUsage{Window: update.Size, Tokens: update.Used}
+		}
+		if c.launch.runtime == RuntimeAgy && c.recordAgyUsage(line, sink) {
+			return
+		}
+		if hasContext {
 			snapshot := c.context
 			sink(Event{Kind: KindUsage, Context: &snapshot, Raw: line, At: at})
 		}
@@ -500,6 +508,18 @@ func (c *acpClient) handleNotification(envelope acpEnvelope, line string, sink S
 		}
 	}
 	c.recordUsage(params.Meta, line, sink)
+}
+
+func (c *acpClient) recordAgyUsage(line string, sink Sink) bool {
+	usage, ok := AgyUsageFromRaw(line)
+	if !ok {
+		return false
+	}
+	// A turn can span many prompts. Keep the separate usage_update occupancy.
+	c.usage, c.usageSeen = usage, true
+	context := c.context
+	sink(Event{Kind: KindUsage, Usage: &usage, Context: &context, Raw: line, At: c.now()})
+	return true
 }
 
 func (c *acpClient) recordUsage(raw json.RawMessage, line string, sink Sink) {

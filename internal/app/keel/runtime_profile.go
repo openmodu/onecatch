@@ -63,9 +63,11 @@ func (a *app) runtimeProfilePicker(cx *el.Context) el.Element {
 
 func (a *app) runtimeProfileTrigger(cx *el.Context, toggle func()) el.Element {
 	label := a.runtimeProfileLabel()
-	return el.Div().ID("runtime-profile").Role("button").Name("模型设置："+label).Focusable(true).CursorPointer().Row().Items(el.Center).Gap(5).H(el.Dp(28)).MaxW(el.Dp(190)).Px(10).Rounded(14).Bg(theme.SubtleHover).
+	// Reserve room for the attachment action, gaps and send button.
+	maxWidth := min(float32(190), max(float32(84), a.conversationColumnWidth(cx)-172))
+	return el.Div().ID("runtime-profile").Role("button").Name("模型设置："+label).Focusable(true).CursorPointer().Row().Items(el.Center).Gap(5).H(el.Dp(28)).MaxW(el.Dp(maxWidth)).Px(10).Rounded(14).Bg(theme.SubtleHover).
 		Hover(func(s *el.Style) { s.Bg(mixColor(theme.Text, theme.SubtleHover, .04)) }).FocusStyle(neutralFocus).OnClick(toggle).
-		Child(el.Text(label).TextSize(12).Weight(font.Normal).MaxLines(1), uiassets.Lucide(cx, "chevron-down", 12, theme.Muted))
+		Child(el.Text(label).TextSize(12).Weight(font.Normal).MaxLines(1).MaxW(el.Dp(maxWidth-37)), uiassets.Lucide(cx, "chevron-down", 12, theme.Muted))
 }
 
 func (a *app) renderReasoningPicker(cx *el.Context) el.Element {

@@ -127,8 +127,8 @@ func TestKeelTerminalRealPTYInputResizeAndExit(t *testing.T) {
 					if err = b.terminal.Resize(session.ID, 15, 90); err != nil {
 						t.Fatal(err)
 					}
-					s.Emulator.SendText("hello中文")
-					s.Emulator.SendText("\r")
+					s.Write([]byte("\x1b[?2004h")) // Bracketed paste must not swallow Enter.
+					s.SubmitCommand("hello中文")
 					sent = true
 				}
 			case terminalservice.ExitFrame:

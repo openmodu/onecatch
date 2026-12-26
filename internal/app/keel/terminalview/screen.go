@@ -264,6 +264,16 @@ func (s *Screen) copy(gtx core.C) {
 		gtx.Execute(clipboard.WriteCmd{Type: "application/text", Data: io.NopCloser(strings.NewReader(v))})
 	}
 }
+
+// SubmitCommand sends a generated command and Enter in one write. A carriage
+// return inside a bracketed paste would be treated as part of the text.
+func (s *Screen) SubmitCommand(command string) {
+	if s.closed || !s.Writable || command == "" || strings.ContainsAny(command, "\r\n") {
+		return
+	}
+	s.Emulator.SendText(command + "\r")
+}
+
 func (s *Screen) Paste(v string) {
 	if len(v) > 1<<20 {
 		s.reportError(fmt.Errorf("终端单次粘贴不能超过 1 MB"))

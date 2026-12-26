@@ -43,6 +43,10 @@ while IFS= read -r frame;do
  esac
 done
 `
+			if rt == RuntimeAgy {
+				script = strings.Replace(script, `"size":512`, `"size":512,"_meta":{"antigravity":{"turnUsage":{"inputTokens":50,"cachedReadTokens":10,"outputTokens":6,"thoughtTokens":4}}}`, 1)
+				script = strings.Replace(script, `"stopReason":"end_turn"`, `"stopReason":"end_turn","usage":{"inputTokens":80,"cachedReadTokens":20,"cachedWriteTokens":5,"outputTokens":9,"thoughtTokens":7,"totalTokens":114}`, 1)
+			}
 			if err := os.WriteFile(stub, []byte(script), 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -60,7 +64,19 @@ done
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			for _, method := range []string{"session/new", "session/resume"} {
-				result, err := engine.Run(ctx, req, nil)
+				var snapshots []Usage
+				result, err := engine.Run(ctx, req, func(e Event) {
+					if e.Kind == KindUsage && e.Usage != nil {
+						snapshots = append(snapshots, *e.Usage)
+					}
+				})
+				if rt == RuntimeAgy {
+					live := Usage{InputTokens: 60, CachedInputTokens: 10, OutputTokens: 6, ReasoningOutputTokens: 4}
+					final := Usage{InputTokens: 105, CachedInputTokens: 20, CacheCreationInputTokens: 5, OutputTokens: 9, ReasoningOutputTokens: 7}
+					if len(snapshots) != 2 || snapshots[0] != live || snapshots[1] != final || result.Usage != final {
+						t.Fatalf("snapshots %v, result %+v, err %v", snapshots, result, err)
+					}
+				}
 				if err != nil || !result.Succeeded || result.FinalMessage != "OK" || result.SessionID != "s" || result.Context.Tokens != 43 {
 					t.Fatalf("%+v %v", result, err)
 				}

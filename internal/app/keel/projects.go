@@ -17,6 +17,7 @@ import (
 )
 
 type projectState struct {
+	captionTip                               *kit.TooltipView
 	ID, Host, Username, SSHOptions, Password string
 	Kind, Access                             *kit.SelectView
 	Auto                                     *filledToggle
@@ -344,43 +345,78 @@ func (a *app) createTaskInput(prompt string) desktopservice.CreateTaskInput {
 	}
 	return input
 }
+func (a *app) conversationColumnWidth(cx *el.Context) float32 {
+	width, _ := cx.ViewportSize()
+	if !a.sidebarCollapsed(cx) {
+		width -= a.sidebarWidth(cx) + 1
+	}
+	if a.page == "" && (a.workbench.Visible || a.terminal.Open) {
+		width -= a.inspectorWidth(cx) + inspectorSeamWidth
+	}
+	return width
+}
+
+func (a *app) captionBranch() string {
+	branch := gitBranchLabel(a.captionGit)
+	if a.task == nil && a.effectiveWorktreeMode() == "new" {
+		return "基于 " + branch
+	}
+	return branch
+}
+
 func (a *app) workspaceCaption(cx *el.Context) el.Element {
 	workspace := a.workspaceForID(a.workspaceID)
-	row := el.Div().WFull().Row().Wrap().Items(el.Center).Gap(6).Px(2)
+	width := a.conversationColumnWidth(cx)
+	// Reserve the right edge for review. Optional details disappear before the row wraps.
+	row := el.Div().WFull().Row().Items(el.Center).Gap(6).Px(2)
+	info := el.Div().Row().Items(el.Center).Gap(6).Grow().W(el.Dp(0))
 	if workspace.ID == "" {
 		return row.Child(iconButton("选择或添加项目", a.newProject, kit.ButtonSecondary, kit.IconFolder).Compact(true).Size(26).Render(cx))
 	}
-	project := iconButton(workspace.Name, func() { a.editProject(workspace.ID) }, kit.ButtonGhost, kit.IconFolder).Name(workspace.Path).Compact(true).Size(26)
-	row.Child(project.Render(cx))
+	row.Child(info)
+	projectLabel := workspace.Name
+	if width < 440 {
+		projectLabel = ""
+	}
+	project := iconButton(projectLabel, func() { a.editProject(workspace.ID) }, kit.ButtonGhost, kit.IconFolder).Name(workspace.Path).Compact(true).Size(26)
+	info.Child(project.Render(cx).(*el.DivEl).MaxW(el.Dp(140)))
 	location := "本地"
 	if workspace.RemoteFS != nil {
 		location = "远端"
 	}
-	row.Child(el.Div().Row().Items(el.Center).Gap(4).Px(7).Py(2).Rounded(10).Bg(teamTintedBg(theme.Success, 22)).Child(uiassets.Lucide(cx, "hard-drive", 11, theme.Success), el.Text(location).TextSize(11).Medium().TextColor(theme.Success)))
-	if w, ok := a.selectedWorker(); a.remoteConversation() && ok && w.SyncLocal {
-		row.Child(el.Text("按轮同步").TextSize(11.5).TextColor(theme.Muted))
+	if width >= 540 || workspace.RemoteFS != nil {
+		info.Child(el.Div().Row().Items(el.Center).Gap(4).Px(7).Py(2).Rounded(10).Bg(teamTintedBg(theme.Success, 22)).Child(
+			uiassets.Lucide(cx, "hard-drive", 11, theme.Success), el.Text(location).MaxLines(1).TextSize(11).Medium().TextColor(theme.Success)))
+	}
+	if w, ok := a.selectedWorker(); width >= 660 && a.remoteConversation() && ok && w.SyncLocal {
+		info.Child(el.Text("按轮同步").MaxLines(1).TextSize(11.5).TextColor(theme.Muted))
 	}
 	snapshot := a.captionGit
 	if snapshot == nil || !snapshot.IsRepo {
 		return row
 	}
-	branch := gitBranchLabel(snapshot)
-	if a.task == nil && a.effectiveWorktreeMode() == "new" {
-		branch = "基于 " + branch
+	branch := a.captionBranch()
+	if width >= 540 {
+		info.Child(el.Div().W(el.Dp(1)).H(el.Dp(13)).Bg(seamColor))
 	}
-	row.Child(
-		el.Div().W(el.Dp(1)).H(el.Dp(13)).Bg(seamColor),
-		el.Div().Row().Items(el.Center).Gap(4).Px(7).Py(2).Rounded(6).Bg(teamTintedBg(theme.Primary, 18)).Child(
-			uiassets.Lucide(cx, "git-branch", 12, theme.PrimaryText),
-			el.Text(branch).Mono().MaxLines(1).TextSize(11).Medium().TextColor(theme.PrimaryText),
-		),
-	)
+	if a.project.captionTip == nil {
+		a.project.captionTip = kit.WithTooltip(el.ViewFunc(func(cx *el.Context) el.Element {
+			label := el.Text(a.captionBranch()).Mono().MaxLines(1).TextSize(11).Medium().TextColor(theme.PrimaryText)
+			return el.Div().Row().Items(el.Center).Gap(4).Px(7).Py(2).Rounded(6).Bg(teamTintedBg(theme.Primary, 18)).Child(
+				uiassets.Lucide(cx, "git-branch", 12, theme.PrimaryText), label,
+			)
+		}), "")
+	}
+	a.project.captionTip.SetText(workspace.Name + " · " + branch)
+	if (a.task != nil || width >= 540) && (workspace.RemoteFS == nil || width >= 380) {
+		info.Child(a.project.captionTip.Render(cx))
+	}
 	if workspace.RemoteFS == nil && !a.remoteConversation() {
 		if a.task == nil {
 			a.workbench.WorktreeMenu.SetDisabled(a.busy || a.loading)
-			row.Child(a.workbench.WorktreeMenu.Render(cx))
-		} else if a.task.Worktree != nil {
-			row.Child(uiassets.Lucide(cx, "git-fork", 12, theme.Muted), el.Text(a.worktreeLabel()).TextSize(11.5).TextColor(theme.Muted))
+			info.Child(a.workbench.WorktreeMenu.Render(cx))
+		} else if a.task.Worktree != nil && width >= 680 {
+			info.Child(uiassets.Lucide(cx, "git-fork", 12, theme.Muted), el.Text(a.worktreeLabel()).MaxLines(1).TextSize(11.5).TextColor(theme.Muted))
 		}
 	}
 	if a.task != nil || a.effectiveWorktreeMode() != "new" {
@@ -388,11 +424,18 @@ func (a *app) workspaceCaption(cx *el.Context) el.Element {
 		if len(snapshot.Files) > 0 {
 			label, fg = fmt.Sprintf("%d 项未提交改动", len(snapshot.Files)), theme.PrimaryText
 		}
+		shortLabel := label
+		if width < 540 {
+			shortLabel = "干净"
+			if len(snapshot.Files) > 0 {
+				shortLabel = fmt.Sprintf("%d 项", len(snapshot.Files))
+			}
+		}
 		btn := button(label, func() { a.toggleInspector("review") }, kit.ButtonGhost).Compact(true).Size(24).
 			Content(el.ViewFunc(func(*el.Context) el.Element {
-				return el.Text(label).TextSize(11.5).Medium().TextColor(fg)
+				return el.Text(shortLabel).MaxLines(1).TextSize(11.5).Medium().TextColor(fg)
 			}))
-		row.Child(el.Div().Grow(), btn.Render(cx))
+		row.Child(btn.Render(cx).(*el.DivEl).NoShrink())
 	}
 	return row
 }

@@ -320,7 +320,7 @@ func (a *app) createTerminalCommand(direction, command string) {
 			}
 			a.resizeTerminal(p)
 			if command != "" && p.Running {
-				p.Screen.Paste(command)
+				p.Screen.SubmitCommand(command)
 			}
 		})
 	}()

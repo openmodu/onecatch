@@ -101,6 +101,14 @@ ONECATCH_KEEL_PREVIEWS=/tmp/onecatch-parallel-preview go test ./internal/app/kee
 
 2026-10-14 升级至 Keel 主分支固定提交 `74ea9c5` 后，界面包完整测试再次通过。分配量对比及真实客户端内存采样见 [Keel 内存排查](keel-memory.md)。
 
+## Wayland 下粘贴截图没有附件
+
+先区分剪贴板读取失败和添加附件后失焦。原生测试窗口注入 Ctrl+V 时，输入框触发了 `readClipboard`，但 `readRichClipboard` 返回空内容且没有错误。同一时刻 `wl-paste --list-types` 提供 `image/png`，直接读取能拿到完整图片。原来的文本读取分支遇到图片就交回原生路径，因此只测 `applyPastedAttachments` 无法覆盖这次故障。
+
+现在 `waylandClipboardData` 直接按所提供的 MIME 读取图片，优先 PNG，保留同时提供的文本。文件列表、缺少 wl-paste 或读取图片失败时仍走原生读取。图片继续经过已有的大小、像素和附件暂存检查。
+
+`TestWaylandPasteTextAndRichFallback` 覆盖二进制原样读取、图文混合、文件和失败回退。原生测试窗口使用真实 Wayland 剪贴板和模拟按键，验证 360,574 字节 PNG 生成 96×77 缩略图，原草稿保留且可继续输入。未验证已安装客户端或真实输入法候选操作。
+
 ## 空输入框光标不可见与首次聚焦（2026-10-19）
 
 用户反馈输入框再次没有光标，首次找不到焦点。在发布依赖 Keel v0.3.3 上，测试分别复现了两个问题：启动后直接输入没有接收者；点击空输入框后，焦点已在 `prompt`，但像素中没有光标，不能把后者认定为失焦。

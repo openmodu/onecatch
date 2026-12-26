@@ -117,8 +117,8 @@ func (a *app) readClipboard(done func(core.ClipboardData, error)) {
 	if runtime.GOOS == "linux" && os.Getenv("WAYLAND_DISPLAY") != "" {
 		win := a.window
 		go func() {
-			if text, ok := waylandClipboardText(); ok {
-				done(core.ClipboardData{Text: text}, nil)
+			if data, ok := waylandClipboardData(); ok {
+				done(data, nil)
 				return
 			}
 			core.Update(func() {

@@ -20,8 +20,10 @@ func TestSessionUsageAndRecoveryParity(t *testing.T) {
 			t.Fatalf("%s: %s", runtime, got)
 		}
 	}
-	if runtimeResumeCommand("codex", "id; touch /tmp/test") != "" {
-		t.Fatal("unsafe ID accepted")
+	for _, id := range []string{"id; touch /tmp/test", "--help", "id\nexit", "id\rexit"} {
+		if runtimeResumeCommand("codex", id) != "" {
+			t.Fatalf("unsafe ID accepted: %q", id)
+		}
 	}
 	d := &desktop.RunDetail{Workflow: workflows.Definition{Steps: []workflows.Step{{ID: "code", Runtime: "codex"}}}, StepRuns: []workflows.StepRun{{StepID: "code", SessionIDBefore: "old"}, {StepID: "code", SessionIDAfter: "latest"}}}
 	sessions := recoverySessions(d)

@@ -162,6 +162,9 @@ func (a *app) inspectorWidth(cx *el.Context) float32 {
 	return min(a.workbench.Width, max(0, width-inspectorSeamWidth-280))
 }
 func (a *app) inspectorSeam(cx *el.Context) el.Element {
+	// All moves queued for this layout use the same seam-local coordinates.
+	// Reusing the width written by an earlier move would count its delta twice.
+	renderedWidth := a.inspectorWidth(cx)
 	line := el.Div().W(el.Dp(3)).H(el.Dp(64)).Rounded(2).NoShrink()
 	if cx.Hovered("inspector-resize") || a.workbench.Resizing {
 		line.Bg(mixColor(theme.Muted, theme.Bg, .45))
@@ -171,9 +174,9 @@ func (a *app) inspectorSeam(cx *el.Context) el.Element {
 		case el.DragStart:
 			a.workbench.DragX = e.X
 			a.workbench.Resizing = true
-			a.workbench.Width = a.inspectorWidth(cx)
+			a.workbench.Width = renderedWidth
 		case el.DragMove:
-			a.workbench.Width = max(240, min(820, a.inspectorWidth(cx)+a.workbench.DragX-e.X))
+			a.workbench.Width = max(240, min(820, renderedWidth+a.workbench.DragX-e.X))
 		case el.DragEnd:
 			a.workbench.Resizing = false
 		}
