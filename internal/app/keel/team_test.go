@@ -149,26 +149,28 @@ func TestTeamChannelRendersInlineDecisionCardAndSettingsTabs(t *testing.T) {
 		t.Fatal("briefing noise feedback button missing")
 	}
 
-	settingsBtn, ok := alignmentButton(router.AppendSemantics(nil), "团队设置")
-	if !ok {
-		t.Fatal("team settings sidebar item missing")
+	if _, ok := alignmentButton(router.AppendSemantics(nil), "团队设置"); ok {
+		t.Fatal("duplicate team settings sidebar entry should be removed")
 	}
-	click(settingsBtn.Bounds)
+	a.selectTeamPage("settings")
 	frame()
-	if a.settingsPanel != nil || a.team.view != "settings" || a.team.settings == nil {
-		t.Fatal("team settings should be inline")
+	if a.settingsPanel == nil || a.settingsPanel.section != "team-members" {
+		t.Fatalf("team settings should open global settings modal: panel=%v", a.settingsPanel)
 	}
-	for _, title := range []string{"成员", "例行任务", "规则与记忆", "自主与调度", "周报与审计"} {
-		node, ok := alignmentButton(router.AppendSemantics(nil), title)
-		if !ok {
-			t.Fatalf("missing settings section %s", title)
-		}
-		click(node.Bounds)
+	for _, sec := range []struct{ id, title string }{
+		{"team-members", "成员"},
+		{"team-routines", "例行任务"},
+		{"team-memory", "规则与记忆"},
+		{"team-policy", "自主与调度"},
+		{"team-activity", "周报与审计"},
+	} {
+		a.openSettingsSection(sec.id)
 		frame()
-		if a.team.settings.Value() != title {
-			t.Fatalf("section %s did not activate: %s", title, a.team.settings.Value())
+		if a.settingsPanel.section != sec.id {
+			t.Fatalf("section %s did not activate: %s", sec.title, a.settingsPanel.section)
 		}
 	}
+	a.closeSettings()
 	if teamMemberValue(a.team.member.Value()) != "" {
 		t.Fatal("default member submitted as member ID")
 	}
@@ -250,15 +252,14 @@ func TestRenderTeamPreview(t *testing.T) {
 	a.team.snapshot.Jobs[0].LastActivityAt = time.Now().Add(-5 * time.Minute)
 	a.team.snapshot.Jobs = append(a.team.snapshot.Jobs, domain.Job{ID: "queue", Title: "复核合并请求", Status: "queued", Enabled: true})
 	a.team.jobID = "daily"
-	for _, view := range []string{"channel", "job", "settings", "memory"} {
+	for _, view := range []string{"channel", "job", "memory"} {
 		a.team.view = view
 		if err := window.Screenshot(el.Root(a), 1000, 695, filepath.Join(dir, "desktop-"+view+".png")); err != nil {
 			t.Fatal(err)
 		}
 	}
 	a.team.snapshot.Jobs = append(a.team.snapshot.Jobs, domain.Job{ID: "monday", Title: "每周项目巡检", Prompt: "检查近期变更、测试状态和待处理风险，给出有证据的简报。", MemberID: "reviewer", WorkspaceID: "OneCatch", Calendar: domain.MondayMorning, IntervalMinutes: 10080, Enabled: true, Status: "scheduled", NextRun: (domain.Job{Calendar: domain.MondayMorning}).NextScheduledTime(time.Now())}, domain.Job{ID: "triage", Title: "整理待办", Prompt: "归纳本周待处理事项。", MemberID: "lead", WorkspaceID: "OneCatch", IntervalMinutes: 120, Status: "completed"})
-	a.showTeamSettings("settings")
-	a.team.settings.SetValue("例行任务")
+	a.openSettingsSection("team-routines")
 	for _, width := range []int{1100, 480} {
 		if err := window.Screenshot(el.Root(a), width, 800, filepath.Join(dir, fmt.Sprintf("routines-%d.png", width))); err != nil {
 			t.Fatal(err)
@@ -269,6 +270,7 @@ func TestRenderTeamPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.team.closeRoutine()
+	a.closeSettings()
 	a.team.view = "tasks"
 	if err := window.Screenshot(el.Root(a), 1100, 900, filepath.Join(dir, "team-tasks.png")); err != nil {
 		t.Fatal(err)

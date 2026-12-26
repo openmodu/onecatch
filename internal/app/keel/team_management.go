@@ -205,7 +205,7 @@ func (a *app) teamSettingsMemoryListContent(cx *el.Context) el.Element {
 		{domain.MemoryLessons, "经验教训"},
 	} {
 		cid := cat.id
-		catTabs.Child(button(cat.label, func() { m.memoryFilter = cid }, kit.ButtonGhost).Selected(m.memoryFilter == cid).Compact(true).Size(28).Render(cx))
+		catTabs.Child(teamSegmentedTab(cx, "team-memory-cat/"+cid, cat.label, m.memoryFilter == cid, func() { m.memoryFilter = cid }))
 	}
 	root.Child(el.Div().Row().Wrap().Items(el.Center).Gap(10).Child(
 		catTabs,

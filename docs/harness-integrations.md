@@ -302,8 +302,15 @@ staging paths and ephemeral helpers are skipped. No trust grants are added.
   formats checked against dsh 0.3.0-rc.4 and agy 1.6.4. An incompatible dsh
   registry stops registration so existing data stays intact. After Dsh opens
   or resumes a local session, OneCatch adds its ID to the matching workspace's
-  `sessionIds` once, preserving existing order and user assignments. ACP receives
-  the working directory independently of project display names.
+  `sessionIds` once, preserving existing order and user assignments. For new
+  non-ephemeral local Antigravity runs, OneCatch resolves the matching project
+  ID idempotently, allocates an empty project-bound conversation via
+  `agy --project <id> --input-format stream-json --output-format stream-json`
+  with EOF stdin (zero model turns), immediately records the session ID for
+  idempotent retries/recovery, and runs the turn via `agy acp` `session/resume`.
+  Subsequent turns and retries resume that session directly without creating a
+  second conversation. ACP receives the working directory independently of
+  project display names.
 * Claude, Pi and Modu CLI store sessions under per-directory paths. OneCatch
   prepares those directories and leaves session creation to each CLI.
   Grok and TRAE receive the working directory when opening the session.

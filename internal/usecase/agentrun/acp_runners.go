@@ -1,6 +1,7 @@
 package agentrun
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,9 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
+
+	"github.com/openmodu/onecatch/internal/platform/processexec"
 )
 
 var ErrDshSessionBusy = errors.New("dsh_session_busy")
@@ -53,7 +57,38 @@ func (r *ACPRunner) Run(ctx context.Context, req Request, sink Sink) (Result, er
 	if r.Runtime() == RuntimeDsh && req.dshWeb != nil {
 		return req.dshWeb.run(ctx, req, sink)
 	}
-	result, err := runACPSession(ctx, r.launch, req, sink, nil)
+	var precreatedAgySession string
+	acpSink := sink
+	if r.Runtime() == RuntimeAgy && req.ResumeSessionID == "" && req.agyProjectID != "" && !req.Ephemeral {
+		// Validate ACP launch flags (for example rejecting unsupported read-only
+		// sandboxes) before allocating a project-bound conversation so invalid
+		// requests never leave an empty orphan session behind.
+		if _, err := r.launch.command(req); err != nil {
+			return Result{}, err
+		}
+		sessionID, rawLine, unsupported, err := r.createAgyProjectSession(ctx, req)
+		if err != nil {
+			if !unsupported {
+				return Result{}, err
+			}
+		} else if sessionID != "" {
+			precreatedAgySession = sessionID
+			req.ResumeSessionID = sessionID
+			if sink != nil {
+				sink(Event{Kind: KindStarted, Text: sessionID, Raw: rawLine, At: time.Now()})
+				acpSink = func(e Event) {
+					if e.Kind == KindStarted && e.Text == precreatedAgySession {
+						return
+					}
+					sink(e)
+				}
+			}
+		}
+	}
+	result, err := runACPSession(ctx, r.launch, req, acpSink, nil)
+	if precreatedAgySession != "" && result.SessionID == "" {
+		result.SessionID = precreatedAgySession
+	}
 	// Web can start after the initial probe but before ACP takes the lock.
 	// Only a rejected resume guarantees that ACP never sent the prompt.
 	if r.Runtime() == RuntimeDsh && errors.Is(err, ErrDshSessionBusy) && ctx.Err() == nil {
@@ -129,6 +164,81 @@ func agyCommand(req Request) (acpCommand, error) {
 	cmd.setOption("model", req.Model)
 	cmd.setOption("thought_level", req.ReasoningEffort)
 	return cmd, nil
+}
+
+// createAgyProjectSession allocates an empty Antigravity conversation bound to
+// req.agyProjectID with zero LLM turns. `agy acp` 1.6.4 always creates new
+// sessions under `default-cli-project`, whereas `agy --project <id>` binds the
+// immutable project_id so the Antigravity Desktop App displays the session
+// under the matching project while `agy acp` `session/resume` runs the turn.
+func (r *ACPRunner) createAgyProjectSession(ctx context.Context, req Request) (sessionID, rawLine string, unsupported bool, err error) {
+	args := []string{"--project", req.agyProjectID}
+	switch req.Sandbox {
+	case "", SandboxWorkspaceWrite:
+		args = append(args, "--sandbox")
+	case SandboxFull:
+		args = append(args, "--dangerously-skip-permissions")
+	default:
+		return "", "", false, fmt.Errorf("agy: unsupported sandbox %q", req.Sandbox)
+	}
+	args = append(args, "--input-format", "stream-json", "--output-format", "stream-json")
+
+	cmd := processexec.CommandContext(ctx, r.launch.binary, args...)
+	cmd.Dir = req.Workspace
+	cmd.Env = req.Environment
+	cmd.Stdin = nil
+	var stdout bytes.Buffer
+	var stderr lineCapture
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	runErr := cmd.Run()
+
+	var resultErr string
+	for _, line := range strings.Split(stdout.String(), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var frame struct {
+			Event          string `json:"event"`
+			ConversationID string `json:"conversation_id"`
+			Result         struct {
+				ConversationID string `json:"conversation_id"`
+				Status         string `json:"status"`
+				Error          string `json:"error"`
+			} `json:"result"`
+		}
+		if json.Unmarshal([]byte(line), &frame) != nil {
+			continue
+		}
+		if id := strings.TrimSpace(frame.ConversationID); id != "" {
+			return id, line, false, nil
+		}
+		if id := strings.TrimSpace(frame.Result.ConversationID); id != "" {
+			return id, line, false, nil
+		}
+		if frame.Result.Error != "" {
+			resultErr = frame.Result.Error
+		}
+	}
+	if ctx.Err() != nil {
+		return "", "", false, ctx.Err()
+	}
+	if runErr != nil {
+		tail := stderr.tail()
+		lower := strings.ToLower(tail + " " + resultErr)
+		if strings.Contains(lower, "provided but not defined") || strings.Contains(lower, "unknown flag") {
+			return "", "", true, runErr
+		}
+		if resultErr != "" {
+			return "", "", false, fmt.Errorf("create %s project session: %s", r.launch.displayName, resultErr)
+		}
+		return "", "", false, fmt.Errorf("create %s project session: %w%s", r.launch.displayName, runErr, tail)
+	}
+	if resultErr != "" {
+		return "", "", false, fmt.Errorf("create %s project session: %s", r.launch.displayName, resultErr)
+	}
+	return "", "", false, fmt.Errorf("create %s project session: missing conversation_id%s", r.launch.displayName, stderr.tail())
 }
 
 // DSH freezes promptCapabilities.image during initialize, before the usual

@@ -138,14 +138,18 @@ func (a *app) teamSidebar(cx *el.Context, height float32, peek bool) el.Element 
 		nav.Child(teamSideRow(cx, "job/"+j.ID, j.Title, hint, c, !s.detail && s.view == "job" && s.jobID == j.ID, func() { s.jobID = j.ID; a.selectTeamPage("job") }))
 	}
 	section("进行中", len(running), nil)
-	if len(running) == 0 && len(recent) == 0 {
+	if len(running) == 0 {
 		empty("当前空闲")
 	}
 	for _, j := range running {
 		jobRow(j, teamAge(j), theme.Success)
 	}
-	for _, j := range recent[:min(3, len(recent))] {
-		jobRow(j, teamAge(j), theme.Muted)
+	if len(recent) > 0 {
+		shown := recent[:min(3, len(recent))]
+		section("最近", len(shown), nil)
+		for _, j := range shown {
+			jobRow(j, teamAge(j), theme.Muted)
+		}
 	}
 	if len(queued) > 0 {
 		section("排队", len(queued), &s.hideQueue)
@@ -175,8 +179,7 @@ func (a *app) teamSidebar(cx *el.Context, height float32, peek bool) el.Element 
 	link("memory", "记忆", "book-open")
 
 	return el.Div().ID("team-sidebar").W(el.Dp(a.sidebarWidth(cx))).H(el.Dp(height)).NoShrink().Bg(sidebarPanelColor(peek)).P(theme.SpaceLg).Gap(4).Child(
-		a.sidebarPanelHeader(cx, peek), nav,
-		listOption(cx, "team-nav/settings", "团队设置", uiassets.Lucide(cx, "settings", 16, theme.Text), func() { a.selectTeamPage("settings") }, s.view == "settings", false), a.sidebarFooter(cx))
+		a.sidebarPanelHeader(cx, peek), nav, a.sidebarFooter(cx))
 }
 
 func (a *app) teamToolbar(cx *el.Context) el.Element {

@@ -21,7 +21,7 @@ type navigationItem struct {
 	Icon      kit.IconName
 }
 
-var sidebarItems = []navigationItem{{"skills", "Skills", kit.IconUser}, {"usage", "用量", kit.IconReceipt}, {"workflows", "工作流", kit.IconArchive}}
+var sidebarItems = []navigationItem{{"skills", "Skills", kit.IconSparkles}, {"usage", "用量", kit.IconReceipt}, {"workflows", "工作流", kit.IconArchive}}
 
 type uiPreferences struct {
 	// DshEfforts stores explicit slider choices by worker and ACP model.

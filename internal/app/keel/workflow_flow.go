@@ -31,18 +31,24 @@ func routeFlow(d domainworkflows.Definition, rects map[string]flowRect, vertical
 	edges := make([]dagEdge, len(d.Edges))
 	type loop struct {
 		index      int
+		from, to   string
 		start, end f32.Point
+		topStart   f32.Point
+		topEnd     f32.Point
 		span       float32
 		bypass     bool
+		rework     bool
 	}
 	var loops []loop
 	outSlot, inSlot := map[string]int{}, map[string]int{}
 	edge := float32(0) // the far side of every step: where lanes begin
+	topEdge := float32(1e9)
 	for _, r := range rects {
 		if vertical {
 			edge = max(edge, r.right())
 		} else {
 			edge = max(edge, r.bottom())
+			topEdge = min(topEdge, r.Y)
 		}
 	}
 	for i, e := range d.Edges {
@@ -55,15 +61,17 @@ func routeFlow(d domainworkflows.Definition, rects map[string]flowRect, vertical
 			in := float32(inSlot[e.To]) * dagEdgeLaneStep
 			outSlot[e.From]++
 			inSlot[e.To]++
-			var start, end f32.Point
+			var start, end, topStart, topEnd f32.Point
 			if vertical {
 				start = f32.Pt(from.right(), from.Y+from.H/2+6+out)
 				end = f32.Pt(to.right(), to.Y+to.H/2-6-in)
 			} else {
 				start = f32.Pt(from.X+from.W/2+18+out, from.bottom())
 				end = f32.Pt(to.X+to.W/2-18-in, to.bottom())
+				topStart = f32.Pt(from.X+from.W/2+18, from.Y)
+				topEnd = f32.Pt(to.X+to.W/2-18, to.Y)
 			}
-			loops = append(loops, loop{index: i, start: start, end: end})
+			loops = append(loops, loop{index: i, from: e.From, to: e.To, start: start, end: end, topStart: topStart, topEnd: topEnd, rework: true})
 			continue
 		}
 		edges[i].Kind = domainworkflows.EdgeNext
@@ -83,7 +91,7 @@ func routeFlow(d domainworkflows.Definition, rects map[string]flowRect, vertical
 			edges[i].Points = []f32.Point{start, f32.Pt(mid, start.Y), f32.Pt(mid, end.Y), end}
 			continue
 		}
-		loops = append(loops, loop{index: i, start: start, end: end, bypass: true})
+		loops = append(loops, loop{index: i, start: f32.Pt(from.right(), from.Y+from.H/2), end: f32.Pt(to.X, to.Y+to.H/2), bypass: true})
 	}
 	for i := range loops {
 		if vertical {
@@ -93,7 +101,29 @@ func routeFlow(d domainworkflows.Definition, rects map[string]flowRect, vertical
 		}
 	}
 	slices.SortStableFunc(loops, func(a, b loop) int { return cmp.Compare(a.span, b.span) })
-	for lane, l := range loops {
+	interleaves := func(a, b loop) bool {
+		a1, a2 := min(a.start.X, a.end.X), max(a.start.X, a.end.X)
+		b1, b2 := min(b.start.X, b.end.X), max(b.start.X, b.end.X)
+		return (a1 < b1 && b1 < a2 && a2 < b2) || (b1 < a1 && a1 < b2 && b2 < a2)
+	}
+	var below, above []loop
+	for _, l := range loops {
+		if !vertical && l.rework && !l.bypass && topEdge >= dagEdgeLaneGap+24 {
+			conflicts := false
+			for _, existing := range below {
+				if interleaves(l, existing) {
+					conflicts = true
+					break
+				}
+			}
+			if conflicts {
+				above = append(above, l)
+				continue
+			}
+		}
+		below = append(below, l)
+	}
+	for lane, l := range below {
 		at := edge + dagEdgeLaneGap + float32(lane)*dagEdgeLaneStep
 		switch {
 		case vertical:
@@ -104,6 +134,10 @@ func routeFlow(d domainworkflows.Definition, rects map[string]flowRect, vertical
 		default:
 			edges[l.index].Points = []f32.Point{l.start, f32.Pt(l.start.X, at), f32.Pt(l.end.X, at), l.end}
 		}
+	}
+	for lane, l := range above {
+		at := max(float32(16), topEdge-dagEdgeLaneGap-float32(lane)*dagEdgeLaneStep)
+		edges[l.index].Points = []f32.Point{l.topStart, f32.Pt(l.topStart.X, at), f32.Pt(l.topEnd.X, at), l.topEnd}
 	}
 	return edges
 }

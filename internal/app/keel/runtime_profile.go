@@ -83,18 +83,22 @@ func (a *app) renderReasoningPicker(cx *el.Context) el.Element {
 				return
 			}
 			a.setProfileEffort(choices[i])
-		}).Appearance(func(style *kit.SliderAppearance) {
-			style.TrackSize, style.ThumbSize = 26, 34
-			style.TrackRadius, style.ThumbRadius, style.ThumbBorderWidth = 13, 17, 0
-			style.TrackColor = color.NRGBA{}
-			style.FillColor = color.NRGBA{}
-			style.ThumbColor = theme.Text
 		})
 	}
 	slider := a.profile.effortSlider
+	disabled = disabled || len(values) < 2
+	slider.Appearance(func(style *kit.SliderAppearance) {
+		style.TrackSize, style.ThumbSize = 26, 34
+		style.TrackRadius, style.ThumbRadius, style.ThumbBorderWidth = 13, 17, 0
+		style.TrackColor = color.NRGBA{}
+		style.FillColor = color.NRGBA{}
+		style.ThumbColor = theme.Text
+		if disabled {
+			style.ThumbColor = theme.Muted
+		}
+	})
 	slider.SetRange(0, float64(max(0, len(values)-1)))
 	slider.SetValue(float64(max(0, index)))
-	slider.SetDisabled(disabled || len(values) < 2)
 	fastTier := ""
 	for _, tier := range a.profileTiers(a.model) {
 		if tier.ID == "priority" || tier.ID == "fast" {
@@ -149,9 +153,15 @@ func (a *app) renderReasoningPicker(cx *el.Context) el.Element {
 	rail := el.Div().Absolute().Left(0).Right(0).Top(6).H(el.Dp(26)).Rounded(13).Bg(theme.SubtleHover).Row().Child(
 		el.Div().W(el.Dp(17)).NoShrink(),
 		el.Div().Grow().W(el.Dp(0)).HFull().Row().Child(el.Div().W(el.Frac(fraction)).HFull().Bg(fill)),
-		el.Div().W(el.Dp(17)).NoShrink(),
-		el.Div().Absolute().Left(0).Top(0).Size(el.Dp(26)).Rounded(13).Bg(fill))
-	track := el.Div().WFull().Child(rail, slider.Render(cx).(*el.DivEl).Name("推理强度"))
+		el.Div().W(el.Dp(17)).NoShrink())
+	if index > 0 {
+		// Keel caps the radius at half the width, so overlap the fill past the 17dp inset.
+		rail.Child(el.Div().Absolute().Left(0).Top(0).Size(el.Dp(26)).RoundedCorners(13, 0, 0, 13).Bg(fill))
+	}
+	// SliderView.SetDisabled overrides the transparent fill with theme.Muted.
+	// Disable input on the rendered control so only our rail is painted.
+	control := slider.Render(cx).(*el.DivEl).Name("推理强度").Disabled(disabled)
+	track := el.Div().WFull().Child(rail, control)
 	if len(values) > 1 {
 		dots := el.Div().Absolute().Left(15).Right(15).Top(17).Row().Justify(el.SpaceBetween)
 		for i := range values {

@@ -235,7 +235,8 @@ var settingsSections = []struct{ ID, Label, Description, Category string }{
 	{"execution", "执行", "新流程默认值", "工作流"},
 	{"workflows", "工作流管理", "创建、编辑与预览工作流", "工作流"},
 	{"team-members", "成员", "团队成员职责、Harness 与模型", "自主团队"},
-	{"team-memory", "记忆", "分层团队记忆与规则同步", "自主团队"},
+	{"team-routines", "例行任务", "定时巡检与周期任务", "自主团队"},
+	{"team-memory", "规则与记忆", "分层团队记忆与规则同步", "自主团队"},
 	{"team-policy", "自主与调度", "自主等级、并发、硬门控、主题与账号轮换", "自主团队"},
 	{"team-activity", "周报与审计", "近两周产出统计与审计日志", "自主团队"},
 	{"updates", "软件更新", "版本、更新说明与安装", "OneCatch"},
@@ -273,7 +274,7 @@ func (p *settingsPage) choice(cx *el.Context, id, value string, values []string)
 	}
 	s.SetEntries(options...)
 
-	return s.Render(cx)
+	return s.Render(cx).(*el.DivEl).Bg(theme.Subtle).Rounded(8)
 }
 func (p *settingsPage) value(id string, fallback string) string {
 	if v := p.fields[id]; v != nil {

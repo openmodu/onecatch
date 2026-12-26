@@ -70,10 +70,10 @@ func (p *settingsPage) ensureSettingsView() {
 	}
 	next := kit.Settings().Size(kit.SettingsSizeMedium).GroupVariant(kit.GroupBoxNormal).SearchInSidebar(true).PageHeading(false)
 	icons := []kit.IconName{
-		kit.IconSettings, kit.IconUser, kit.IconInbox, kit.IconLock, kit.IconFolder,
-		kit.IconPhone, kit.IconComputer,
-		kit.IconArchive, kit.IconArchive,
-		kit.IconUser, kit.IconFile, kit.IconSettings, kit.IconReceipt,
+		kit.IconSettings, kit.IconComputer, kit.IconSparkles, kit.IconLock, kit.IconFolder,
+		kit.IconPhone, kit.IconExternalLink,
+		kit.IconClock, kit.IconArchive,
+		kit.IconUser, kit.IconRefresh, kit.IconFile, kit.IconCalendar, kit.IconReceipt,
 		kit.IconInfo,
 	}
 	for i, section := range settingsSections {
@@ -209,6 +209,8 @@ func (p *settingsPage) settingsGroups(id string) []kit.SettingGroup {
 		return []kit.SettingGroup{{Items: []kit.SettingItem{{Label: "手机连接", Keywords: []string{"手机", "远程", "Worker", "配对", "二维码"}, Content: el.ViewFunc(p.mobileAccess)}}}}
 	case "team-members":
 		return p.app.teamSettingsMembersGroups()
+	case "team-routines":
+		return p.app.routineSettingsGroups()
 	case "team-memory":
 		return p.app.teamSettingsMemoryGroups()
 	case "team-policy":
@@ -246,6 +248,30 @@ func (p *settingsPage) appearanceGroups() []kit.SettingGroup {
 			return options
 		})})
 	}
+	rows = append(rows, kit.SettingItem{
+		Label: "强调色", Description: "自定义按钮、选中态和链接的视觉强调色。", Keywords: []string{"强调色", "主题色", "森绿", "深海", "暮紫", "琥珀"},
+		Control: el.ViewFunc(func(cx *el.Context) el.Element {
+			row := el.Div().Row().Justify(el.End).WFull().Gap(4)
+			current := normalizeUIPreferences(p.app.ui.Preferences).Accent
+			dark := theme.Text.R > 128
+			for _, opt := range []struct{ id, label string }{
+				{"forest", "森绿"}, {"ocean", "深海"}, {"violet", "暮紫"}, {"amber", "琥珀"},
+			} {
+				o := opt
+				swatch, _, _, _ := accentPalette(dark, o.id)
+				selected := current == o.id
+				row.Child(button(o.label, func() {
+					p.app.setAppearance(p.app.ui.Preferences.Theme, o.id)
+				}, kit.ButtonGhost).Compact(true).Size(28).Selected(selected).Content(el.ViewFunc(func(*el.Context) el.Element {
+					return el.Div().Row().Items(el.Center).Gap(5).Child(
+						el.Div().NoShrink().Size(el.Dp(9)).Rounded(5).Bg(swatch),
+						el.Text(uiText(o.label)).TextSize(12).Medium(),
+					)
+				})).Render(cx))
+			}
+			return row
+		}),
+	})
 	rows = append(rows, kit.SettingItem{Label: "表格分隔线", Description: "显示对话表格内部的行、列分隔线，切换后立即生效。", Keywords: []string{"Markdown", "表格", "分隔线"}, Control: el.ViewFunc(func(cx *el.Context) el.Element {
 		control := p.switches["table-dividers"]
 		if control == nil {
@@ -369,7 +395,7 @@ func (p *settingsPage) harnessCards(cx *el.Context) el.Element {
 }
 
 func (p *settingsPage) terminalThemeSetting() kit.SettingItem {
-	return kit.SettingItem{Label: "终端主题", Control: el.ViewFunc(func(cx *el.Context) el.Element {
+	return kit.SettingItem{Label: "终端主题", Description: "选择内置终端的配色方案，切换后立即生效。", Control: el.ViewFunc(func(cx *el.Context) el.Element {
 		control := p.choice(cx, "terminal-theme", p.app.settings.Terminal.Theme, []string{"system", "paper", "midnight", "contrast"})
 		choice := p.selects["terminal-theme"]
 		choice.SetValue(p.app.settings.Terminal.Theme)
@@ -386,7 +412,7 @@ func (p *settingsPage) terminalThemeSetting() kit.SettingItem {
 				}, err
 			})
 		})
-		return control.(*el.DivEl).W(el.Dp(128)).MaxW(el.Full)
+		return control.(*el.DivEl).W(el.Dp(116)).MaxW(el.Full)
 	})}
 
 }

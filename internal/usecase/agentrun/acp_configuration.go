@@ -44,6 +44,16 @@ func (r *ACPRunner) InspectConfiguration(ctx context.Context, cwd string, enviro
 		}
 		cmd.args = append(cmd.args, "--patch", patch)
 	}
+	if r.Runtime() == RuntimeAgy {
+		// Isolate model inspection so agy acp does not persist empty ghost
+		// conversations into ~/.gemini/antigravity-cli.
+		dir, err := os.MkdirTemp("", "onecatch-agy-inspect-*")
+		if err != nil {
+			return HarnessConfiguration{}, err
+		}
+		defer os.RemoveAll(dir)
+		cmd.args = append(cmd.args, "--gemini-dir", dir)
+	}
 	launch.command = func(Request) (acpCommand, error) { return cmd, nil }
 	var config HarnessConfiguration
 	launch.inspect = func(raw json.RawMessage) error {

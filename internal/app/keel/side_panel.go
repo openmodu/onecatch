@@ -88,7 +88,6 @@ func (a *app) inspectorPanelHeader(cx *el.Context) *el.DivEl {
 	topRow.Child(
 		tabStrip,
 		el.Div().Grow(),
-		w.MoreMenu.Render(cx),
 		iconAction(cx, "maximize-inspector", label, icon, func() { w.Maximized = !w.Maximized }, false),
 		iconAction(cx, "hide-inspector", "收起检查面板", "x", func() { w.Visible = false; w.Maximized = false }, false),
 	)

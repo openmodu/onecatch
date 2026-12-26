@@ -26,11 +26,11 @@ func (a *app) usagePage(cx *el.Context) el.Element {
 	root := el.Div().WFull().MaxW(el.Dp(960)).Gap(20)
 	contentWidth := min(float32(960), max(float32(320), width-2*padding))
 	refresh := iconButton("刷新", func() { a.loadUsage(true) }, kit.ButtonGhost, kit.IconRetry).Loading(a.library.UsageLoading)
-	filters := el.Div().Row().Items(el.Center).Gap(4).P(3).Rounded(9).Bg(theme.Subtle).NoShrink()
-	filters.Child(button("全部", func() { a.library.UsageFilter = "" }, kit.ButtonGhost).Compact(true).Size(28).Selected(a.library.UsageFilter == "").Render(cx))
+	filters := teamSegmentedBar()
+	filters.Child(teamSegmentedTab(cx, "usage-filter/all", "全部", a.library.UsageFilter == "", func() { a.library.UsageFilter = "" }))
 	for _, usage := range a.library.Usage {
 		id := string(usage.Runtime)
-		filters.Child(button(usageProviderName(id), func() { a.library.UsageFilter = id }, kit.ButtonGhost).Compact(true).Size(28).Selected(a.library.UsageFilter == id).Render(cx))
+		filters.Child(teamSegmentedTab(cx, "usage-filter/"+id, usageProviderName(id), a.library.UsageFilter == id, func() { a.library.UsageFilter = id }))
 	}
 	root.Child(el.Div().Row().Items(el.Center).Gap(12).Child(filters, el.Div().Grow(), refresh.Render(cx)))
 	aggregate := summarizeUsage(a.library.Usage, a.library.UsageFilter, now)
@@ -123,6 +123,8 @@ func (a *app) usagePage(cx *el.Context) el.Element {
 				reset := "重置时间未知"
 				if w.ResetsAt > 0 {
 					reset = "重置于 " + time.Unix(w.ResetsAt, 0).Local().Format("01-02 15:04")
+				} else if percent == 0 {
+					reset = "满额可用"
 				}
 				windows.Child(el.Div().Grow().MinW(el.Dp(220)).Gap(8).Child(
 					el.Div().Row().Items(el.Center).Child(
@@ -203,6 +205,14 @@ func usageProviderName(id string) string {
 		return "Modu Code"
 	case "pi":
 		return "Pi"
+	case "grok":
+		return "Grok"
+	case "trae":
+		return "TRAE"
+	case "agy":
+		return "Antigravity CLI"
+	case "dsh":
+		return "DeepSeek Harness"
 	}
 	return id
 }

@@ -302,6 +302,7 @@ func TestDirectAgentTaskFullSandboxRequiresConfirmation(t *testing.T) {
 		t.Fatal(err)
 	}
 	settings.Security.AllowFullSandbox = true
+	settings.Security.ConfirmFullSandboxEveryRun = true
 	if _, err := app.UpdateSecuritySettings(ctx, settings.Security, settings.Revision); err != nil {
 		t.Fatal(err)
 	}
@@ -333,6 +334,7 @@ func TestFullSandboxRequiresGrantConfirmationAndBlocksResumeAfterDowngrade(t *te
 		t.Fatal(err)
 	}
 	settings.Security.AllowFullSandbox = true
+	settings.Security.ConfirmFullSandboxEveryRun = true
 	settings, err = app.UpdateSecuritySettings(ctx, settings.Security, settings.Revision)
 	if err != nil {
 		t.Fatal(err)
@@ -423,6 +425,7 @@ func TestGlobalDefaultFullSandboxRequiresConfirmation(t *testing.T) {
 		t.Fatal(err)
 	}
 	settings.Security.AllowFullSandbox = true
+	settings.Security.ConfirmFullSandboxEveryRun = true
 	settings, err = app.UpdateSecuritySettings(ctx, settings.Security, settings.Revision)
 	if err != nil {
 		t.Fatal(err)

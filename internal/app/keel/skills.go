@@ -29,23 +29,23 @@ type skillLibraryService interface {
 }
 
 type skillWorkspaceState struct {
-	api                                                                           skillLibraryService
-	Create, Confirm                                                               *kit.DialogView
-	Actions                                                                       *kit.MenuView
-	TargetMenus                                                                   map[string]*kit.MenuView
-	Debug                                                                         skillDebugState
+	api                                                                                                  skillLibraryService
+	Create, Confirm                                                                                      *kit.DialogView
+	Actions                                                                                              *kit.MenuView
+	TargetMenus                                                                                          map[string]*kit.MenuView
+	Debug                                                                                                skillDebugState
 	CreateName, CreateDescription, CreateError, Error, ListError, FileError, FailedFile, Busy, Pane, Tab string
 	ListVersion, FileVersion, TreeVersion                                                                uint64
 	Width, RailWidth, TreeWidth, DragX                                                                   float32
 	Visible, Maximized, TreeCollapsed, TreeManual                                                        bool
-	Tree                                                                          map[string][]skillmanager.SkillFileEntry
-	Expanded, DirectoryLoading                                                    map[string]bool
-	DirectoryVersions                                                             map[string]uint64
-	Buffers                                                                       map[string]*skillFileBuffer
-	Active                                                                        string
-	Targets                                                                       []skillmanager.SyncTarget
-	PreviewView                                                                   *skillMarkdownView
-	Preview                                                                       *markdown.Doc
+	Tree                                                                                                 map[string][]skillmanager.SkillFileEntry
+	Expanded, DirectoryLoading                                                                           map[string]bool
+	DirectoryVersions                                                                                    map[string]uint64
+	Buffers                                                                                              map[string]*skillFileBuffer
+	Active                                                                                               string
+	Targets                                                                                              []skillmanager.SyncTarget
+	PreviewView                                                                                          *skillMarkdownView
+	Preview                                                                                              *markdown.Doc
 }
 type skillFileBuffer struct {
 	File         skillmanager.SkillFileContent
@@ -372,7 +372,7 @@ func (a *app) skillsPage(cx *el.Context) el.Element {
 			iconAction(cx, "create-skill", "新建 Skill", "plus", a.showSkillCreate, false),
 		),
 	)
-	rail := el.Div().Role("complementary").Name("Skill 库").W(el.Dp(railWidth)).NoShrink().HFull().Bg(sidebarColor).Child(
+	rail := el.Div().Role("complementary").Name("Skill 库").W(el.Dp(railWidth)).NoShrink().HFull().Bg(mixColor(theme.Bg, sidebarColor, 0.55)).Child(
 		bar,
 		el.Div().Px(10).Pb(10).Child(cardRing(cardBorderColor, 9, el.Div().Bg(theme.Surface).Child(
 			field("skill-search", "搜索 Skill", &a.library.SkillSearch).Bg(theme.Surface).H(el.Dp(30)).MinH(el.Dp(30)).MaxH(el.Dp(30)).Py(0).Px(10).TextSize(12),
@@ -425,9 +425,12 @@ func (a *app) skillsPage(cx *el.Context) el.Element {
 		{"sync", "同步目标", func() { s.Pane = "sync"; s.Visible = false; a.loadSkills() }},
 	} {
 		t := tab
-		tabBar.Child(button(t.label, t.onSelect, kit.ButtonGhost).ID("skill-pane/" + t.id).Selected(activePane == t.id).Compact(true).Size(28).Render(cx))
+		tabBar.Child(teamSegmentedTab(cx, "skill-pane/"+t.id, t.label, activePane == t.id, t.onSelect))
 	}
-	topTabs := el.Div().Row().Items(el.Center).Px(padding).Py(10).NoShrink().Child(tabBar)
+	var topTabs el.Element
+	if len(a.library.Skills) > 0 || activePane != "skill" {
+		topTabs = el.Div().Row().Items(el.Center).Px(padding).Py(10).NoShrink().Child(tabBar)
+	}
 
 	var workspaceBody el.Element
 	switch activePane {
@@ -487,7 +490,7 @@ func (a *app) skillsPage(cx *el.Context) el.Element {
 			displayPath := "~/.onecatch/skills/" + doc.Name + "/SKILL.md"
 			footer := el.Div().Row().Items(el.Center).Px(headerPadding).Py(10).Bg(theme.Subtle).Child(
 				el.Text(displayPath).Mono().TextSize(11).TextColor(theme.Muted).MaxLines(1).Grow(),
-				el.Text(skillSize(doc.SizeBytes) + " · " + doc.UpdatedAt.Local().Format("2006/1/2 15:04")).TextSize(11).TextColor(theme.Muted).MaxLines(1),
+				el.Text(skillSize(doc.SizeBytes)+" · "+doc.UpdatedAt.Local().Format("2006/1/2 15:04")).TextSize(11).TextColor(theme.Muted).MaxLines(1),
 			)
 			content.Child(cardRing(cardBorderColor, 14, el.Div().Bg(theme.Surface).Child(
 				header,
@@ -506,7 +509,11 @@ func (a *app) skillsPage(cx *el.Context) el.Element {
 		detail.Child(content)
 		workspaceBody = detail
 	}
-	rightPane := el.Div().Grow().W(el.Dp(0)).HFull().Child(topTabs, el.Div().H(el.Dp(1)).WFull().Bg(seamColor), workspaceBody)
+	rightPane := el.Div().Grow().W(el.Dp(0)).HFull()
+	if topTabs != nil {
+		rightPane.Child(topTabs, el.Div().H(el.Dp(1)).WFull().Bg(seamColor))
+	}
+	rightPane.Child(workspaceBody)
 	return el.Div().Row().Grow().H(el.Dp(0)).Child(rail, a.skillResizeSeam("skill-rail", "调整 Skill 库宽度", &s.RailWidth, 196, 420, false), rightPane)
 }
 

@@ -92,6 +92,7 @@ type Request struct {
 	// previous Result reported.
 	ResumeSessionID string
 	// Set only by local project preparation, never by inspection or helpers.
+	agyProjectID     string
 	dshWorkspaceFile string
 	dshWeb           *dshWeb
 	// Environment is the complete environment inherited by the child process.

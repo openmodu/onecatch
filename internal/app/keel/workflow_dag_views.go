@@ -68,13 +68,13 @@ func (a *app) dagEditor(cx *el.Context) el.Element {
 		rounds = append(rounds, kit.SelectOption{Value: strconv.Itoa(n), Label: fmt.Sprintf("返工 %d 轮", n)})
 	}
 	back := dagAction(cx, "dag-back", "返回工作流", "chevron-left", false, false, func() { a.ui.WorkflowSource, a.ui.WorkflowFullscreen = false, false })
-	nameW := float32(168)
-	idW := float32(126)
-	roundsW := float32(122)
+	nameW := float32(164)
+	idW := float32(148)
+	roundsW := float32(124)
 	if veryNarrow {
-		nameW, idW, roundsW = 124, 96, 120
+		nameW, idW, roundsW = 124, 108, 120
 	} else if narrow {
-		nameW, idW, roundsW = 148, 112, 120
+		nameW, idW, roundsW = 148, 132, 122
 	}
 	nameInput := a.dagText("workflow-name", "工作流名称", &d.Name)
 	idInput := field("workflow-id", "ID", &d.ID).Mono().TextSize(11.5).H(el.Dp(32)).W(el.Dp(idW)).OnChange(func(string) { a.syncWorkflowDocument() })
@@ -89,14 +89,14 @@ func (a *app) dagEditor(cx *el.Context) el.Element {
 		if active {
 			fg, bg = theme.Text, theme.Surface
 		}
-		modeBar.Child(el.Div().ID("dag-mode/"+opt.id).Role("button").Name("视图 "+opt.label).Selected(active).Focusable(true).CursorPointer().
+		modeBar.Child(el.Div().ID("dag-mode/" + opt.id).Role("button").Name("视图 " + opt.label).Selected(active).Focusable(true).CursorPointer().
 			Px(10).H(el.Dp(26)).Rounded(6).Bg(bg).Center().OnClick(func() {
-				a.ui.DAG.ViewMode = opt.id
-				if opt.id == "source" {
-					// Give JSON editing full width by default; user can still toggle config drawer anytime.
-					a.ui.DAG.InspectorOpen = false
-				}
-			}).
+			a.ui.DAG.ViewMode = opt.id
+			if opt.id == "source" {
+				// Give JSON editing full width by default; user can still toggle config drawer anytime.
+				a.ui.DAG.InspectorOpen = false
+			}
+		}).
 			Child(el.Text(opt.label).TextSize(12).Medium().TextColor(fg)))
 	}
 	issueCount := len(a.ui.DAG.Validation)
@@ -160,7 +160,7 @@ func (a *app) dagEditor(cx *el.Context) el.Element {
 	// Floating bottom pill toolbar hugs its controls tightly, clear of the horizontal scrollbar.
 	viewport := el.Div().ID("dag-viewport").Grow().H(el.Dp(0)).WFull().Child(
 		el.Div().ID("dag-scroll").WFull().Grow().H(el.Dp(0)).ScrollX().ScrollY().Child(a.dagCanvas(cx)),
-		el.Div().Absolute().Left(12).Bottom(20).Child(a.dagCanvasToolbar(cx)),
+		el.Div().Absolute().Left(12).Bottom(26).Child(a.dagCanvasToolbar(cx)),
 	)
 	canvas := el.Div().ID("dag-canvas").Grow().W(el.Dp(0)).HFull().Child(
 		viewport,

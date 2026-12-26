@@ -1,6 +1,7 @@
 package keeldesktop
 
 import (
+	"fmt"
 	"image"
 	"io"
 	"os"
@@ -77,7 +78,10 @@ func (a *app) conversationAttachments(cx *el.Context, items []conversationAttach
 				preview = newAttachmentImagePreview(view, item.Path, name)
 				a.conversation.imagePreviews[key] = preview
 			}
-			card := el.Div().Gap(4).MaxW(el.Dp(176)).Child(view.Render(cx))
+			framed := el.Div().P(1).Rounded(9).Bg(cardBorderColor).Child(
+				el.Div().Rounded(8).Bg(theme.Bg).Child(view.Render(cx)),
+			)
+			card := el.Div().Gap(4).MaxW(el.Dp(178)).Child(framed)
 			if !compact {
 				card.Child(el.Text(name).TextSize(11).TextColor(theme.Muted).MaxLines(1))
 			}
@@ -90,6 +94,68 @@ func (a *app) conversationAttachments(cx *el.Context, items []conversationAttach
 		}
 	}
 	return row
+}
+
+// pendingInlineAttachments renders compact 28x28 framed square thumbnails (plus
+// overflow / file counts) inline inside a single-line queued message row so
+// multiple image-bearing queued follow-ups stay scannable without clipping.
+func (a *app) pendingInlineAttachments(cx *el.Context, items []conversationAttachment, id string) el.Element {
+	strip := el.Div().Row().Items(el.Center).Gap(4).NoShrink()
+	var images []conversationAttachment
+	fileCount := 0
+	for _, item := range items {
+		if item.isImage() {
+			images = append(images, item)
+		} else {
+			fileCount++
+		}
+	}
+	const maxThumbs = 2
+	for i, item := range images {
+		if i >= maxThumbs {
+			break
+		}
+		name := item.Name
+		if name == "" {
+			name = filepath.Base(item.Path)
+		}
+		if a.conversation.images == nil {
+			a.conversation.images = map[string]*kit.ImageView{}
+		}
+		key := id + "/" + item.Path
+		view := a.conversation.images[key]
+		if view == nil {
+			view = kit.Image(nil, name).Size(26, 26).Fit(kit.ImageCover).Rounded(5).
+				Fallback(el.ViewFunc(func(cx *el.Context) el.Element {
+					return el.Div().Size(el.Dp(26)).Center().Bg(theme.Subtle).Child(uiassets.Lucide(cx, "image", 13, theme.Muted))
+				})).Source(item.Path)
+			a.conversation.images[key] = view
+		}
+		if a.conversation.imagePreviews == nil {
+			a.conversation.imagePreviews = map[string]*attachmentImagePreview{}
+		}
+		preview := a.conversation.imagePreviews[key]
+		if preview == nil {
+			preview = newAttachmentImagePreview(view, item.Path, name)
+			a.conversation.imagePreviews[key] = preview
+		}
+		thumb := el.Div().NoShrink().P(1).Rounded(6).Bg(cardBorderColor).Child(
+			el.Div().Rounded(5).Bg(theme.Bg).Child(view.Render(cx)),
+		)
+		strip.Child(thumb, preview.render(cx))
+	}
+	if extra := len(images) - maxThumbs; extra > 0 {
+		strip.Child(el.Div().NoShrink().H(el.Dp(24)).Px(6).Rounded(6).Bg(theme.SubtleHover).Center().Child(
+			el.Text(fmt.Sprintf("+%d", extra)).TextSize(11).Medium().TextColor(theme.Muted),
+		))
+	}
+	if fileCount > 0 {
+		strip.Child(el.Div().NoShrink().Row().Items(el.Center).Gap(3).H(el.Dp(24)).Px(6).Rounded(6).Bg(theme.SubtleHover).Child(
+			uiassets.Lucide(cx, "paperclip", 12, theme.Muted),
+			el.Text(fmt.Sprintf("%d", fileCount)).TextSize(11).Medium().TextColor(theme.Muted),
+		))
+	}
+	return strip
 }
 
 type attachmentImagePreview struct {

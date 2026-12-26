@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	domaintasks "github.com/openmodu/onecatch/internal/domain/tasks"
@@ -458,10 +459,29 @@ func (s *Usecase) executeStep(ctx context.Context, task domaintasks.Task, worksp
 	}
 
 	collector := s.newRuntimeCollector(run.ID, stepRun.ID, previousContextTokens)
+	var startedMu sync.Mutex
+	var startedSession string
+	baseSink := collector.Sink()
+	stepSink := func(event agentrun.Event) {
+		if event.Kind == agentrun.KindStarted {
+			if id := strings.TrimSpace(event.Text); id != "" {
+				startedMu.Lock()
+				if startedSession == "" {
+					startedSession = id
+					if stepRun.SessionIDAfter == "" {
+						stepRun.SessionIDAfter = id
+						_ = s.workflows.SaveStepRun(context.Background(), stepRun)
+					}
+				}
+				startedMu.Unlock()
+			}
+		}
+		baseSink(event)
+	}
 	var result agentrun.Result
 	var err error
 	if step.Kind == domainworkflows.StepCommand {
-		result, err = s.runCommand(ctx, definition, step, workspace, run, collector.Sink())
+		result, err = s.runCommand(ctx, definition, step, workspace, run, stepSink)
 	} else {
 		effort := step.ReasoningEffort
 		if effort == "" {
@@ -475,11 +495,16 @@ func (s *Usecase) executeStep(ctx context.Context, task domaintasks.Task, worksp
 		}
 		prompt, images := composeStepInput(task, definition, step, run, delivered)
 		request := agentrun.Request{TeamProfile: isTeam, RunID: run.ID, StepRunID: stepRun.ID, Runtime: agentrun.Runtime(step.Runtime), Workspace: workspace.Path, Prompt: prompt, LocalImages: images, ThreadTitle: formatWorkflowThreadTitle(task, definition, step), Model: step.Model, ReasoningEffort: effort, ServiceTier: resolvedServiceTier(run, step.Runtime), MaxContextWindow: resolvedMaxContextWindow(run, step.Runtime), Provider: resolvedRuntimeProvider(run, step.Runtime), Sandbox: sandbox, DisallowedTools: disallowed, ResumeSessionID: resumeSessionID, EnvironmentAllowlist: resolvedEnvironmentAllowlist(run, step.Runtime), InterruptGrace: time.Duration(run.InterruptGraceSeconds) * time.Second, RuntimeDefaultsResolved: true, Remote: workspaceRemoteTarget(workspace)}
-		result, err = s.dispatchStep(ctx, definition, step, workspace.ID, request, collector.Sink())
+		result, err = s.dispatchStep(ctx, definition, step, workspace.ID, request, stepSink)
 	}
 	if streamErr := collector.Close(); streamErr != nil && err == nil {
 		err = collectorError(streamErr)
 	}
+	startedMu.Lock()
+	if result.SessionID == "" && startedSession != "" {
+		result.SessionID = startedSession
+	}
+	startedMu.Unlock()
 	stepRun.SessionIDAfter = result.SessionID
 	out := stepResult{step: step, sessionID: result.SessionID}
 

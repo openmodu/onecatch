@@ -121,7 +121,7 @@ func Defaults() Settings {
 			MaxReworkRounds: 3, MaxConsecutiveFailures: 3, StepTimeoutSeconds: 1800,
 			MaxConcurrency: 4, InterruptGraceSeconds: 10, DefaultSandbox: "workspace-write",
 		},
-		Security: SecuritySettings{ConfirmFullSandboxEveryRun: true},
+		Security: SecuritySettings{ConfirmFullSandboxEveryRun: false},
 		Storage: StorageSettings{
 			CompletedRunRetentionDays: 0, LogLevel: "info", LogMaxSizeMB: 20, LogMaxBackups: 5, LogMaxAgeDays: 14,
 		},

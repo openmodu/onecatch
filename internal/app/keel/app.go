@@ -808,6 +808,7 @@ func (a *app) sendWithMode(steer bool) {
 			a.fail(err)
 			if task.ID != "" && existing == "" {
 				a.taskID, a.task = task.ID, &task
+				a.prompt = ""
 				a.clearAttachments()
 				a.loadContextGit()
 				a.transcript.detail(desktopservice.RunDetail{Task: task})
@@ -824,8 +825,14 @@ func (a *app) sendWithMode(steer bool) {
 					a.startWithLoop(task.ID, token, loop)
 				}
 			}
-			if preview.RequiresFullSandboxConfirmation {
+			// If the user already explicitly selected full access in the single-agent
+			// composer (with its red warning pill), honor that explicit choice without
+			// interrupting with a redundant confirmation dialog.
+			explicitComposerFull := existing == "" && input.WorkflowID == "single_agent" && input.Sandbox == "full"
+			if preview.RequiresFullSandboxConfirmation && !explicitComposerFull {
 				a.confirmation.Confirm("允许完全访问？", "此任务将允许 Agent 访问工作区以外的文件并执行命令。", func() { start(preview.ConfirmationToken) })
+			} else if preview.RequiresFullSandboxConfirmation {
+				start(preview.ConfirmationToken)
 			} else {
 				start("")
 			}

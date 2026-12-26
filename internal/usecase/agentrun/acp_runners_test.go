@@ -22,6 +22,11 @@ func TestLocalACPAdapters(t *testing.T) {
 			home, ws := t.TempDir(), t.TempDir()
 			stub := filepath.Join(home, "stub")
 			script := `#!/bin/sh
+if [ "$1" = "--project" ]; then
+ echo "$*" >> "$HOME/precreate"
+ echo '{"event":"init","conversation_id":"s"}'
+ exit 0
+fi
 echo "$*:$DSH_PERMISSION_MODE" > "$HOME/args"
 while IFS= read -r frame;do
  printf '%s\n' "$frame" >> "$HOME/log"
@@ -63,13 +68,24 @@ done
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			for _, method := range []string{"session/new", "session/resume"} {
+			methods := []string{"session/new", "session/resume"}
+			if rt == RuntimeAgy {
+				methods = []string{"session/resume", "session/resume"}
+			}
+			for turn, method := range methods {
 				var snapshots []Usage
+				var started int
 				result, err := engine.Run(ctx, req, func(e Event) {
+					if e.Kind == KindStarted {
+						started++
+					}
 					if e.Kind == KindUsage && e.Usage != nil {
 						snapshots = append(snapshots, *e.Usage)
 					}
 				})
+				if started != 1 {
+					t.Fatalf("turn %d started events = %d, want 1", turn, started)
+				}
 				if rt == RuntimeAgy {
 					live := Usage{InputTokens: 60, CachedInputTokens: 10, OutputTokens: 6, ReasoningOutputTokens: 4}
 					final := Usage{InputTokens: 105, CachedInputTokens: 20, CacheCreationInputTokens: 5, OutputTokens: 9, ReasoningOutputTokens: 7}
@@ -122,6 +138,11 @@ done
 				}
 			}
 			if rt == RuntimeAgy {
+				precreated, _ := os.ReadFile(filepath.Join(home, "precreate"))
+				lines := strings.Split(strings.TrimSpace(string(precreated)), "\n")
+				if len(lines) != 1 || !strings.Contains(lines[0], "--project ") || !strings.Contains(lines[0], "--input-format stream-json") {
+					t.Fatalf("expected exactly one agy project pre-creation, got %q", string(precreated))
+				}
 				req.Model = "invalid"
 				req.Sandbox = SandboxFull
 				if _, err := engine.Run(ctx, req, nil); err == nil || !strings.Contains(err.Error(), "bad model") {
@@ -249,5 +270,274 @@ done
 	raw, _ := os.ReadFile(filepath.Join(dir, "frames"))
 	if !errors.Is(err, ErrDshSessionBusy) || strings.Count(string(raw), "session/resume") != 1 || strings.Contains(string(raw), "session/new") || strings.Contains(string(raw), "session/prompt") {
 		t.Fatalf("%v %s", err, raw)
+	}
+}
+
+func TestACPToolClassificationOutputsDiffsAndPlan(t *testing.T) {
+	c := acpClient{
+		launch: NewAgyRunner("").launch,
+		now:    time.Now,
+		tools:  make(map[string]acpTool),
+	}
+	var events []Event
+	sink := func(e Event) { events = append(events, e) }
+
+	// 1. Read tool with "File ..." title and locations.
+	c.handleNotification(acpEnvelope{Method: "session/update", Params: json.RawMessage(`{"update":{"sessionUpdate":"tool_call","toolCallId":"r1","title":"File internal/app/keel/usage.go","kind":"read","locations":[{"path":"internal/app/keel/usage.go"}]}}`)}, "", sink)
+	c.handleNotification(acpEnvelope{Method: "session/update", Params: json.RawMessage(`{"update":{"sessionUpdate":"tool_call_update","toolCallId":"r1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"package keeldesktop"}}]}}`)}, "", sink)
+
+	// 2. Non-command tool ("other") with no output must not echo its title as result.
+	c.handleNotification(acpEnvelope{Method: "session/update", Params: json.RawMessage(`{"update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Run update_steps","kind":"other","rawInput":{"steps":[{"title":"Step 1","status":"in_progress"}]}}}`)}, "", sink)
+	c.handleNotification(acpEnvelope{Method: "session/update", Params: json.RawMessage(`{"update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed","rawOutput":{"output":"OK"}}}`)}, "", sink)
+
+	// 3. Edit tool carrying Target/Replacement in rawInput synthesizes a unified diff.
+	c.handleNotification(acpEnvelope{Method: "session/update", Params: json.RawMessage(`{"update":{"sessionUpdate":"tool_call","toolCallId":"e1","title":"File a.go","kind":"edit","rawInput":{"Path":"a.go","Target":"oldLine","Replacement":"newLine"},"locations":[{"path":"a.go"}]}}`)}, "", sink)
+	c.handleNotification(acpEnvelope{Method: "session/update", Params: json.RawMessage(`{"update":{"sessionUpdate":"tool_call_update","toolCallId":"e1","status":"completed"}}`)}, "", sink)
+
+	// 4. Plan update renders as a readable markdown checklist instead of raw JSON.
+	c.handleNotification(acpEnvelope{Method: "session/update", Params: json.RawMessage(`{"update":{"sessionUpdate":"plan","entries":[{"content":"Inspect code","status":"completed"},{"content":"Apply fix","status":"in_progress"},{"content":"Run tests","status":"pending"}]}}`)}, "", sink)
+
+	var toolUses, toolResults []string
+	var fileChanges []FileChange
+	var planText string
+	for _, ev := range events {
+		switch ev.Kind {
+		case KindToolUse:
+			toolUses = append(toolUses, ev.Text)
+		case KindToolResult:
+			toolResults = append(toolResults, ev.Text)
+		case KindFileChange:
+			fileChanges = append(fileChanges, ev.FileChanges...)
+		case KindReasoning:
+			planText = ev.Text
+		}
+	}
+	if len(toolUses) != 3 {
+		t.Fatalf("tool uses = %v", toolUses)
+	}
+	if !strings.HasPrefix(toolUses[0], "Read ") || !strings.Contains(toolUses[0], "internal/app/keel/usage.go") {
+		t.Fatalf("read tool not classified: %q", toolUses[0])
+	}
+	if !strings.HasPrefix(toolUses[1], "Tool ") || !strings.Contains(toolUses[1], "Run update_steps") {
+		t.Fatalf("other tool not classified: %q", toolUses[1])
+	}
+	if !strings.HasPrefix(toolUses[2], "Edit ") {
+		t.Fatalf("edit tool not classified: %q", toolUses[2])
+	}
+	if len(toolResults) != 3 || toolResults[0] != "package keeldesktop" || toolResults[1] != "OK" || toolResults[2] != "" {
+		t.Fatalf("tool results = %#v", toolResults)
+	}
+	if len(fileChanges) == 0 || !strings.Contains(fileChanges[0].Diff, "-oldLine") || !strings.Contains(fileChanges[0].Diff, "+newLine") {
+		t.Fatalf("synthesized file change diff missing: %+v", fileChanges)
+	}
+	wantPlan := "- [x] Inspect code\n- [~] Apply fix\n- [ ] Run tests"
+	if planText != wantPlan {
+		t.Fatalf("plan text = %q, want %q", planText, wantPlan)
+	}
+}
+
+func TestAgyProjectSessionPrecreationIsIdempotent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fixture")
+	}
+	home, ws := t.TempDir(), t.TempDir()
+	wsResolved, err := filepath.EvalSymlinks(ws)
+	if err != nil {
+		wsResolved = ws
+	}
+	// Pre-seed an existing Antigravity project JSON (like one created by the
+	// Antigravity Desktop App) so OneCatch must reuse its exact UUID.
+	projectsDir := filepath.Join(home, ".gemini", "config", "projects")
+	if err := os.MkdirAll(projectsDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const existingProjectID = "6838ffb0-23fa-454f-a735-f042014de817"
+	existingProject := `{"id":"` + existingProjectID + `","name":"onecatch","projectResources":{"resources":[{"gitFolder":{"folderUri":"file://` + filepath.ToSlash(wsResolved) + `"}}]}}`
+	if err := os.WriteFile(filepath.Join(projectsDir, existingProjectID+".json"), []byte(existingProject), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	stub := filepath.Join(home, "agy")
+	script := `#!/bin/sh
+if [ "$1" = "--project" ]; then
+ echo "$*" >> "$HOME/precreate"
+ echo '{"event":"init","conversation_id":"agy-proj-1"}'
+ exit 0
+fi
+while IFS= read -r frame; do
+ printf '%s\n' "$frame" >> "$HOME/acp.log"
+ case "$frame" in
+ *'"method":"initialize"'*) echo '{"id":1,"result":{"protocolVersion":1}}';;
+ *'"method":"session/resume"'*) echo '{"id":2,"result":{"sessionId":"agy-proj-1"}}';;
+ *'"method":"session/set_config_option"'*)
+   case "$frame" in
+   *'"value":"bad-model"'*) echo '{"id":4,"error":{"code":-32602,"message":"bad model"}}';;
+   *'"id":4,'*) echo '{"id":4,"result":{}}';;
+   *'"id":5,'*) echo '{"id":5,"result":{}}';;
+   esac;;
+ *'"method":"session/prompt"'*)
+   echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"DONE"}}}}'
+   echo '{"id":3,"result":{"stopReason":"end_turn"}}';;
+ esac
+done
+`
+	if err := os.WriteFile(stub, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	engine := NewEngine(Config{Binaries: map[string]string{string(RuntimeAgy): stub}})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	// 1. Read-only sandbox must fail BEFORE pre-creating any conversation.
+	if _, err := engine.Run(ctx, Request{
+		Runtime: RuntimeAgy, Workspace: ws, Environment: []string{"HOME=" + home},
+		Sandbox: SandboxReadOnly, Prompt: "should fail before create",
+	}, nil); err == nil {
+		t.Fatal("expected read-only sandbox error")
+	}
+	if _, err := os.Stat(filepath.Join(home, "precreate")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("read-only run should not pre-create session, err=%v", err)
+	}
+
+	// 2. First attempt fails during config option setup, but still returns and
+	// emits the pre-created session ID so retries stay idempotent.
+	var startedIDs []string
+	res1, err := engine.Run(ctx, Request{
+		Runtime: RuntimeAgy, Workspace: ws, Environment: []string{"HOME=" + home},
+		Sandbox: SandboxFull, Model: "bad-model", Prompt: "turn 1",
+	}, func(e Event) {
+		if e.Kind == KindStarted {
+			startedIDs = append(startedIDs, e.Text)
+		}
+	})
+	if err == nil || !strings.Contains(err.Error(), "bad model") {
+		t.Fatalf("expected bad model error, got %v", err)
+	}
+	if res1.SessionID != "agy-proj-1" {
+		t.Fatalf("failed first attempt lost session id: %+v", res1)
+	}
+	if len(startedIDs) != 1 || startedIDs[0] != "agy-proj-1" {
+		t.Fatalf("started events = %v, want [agy-proj-1]", startedIDs)
+	}
+
+	// 3. Retry using the returned session ID must NOT allocate a second session.
+	res2, err := engine.Run(ctx, Request{
+		Runtime: RuntimeAgy, Workspace: ws, Environment: []string{"HOME=" + home},
+		Sandbox: SandboxFull, Model: "good-model", ResumeSessionID: res1.SessionID, Prompt: "turn 1 retry",
+	}, nil)
+	if err != nil || !res2.Succeeded || res2.SessionID != "agy-proj-1" || res2.FinalMessage != "DONE" {
+		t.Fatalf("retry result = %+v, err = %v", res2, err)
+	}
+
+	precreateRaw, err := os.ReadFile(filepath.Join(home, "precreate"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	precreateLines := strings.Split(strings.TrimSpace(string(precreateRaw)), "\n")
+	if len(precreateLines) != 1 {
+		t.Fatalf("expected exactly 1 pre-creation, got %d: %s", len(precreateLines), precreateRaw)
+	}
+	if !strings.Contains(precreateLines[0], "--project "+existingProjectID) || !strings.Contains(precreateLines[0], "--dangerously-skip-permissions") {
+		t.Fatalf("unexpected pre-create args: %s", precreateLines[0])
+	}
+	entries, err := os.ReadDir(projectsDir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("expected existing project json to be reused without duplicates, got %v %v", entries, err)
+	}
+}
+
+func TestAgyProjectSessionFallsBackWhenFlagsUnsupported(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fixture")
+	}
+	home, ws := t.TempDir(), t.TempDir()
+	stub := filepath.Join(home, "agy")
+	script := `#!/bin/sh
+if [ "$1" = "--project" ]; then
+ echo "flags provided but not defined: -input-format" >&2
+ exit 2
+fi
+while IFS= read -r frame; do
+ case "$frame" in
+ *'"method":"initialize"'*) echo '{"id":1,"result":{"protocolVersion":1}}';;
+ *'"method":"session/new"'*) echo '{"id":2,"result":{"sessionId":"fallback-s"}}';;
+ *'"method":"session/set_config_option"'*) echo '{"id":4,"result":{}}';;
+ *'"method":"session/prompt"'*)
+   echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"OK"}}}}'
+   echo '{"id":3,"result":{"stopReason":"end_turn"}}';;
+ esac
+done
+`
+	if err := os.WriteFile(stub, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	engine := NewEngine(Config{Binaries: map[string]string{string(RuntimeAgy): stub}})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	res, err := engine.Run(ctx, Request{
+		Runtime: RuntimeAgy, Workspace: ws, Environment: []string{"HOME=" + home},
+		Sandbox: SandboxWorkspaceWrite, Prompt: "hello",
+	}, nil)
+	if err != nil || !res.Succeeded || res.SessionID != "fallback-s" || res.FinalMessage != "OK" {
+		t.Fatalf("fallback result = %+v, err = %v", res, err)
+	}
+}
+
+func TestACPMessageAndReasoningStreamsSplitAcrossTools(t *testing.T) {
+	clock := time.Date(2026, 12, 26, 21, 29, 0, 0, time.UTC)
+	c := acpClient{
+		launch: NewAgyRunner("").launch,
+		now: func() time.Time {
+			clock = clock.Add(time.Second)
+			return clock
+		},
+		tools: make(map[string]acpTool),
+	}
+	var events []Event
+	sink := func(e Event) { events = append(events, e) }
+
+	// Turn sequence: thought 1 -> intermediate message -> tool call -> thought 2 -> final reply.
+	c.handleNotification(acpEnvelope{Method: "session/update", Params: json.RawMessage(`{"update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Think 1"}}}`)}, "", sink)
+	c.handleNotification(acpEnvelope{Method: "session/update", Params: json.RawMessage(`{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Waiting for tests..."}}}`)}, "", sink)
+	c.handleNotification(acpEnvelope{Method: "session/update", Params: json.RawMessage(`{"update":{"sessionUpdate":"tool_call","toolCallId":"cmd-1","title":"Run git status","kind":"execute","rawInput":{"CommandLine":"git status --short"}}}`)}, "", sink)
+	c.handleNotification(acpEnvelope{Method: "session/update", Params: json.RawMessage(`{"update":{"sessionUpdate":"tool_call_update","toolCallId":"cmd-1","status":"completed","rawOutput":{"output":"clean"}}}`)}, "", sink)
+	c.handleNotification(acpEnvelope{Method: "session/update", Params: json.RawMessage(`{"update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Think 2"}}}`)}, "", sink)
+	c.handleNotification(acpEnvelope{Method: "session/update", Params: json.RawMessage(`{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"All done."}}}`)}, "", sink)
+	c.finishTurn("end_turn", "", "", sink)
+
+	var msgStreams, reasonStreams []string
+	var msgEndCount, reasonEndCount int
+	var toolAt, finalMsgAt time.Time
+	for _, ev := range events {
+		switch {
+		case ev.Kind == KindMessage && ev.Phase == StreamDelta:
+			msgStreams = append(msgStreams, ev.StreamID)
+			if ev.Text == "All done." {
+				finalMsgAt = ev.At
+			}
+		case ev.Kind == KindMessage && ev.Phase == StreamEnd:
+			msgEndCount++
+		case ev.Kind == KindReasoning && ev.Phase == StreamDelta:
+			reasonStreams = append(reasonStreams, ev.StreamID)
+		case ev.Kind == KindReasoning && ev.Phase == StreamEnd:
+			reasonEndCount++
+		case ev.Kind == KindToolUse:
+			toolAt = ev.At
+		}
+	}
+	if len(msgStreams) != 2 || msgStreams[0] != "agy-message-1" || msgStreams[1] != "agy-message-2" {
+		t.Fatalf("message streams = %v, want [agy-message-1 agy-message-2]", msgStreams)
+	}
+	if len(reasonStreams) != 2 || reasonStreams[0] != "agy-reasoning-1" || reasonStreams[1] != "agy-reasoning-2" {
+		t.Fatalf("reasoning streams = %v, want [agy-reasoning-1 agy-reasoning-2]", reasonStreams)
+	}
+	if msgEndCount != 2 || reasonEndCount != 2 {
+		t.Fatalf("stream ends: msg=%d reasoning=%d, want 2 each", msgEndCount, reasonEndCount)
+	}
+	if !finalMsgAt.After(toolAt) {
+		t.Fatalf("final message at %v must come after tool at %v", finalMsgAt, toolAt)
+	}
+	if got := c.result().FinalMessage; got != "All done." {
+		t.Fatalf("FinalMessage = %q, want %q", got, "All done.")
 	}
 }

@@ -75,6 +75,23 @@ func teamSegmentedBar() *el.DivEl {
 	return el.Div().Row().Items(el.Center).Gap(2).P(3).Rounded(9).Bg(theme.Subtle).NoShrink()
 }
 
+func teamSegmentedTab(cx *el.Context, id, label string, selected bool, onClick func()) el.Element {
+	fg, bg := theme.Muted, color.NRGBA{}
+	if selected {
+		fg, bg = theme.Text, theme.Surface
+	}
+	btn := el.Div().ID(id).Role("button").Name(uiText(label)).Selected(selected).Focusable(true).CursorPointer().
+		Px(10).H(el.Dp(26)).Rounded(6).Bg(bg).Center().NoShrink().
+		OnClick(onClick).
+		Hover(func(s *el.Style) {
+			if !selected {
+				s.Bg(theme.SubtleHover)
+			}
+		}).FocusStyle(neutralFocus).
+		Child(el.Text(uiText(label)).TextSize(12).Medium().TextColor(fg).MaxLines(1))
+	return btn
+}
+
 func teamCadenceLabel(minutes int) string {
 	switch minutes {
 	case 0:
@@ -627,8 +644,8 @@ func (a *app) teamPage(cx *el.Context) el.Element {
 	switch a.team.view {
 	case "job":
 		return a.teamJobPage(cx)
-	case "settings", "memory":
-		return a.teamSettingsPage(cx)
+	case "memory":
+		return a.teamMemoryPage(cx)
 	case "pending":
 		return a.teamPendingPage(cx)
 	case "tasks":
@@ -1165,8 +1182,8 @@ func (a *app) teamDecisionCard(cx *el.Context, d domain.Decision) el.Element {
 				uiassets.Lucide(cx, "check", 11, theme.OnColor),
 			)
 		} else {
-			box = el.Div().Size(el.Dp(16)).P(1).Rounded(4).Bg(cardBorderColor).NoShrink().Child(
-				el.Div().WFull().HFull().Rounded(3).Bg(theme.Surface),
+			box = el.Div().Size(el.Dp(16)).P(1).Rounded(4).Bg(mixColor(theme.Muted, cardBorderColor, 0.72)).NoShrink().Child(
+				el.Div().WFull().HFull().Rounded(3).Bg(theme.Bg),
 			)
 		}
 		stateText, stateBg, stateFg := "未开启 · 仅提交决定", theme.Subtle, theme.Muted
@@ -1177,7 +1194,7 @@ func (a *app) teamDecisionCard(cx *el.Context, d domain.Decision) el.Element {
 			rowBg = mixColor(warnColor, theme.Surface, 0.08)
 			labelText = "提交决定时将附带本次临时硬门控解锁（合并/推送/发布）"
 		}
-		toggleRow := el.Div().ID("team-decision-unlock/" + d.ID).Role("checkbox").Name(labelText).Selected(unlocked).Focusable(true).CursorPointer().
+		toggleRow := el.Div().ID("team-decision-unlock/"+d.ID).Role("checkbox").Name(labelText).Selected(unlocked).Focusable(true).CursorPointer().
 			Row().Wrap().Items(el.Center).Gap(8).Px(10).Py(7).Rounded(8).Bg(rowBg).
 			OnClick(func() { a.team.unlockGate[d.ID] = !unlocked }).
 			Hover(func(st *el.Style) { st.Bg(theme.SubtleHover) }).FocusStyle(neutralFocus).
@@ -1379,7 +1396,7 @@ func (a *app) teamTasksPage(cx *el.Context) el.Element {
 		{"completed", "已完成"},
 	} {
 		id := tab.id
-		tabs.Child(button(tab.label, func() { s.filter = id }, kit.ButtonGhost).Selected(s.filter == id).Compact(true).Size(28).Render(cx))
+		tabs.Child(teamSegmentedTab(cx, "team-filter/"+id, tab.label, s.filter == id, func() { s.filter = id }))
 	}
 	topRow := el.Div().Row().Wrap().Items(el.Center).Gap(10).Child(
 		tabs,
@@ -1486,12 +1503,13 @@ func (a *app) teamJobCard(cx *el.Context, j domain.Job) el.Element {
 		teamStatusPill(teamStatus(j), teamStatusTone(j)),
 	))
 	cadence := cadenceLabel(j)
-	meta := el.Div().Row().Wrap().Items(el.Center).Gap(8).Child(
-		el.Div().Px(7).Py(2).Rounded(5).Bg(theme.Subtle).Child(
-			el.Text(a.teamWorkspaceName(j.WorkspaceID)).TextSize(11).TextColor(theme.Muted),
-		),
-		el.Text(fmt.Sprintf("%s · 已派发 %d 轮", cadence, j.Runs)).TextSize(12).TextColor(theme.Muted),
-	)
+	meta := el.Div().Row().Wrap().Items(el.Center).Gap(8)
+	if ws := strings.TrimSpace(a.teamWorkspaceName(j.WorkspaceID)); ws != "" {
+		meta.Child(el.Div().Px(7).Py(2).Rounded(5).Bg(theme.Subtle).Child(
+			el.Text(ws).TextSize(11).TextColor(theme.Muted),
+		))
+	}
+	meta.Child(el.Text(fmt.Sprintf("%s · 已派发 %d 轮", cadence, j.Runs)).TextSize(12).TextColor(theme.Muted))
 	if j.Enabled && (j.Status == "scheduled" || j.Status == "completed" && j.IntervalMinutes > 0) {
 		meta.Child(el.Text("· 下次执行 " + j.NextRun.Local().Format("01-02 15:04")).TextSize(12).TextColor(theme.Muted))
 	}
@@ -1627,10 +1645,15 @@ func (a *app) selectTeamPage(id string) {
 		a.team.view = "tasks"
 		a.team.filter = ""
 	case "routine":
-		a.showTeamSettings("settings")
-		a.team.settings.SetValue("例行任务")
-	case "settings", "memory":
-		a.showTeamSettings(id)
+		a.openSettingsSection("team-routines")
+		return
+	case "settings":
+		a.openSettingsSection("team-members")
+		return
+	case "memory":
+		a.team.view = "memory"
+		a.team.manage.policy = nil
+		a.syncTeamPickers()
 	case "job", "pending":
 		a.team.view = id
 		if id == "job" {

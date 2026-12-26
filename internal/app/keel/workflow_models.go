@@ -144,10 +144,10 @@ func (a *app) workflowModelPicker(cx *el.Context, index int) el.Element {
 		box.Child(el.Text(message).TextSize(11).TextColor(fg))
 	}
 	if key.worker == "local" {
-		refresh := button("刷新模型", func() {
+		refresh := iconButton("刷新模型", func() {
 			delete(a.ui.DAG.Models, key)
 			a.loadWorkflowModels(key)
-		}, kit.ButtonGhost).ID("dag-model-refresh/" + step.ID).Size(28).Compact(true)
+		}, kit.ButtonSecondary, kit.IconRetry).ID("dag-model-refresh/" + step.ID).Size(28).Compact(true)
 		refresh.SetDisabled(catalog != nil && catalog.loading)
 		box.Child(el.Div().Row().Justify(el.End).Child(refresh.Render(cx)))
 	}

@@ -90,13 +90,18 @@ type acpClient struct {
 	// a permission response may be written while a prompt request is in flight.
 	writeMu sync.Mutex
 
-	sessionID    string
-	finalMessage strings.Builder
-	usage        Usage
-	context      ContextUsage
-	usageSeen    bool
-	succeeded    bool
-	completed    bool
+	sessionID           string
+	finalMessage        string
+	messageStreamSeq    int
+	messageStreamOpen   bool
+	messageSegment      strings.Builder
+	reasoningStreamSeq  int
+	reasoningStreamOpen bool
+	usage               Usage
+	context             ContextUsage
+	usageSeen           bool
+	succeeded           bool
+	completed           bool
 
 	// Dsh sends only a toolCallId when requesting permission.
 	tools       map[string]acpTool
@@ -128,9 +133,9 @@ type acpUpdate struct {
 	Kind       string          `json:"kind,omitempty"`
 	Status     string          `json:"status,omitempty"`
 	RawInput   json.RawMessage `json:"rawInput,omitempty"`
-	Locations  []struct {
-		Path string `json:"path"`
-	} `json:"locations,omitempty"`
+	RawOutput  json.RawMessage `json:"rawOutput,omitempty"`
+	Locations  []acpLocation   `json:"locations,omitempty"`
+	Entries    []acpPlanEntry  `json:"entries,omitempty"`
 	// StopReason and AgentResult appear on the harness's turn-completion
 	// update. Grok spells them snake_case on its proprietary notification.
 	StopReason  string `json:"stop_reason,omitempty"`
@@ -138,11 +143,24 @@ type acpUpdate struct {
 	Message     string `json:"message,omitempty"`
 }
 
+type acpLocation struct {
+	Path string `json:"path"`
+	Line int    `json:"line,omitempty"`
+}
+
+type acpPlanEntry struct {
+	Content  string `json:"content"`
+	Status   string `json:"status,omitempty"`
+	Priority string `json:"priority,omitempty"`
+}
+
 type acpTool struct {
 	ToolCallID string          `json:"toolCallId"`
 	Title      string          `json:"title"`
 	Kind       string          `json:"kind"`
 	RawInput   json.RawMessage `json:"rawInput"`
+	Locations  []acpLocation   `json:"locations,omitempty"`
+	Output     string          `json:"-"`
 }
 
 // acpPermissionOption is one choice the agent offers for a blocked tool call.
@@ -227,6 +245,15 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 		remote:  remote,
 		tools:   make(map[string]acpTool),
 	}
+	cancelDone := make(chan struct{})
+	defer close(cancelDone)
+	go func() {
+		select {
+		case <-ctx.Done():
+			client.sendCancel()
+		case <-cancelDone:
+		}
+	}()
 	capabilities := map[string]any{
 		"fs":       map[string]bool{"readTextFile": false, "writeTextFile": false},
 		"terminal": false,
@@ -326,13 +353,13 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 		id := acpResponseID(envelope.ID)
 		if !sessionOpened && nextOption > 0 && id == acpIDFirstOption+nextOption-1 {
 			if len(envelope.Error) > 0 {
-				return Result{}, fmt.Errorf("configure %s %s: %s", launch.displayName, command.options[nextOption-1].id, acpErrorText(envelope.Error))
+				return client.result(), fmt.Errorf("configure %s %s: %s", launch.displayName, command.options[nextOption-1].id, acpErrorText(envelope.Error))
 			}
 			if launch.inspect != nil && nextOption == len(command.options) {
 				return Result{}, launch.inspect(envelope.Result)
 			}
 			if err := advance(); err != nil {
-				return Result{}, err
+				return client.result(), err
 			}
 			continue
 		}
@@ -409,7 +436,7 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 				return Result{}, launch.inspect(envelope.Result)
 			}
 			if err := advance(); err != nil {
-				return Result{}, err
+				return client.result(), err
 			}
 		case acpIDPrompt:
 			if len(envelope.Error) > 0 {
@@ -442,7 +469,7 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 		return client.result(), ctx.Err()
 	}
 	if !sessionOpened {
-		return Result{}, fmt.Errorf("%s ended before its session opened%s", launch.displayName, stderr.tail())
+		return client.result(), fmt.Errorf("%s ended before its session opened%s", launch.displayName, stderr.tail())
 	}
 	return client.result(), fmt.Errorf("%s ended before the turn completed%s", launch.displayName, stderr.tail())
 }
@@ -451,6 +478,21 @@ func (c *acpClient) send(payload any) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	return c.encoder.Encode(payload)
+}
+
+func (c *acpClient) sendCancel() {
+	c.writeMu.Lock()
+	sessionID, completed := c.sessionID, c.completed
+	if sessionID == "" || completed {
+		c.writeMu.Unlock()
+		return
+	}
+	_ = c.encoder.Encode(map[string]any{
+		"jsonrpc": "2.0",
+		"method":  "session/cancel",
+		"params":  map[string]string{"sessionId": sessionID},
+	})
+	c.writeMu.Unlock()
 }
 
 // handleNotification translates one agent-initiated notification. Methods
@@ -473,50 +515,97 @@ func (c *acpClient) handleNotification(envelope acpEnvelope, line string, sink S
 	update := params.Update
 	at := c.now()
 	switch update.SessionUpdate {
-	case "agent_message_chunk", "tool_call", "tool_call_update":
+	case "agent_message_chunk":
+		c.closeReasoningStream(at, sink)
+		if emitImageBlocks(update.Content, at, sink) {
+			c.closeMessageStream(at, sink)
+			line = ""
+		}
+		text := acpContentText(update)
+		if text == "" {
+			return
+		}
+		if !c.messageStreamOpen {
+			c.messageStreamSeq++
+			c.messageStreamOpen = true
+			c.messageSegment.Reset()
+		}
+		c.messageSegment.WriteString(text)
+		if strings.TrimSpace(c.messageSegment.String()) != "" {
+			c.finalMessage = c.messageSegment.String()
+		}
+		sink(Event{Kind: KindMessage, Text: text, StreamID: c.messageStreamID(), Phase: StreamDelta, Raw: line, At: at})
+	case "agent_thought_chunk":
+		c.closeMessageStream(at, sink)
+		text := acpContentText(update)
+		if text == "" {
+			return
+		}
+		if !c.reasoningStreamOpen {
+			c.reasoningStreamSeq++
+			c.reasoningStreamOpen = true
+		}
+		sink(Event{Kind: KindReasoning, Text: text, StreamID: c.reasoningStreamID(), Phase: StreamDelta, Raw: line, At: at})
+	case "tool_call":
+		c.closeMessageStream(at, sink)
+		c.closeReasoningStream(at, sink)
 		if emitImageBlocks(update.Content, at, sink) {
 			line = ""
 		}
-	}
-	switch update.SessionUpdate {
-	case "agent_message_chunk":
-		text := acpContentText(update)
-		if text == "" {
-			return
-		}
-		c.finalMessage.WriteString(text)
-		sink(Event{Kind: KindMessage, Text: text, StreamID: c.streamID("message"), Phase: StreamDelta, Raw: line, At: at})
-	case "agent_thought_chunk":
-		text := acpContentText(update)
-		if text == "" {
-			return
-		}
-		sink(Event{Kind: KindReasoning, Text: text, StreamID: c.streamID("reasoning"), Phase: StreamDelta, Raw: line, At: at})
-	case "tool_call":
 		title := strings.TrimSpace(update.Title)
 		if title == "" {
 			title = update.Kind
 		}
-		if update.ToolCallID != "" {
-			c.tools[update.ToolCallID] = acpTool{ToolCallID: update.ToolCallID, Title: title, Kind: update.Kind, RawInput: update.RawInput}
+		tool := acpTool{
+			ToolCallID: update.ToolCallID,
+			Title:      title,
+			Kind:       update.Kind,
+			RawInput:   update.RawInput,
+			Locations:  update.Locations,
+			Output:     acpContentText(update),
 		}
-		sink(Event{Kind: KindToolUse, Text: acpToolText(title, update.RawInput), StreamID: c.streamID("tool-" + update.ToolCallID), Raw: line, At: at})
+		if update.ToolCallID != "" {
+			c.tools[update.ToolCallID] = tool
+		}
+		sink(Event{Kind: KindToolUse, Text: acpToolText(tool.Kind, tool.Title, tool.RawInput, tool.Locations), StreamID: c.streamID("tool-" + update.ToolCallID), Raw: line, At: at})
 		c.emitFileChanges(update, line, at, sink)
 	case "tool_call_update":
+		if emitImageBlocks(update.Content, at, sink) {
+			line = ""
+		}
+		tool := c.tools[update.ToolCallID]
+		if t := strings.TrimSpace(update.Title); t != "" {
+			tool.Title = t
+		}
+		if update.Kind != "" {
+			tool.Kind = update.Kind
+		}
+		if len(bytes.TrimSpace(update.RawInput)) > 0 {
+			tool.RawInput = update.RawInput
+		}
+		if len(update.Locations) > 0 {
+			tool.Locations = update.Locations
+		}
+		if chunk := acpContentText(update); chunk != "" {
+			tool.Output = acpMergeToolOutput(tool.Output, chunk)
+		}
+		if update.ToolCallID != "" {
+			c.tools[update.ToolCallID] = tool
+		}
 		c.emitFileChanges(update, line, at, sink)
 		// Only a settled tool call is a result; in-progress updates are just
 		// the same call moving along and would double every entry.
 		if update.Status != "completed" && update.Status != "failed" {
 			return
 		}
-		title := c.tools[update.ToolCallID].Title
 		delete(c.tools, update.ToolCallID)
-		if title == "" {
-			title = update.ToolCallID
+		resultText := strings.TrimSpace(tool.Output)
+		if resultText == "" {
+			resultText = acpRawOutputText(update.RawOutput)
 		}
 		sink(Event{
 			Kind:     KindToolResult,
-			Text:     title,
+			Text:     resultText,
 			StreamID: c.streamID("tool-" + update.ToolCallID),
 			Failed:   update.Status == "failed",
 			Raw:      line, At: at,
@@ -534,10 +623,20 @@ func (c *acpClient) handleNotification(envelope acpEnvelope, line string, sink S
 			sink(Event{Kind: KindUsage, Context: &snapshot, Raw: line, At: at})
 		}
 	case "plan":
-		sink(Event{Kind: KindReasoning, Text: acpRawText(envelope.Params), Raw: line, At: at})
+		c.closeMessageStream(at, sink)
+		c.closeReasoningStream(at, sink)
+		text := acpPlanText(update.Entries)
+		if text == "" {
+			text = acpRawText(envelope.Params)
+		}
+		if text != "" {
+			sink(Event{Kind: KindReasoning, Text: text, Raw: line, At: at})
+		}
 	case "turn_completed":
 		c.finishTurn(update.StopReason, update.AgentResult, line, sink)
 	case "retry_state":
+		c.closeMessageStream(at, sink)
+		c.closeReasoningStream(at, sink)
 		if update.Message != "" {
 			sink(Event{Kind: KindError, Text: update.Message, Raw: line, At: at})
 		}
@@ -657,7 +756,10 @@ func (c *acpClient) handlePermission(ctx context.Context, envelope acpEnvelope, 
 
 	decision := PermissionDecision{Behavior: "deny", Message: "Permission denied"}
 	if req.PermissionHandler != nil {
-		sink(Event{Kind: KindPermissionRequest, Text: request.Title, Permission: &request, Raw: line, At: c.now()})
+		at := c.now()
+		c.closeMessageStream(at, sink)
+		c.closeReasoningStream(at, sink)
+		sink(Event{Kind: KindPermissionRequest, Text: request.Title, Permission: &request, Raw: line, At: at})
 		if resolved, err := req.PermissionHandler(ctx, request); err == nil {
 			decision = resolved
 		}
@@ -701,20 +803,23 @@ func (c *acpClient) finishTurn(stopReason, agentResult, line string, sink Sink) 
 		return
 	}
 	c.completed = true
+	at := c.now()
+	c.closeReasoningStream(at, sink)
+	c.closeMessageStream(at, sink)
 	// "end_turn" is ACP's clean finish; "cancelled", "refusal", "error", and
 	// "max_tokens" all mean the agent stopped short of doing the work.
 	c.succeeded = stopReason == "end_turn" || stopReason == ""
-	if agentResult != "" && c.finalMessage.Len() == 0 {
-		c.finalMessage.WriteString(agentResult)
+	if agentResult != "" && c.finalMessage == "" {
+		c.finalMessage = agentResult
 	}
 	if !c.succeeded {
 		text := agentResult
 		if text == "" {
 			text = fmt.Sprintf("%s stopped: %s", c.launch.displayName, stopReason)
 		}
-		sink(Event{Kind: KindError, Text: text, Raw: line, At: c.now()})
+		sink(Event{Kind: KindError, Text: text, Raw: line, At: at})
 	}
-	event := Event{Kind: KindResult, Text: c.finalMessage.String(), Failed: !c.succeeded, Raw: line, At: c.now()}
+	event := Event{Kind: KindResult, Text: c.finalMessage, Failed: !c.succeeded, Raw: line, At: at}
 	if c.usageSeen {
 		usage := c.usage
 		event.Usage = &usage
@@ -724,7 +829,7 @@ func (c *acpClient) finishTurn(stopReason, agentResult, line string, sink Sink) 
 
 func (c *acpClient) result() Result {
 	return Result{
-		FinalMessage: strings.TrimSpace(c.finalMessage.String()),
+		FinalMessage: strings.TrimSpace(c.finalMessage),
 		Usage:        c.usage,
 		Context:      c.context,
 		SessionID:    c.sessionID,
@@ -734,6 +839,31 @@ func (c *acpClient) result() Result {
 
 func (c *acpClient) streamID(suffix string) string {
 	return string(c.launch.runtime) + "-" + suffix
+}
+
+func (c *acpClient) messageStreamID() string {
+	return fmt.Sprintf("%s-message-%d", c.launch.runtime, c.messageStreamSeq)
+}
+
+func (c *acpClient) reasoningStreamID() string {
+	return fmt.Sprintf("%s-reasoning-%d", c.launch.runtime, c.reasoningStreamSeq)
+}
+
+func (c *acpClient) closeMessageStream(at time.Time, sink Sink) {
+	if !c.messageStreamOpen {
+		return
+	}
+	c.messageStreamOpen = false
+	c.messageSegment.Reset()
+	sink(Event{Kind: KindMessage, StreamID: c.messageStreamID(), Phase: StreamEnd, At: at})
+}
+
+func (c *acpClient) closeReasoningStream(at time.Time, sink Sink) {
+	if !c.reasoningStreamOpen {
+		return
+	}
+	c.reasoningStreamOpen = false
+	sink(Event{Kind: KindReasoning, StreamID: c.reasoningStreamID(), Phase: StreamEnd, At: at})
 }
 
 // acpOptionID returns the id of the first offered option whose kind matches one
@@ -786,26 +916,167 @@ func acpBlockText(raw json.RawMessage) string {
 	return acpBlockText(block.Content)
 }
 
-func acpToolText(title string, rawInput json.RawMessage) string {
-	title = strings.TrimSpace(title)
-	if len(rawInput) == 0 {
-		return title
+func acpToolName(kind, title string, input map[string]any) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "read":
+		return "Read"
+	case "edit", "delete", "move":
+		return "Edit"
+	case "search":
+		return "Search"
+	case "execute":
+		return "Bash"
+	case "fetch":
+		return "Fetch"
+	case "think", "switch_mode", "other":
+		return "Tool"
 	}
-	var input map[string]any
-	if err := json.Unmarshal(rawInput, &input); err != nil {
-		return title
-	}
-	// Shell commands are the one input worth spelling out inline; anything
-	// else is better summarized by its title than by a JSON blob.
-	for _, key := range []string{"command", "cmd", "script"} {
+	for _, key := range []string{"command", "cmd", "script", "CommandLine"} {
 		if value, ok := input[key].(string); ok && strings.TrimSpace(value) != "" {
-			if title == "" {
-				return value
-			}
-			return title + ": " + value
+			return "Bash"
 		}
 	}
-	return title
+	lower := strings.ToLower(strings.TrimSpace(title))
+	switch {
+	case strings.HasPrefix(lower, "read "):
+		return "Read"
+	case strings.HasPrefix(lower, "write ") || strings.HasPrefix(lower, "edit "):
+		return "Edit"
+	case strings.HasPrefix(lower, "search "):
+		return "Search"
+	default:
+		return "Tool"
+	}
+}
+
+func acpToolText(kind, title string, rawInput json.RawMessage, locations []acpLocation) string {
+	title = strings.TrimSpace(title)
+	var input map[string]any
+	if len(bytes.TrimSpace(rawInput)) > 0 {
+		_ = json.Unmarshal(rawInput, &input)
+	}
+	toolName := acpToolName(kind, title, input)
+	args := make(map[string]any, len(input)+2)
+	for k, v := range input {
+		if s, ok := v.(string); ok && len(s) > 4096 {
+			v = s[:4096] + "…"
+		}
+		args[k] = v
+	}
+	if _, ok := args["command"]; !ok {
+		if cmd, ok := args["CommandLine"].(string); ok && strings.TrimSpace(cmd) != "" {
+			args["command"] = cmd
+			delete(args, "CommandLine")
+		}
+	}
+	if _, ok := args["path"]; !ok {
+		if p, ok := args["Path"].(string); ok && strings.TrimSpace(p) != "" {
+			args["path"] = p
+			delete(args, "Path")
+		} else if len(locations) > 0 && strings.TrimSpace(locations[0].Path) != "" {
+			args["path"] = strings.TrimSpace(locations[0].Path)
+		}
+	}
+	cleanTitle := title
+	if (toolName == "Read" || toolName == "Edit") && strings.HasPrefix(cleanTitle, "File ") {
+		rest := strings.TrimSpace(strings.TrimPrefix(cleanTitle, "File "))
+		if rest != "" {
+			cleanTitle = rest
+			if _, ok := args["path"]; !ok {
+				args["path"] = rest
+			}
+		}
+	}
+	if _, ok := args["description"]; !ok && cleanTitle != "" && !strings.EqualFold(cleanTitle, kind) && !strings.EqualFold(cleanTitle, toolName) {
+		pathVal, _ := args["path"].(string)
+		cmdVal, _ := args["command"].(string)
+		if cleanTitle != pathVal && cleanTitle != cmdVal {
+			args["description"] = cleanTitle
+		}
+	}
+	if len(args) == 0 {
+		if cleanTitle == "" {
+			return toolName
+		}
+		args["description"] = cleanTitle
+	}
+	encoded, err := json.Marshal(args)
+	if err != nil {
+		if cleanTitle != "" {
+			return cleanTitle
+		}
+		return toolName
+	}
+	return toolName + " " + string(encoded)
+}
+
+func acpMergeToolOutput(existing, chunk string) string {
+	if chunk == "" {
+		return existing
+	}
+	if existing == "" || strings.HasPrefix(chunk, existing) {
+		return chunk
+	}
+	if strings.HasSuffix(existing, chunk) {
+		return existing
+	}
+	return existing + "\n" + chunk
+}
+
+func acpRawOutputText(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || string(trimmed) == "null" || string(trimmed) == "{}" || string(trimmed) == "[]" {
+		return ""
+	}
+	var str string
+	if json.Unmarshal(trimmed, &str) == nil {
+		return strings.TrimSpace(str)
+	}
+	var obj map[string]any
+	if json.Unmarshal(trimmed, &obj) == nil {
+		var parts []string
+		for _, key := range []string{"output", "stdout", "stderr", "result", "content", "text", "error", "message"} {
+			if value, ok := obj[key].(string); ok && strings.TrimSpace(value) != "" {
+				parts = append(parts, strings.TrimSpace(value))
+			}
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, "\n")
+		}
+		pretty, err := json.MarshalIndent(obj, "", "  ")
+		if err == nil {
+			return string(pretty)
+		}
+	}
+	return string(trimmed)
+}
+
+func acpPlanText(entries []acpPlanEntry) string {
+	if len(entries) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, entry := range entries {
+		content := strings.TrimSpace(entry.Content)
+		if content == "" {
+			continue
+		}
+		mark := "[ ]"
+		switch strings.ToLower(strings.TrimSpace(entry.Status)) {
+		case "completed", "done":
+			mark = "[x]"
+		case "in_progress":
+			mark = "[~]"
+		}
+		if b.Len() > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString("- ")
+		b.WriteString(mark)
+		b.WriteByte(' ')
+		b.WriteString(content)
+	}
+	return b.String()
 }
 
 func acpRawText(raw json.RawMessage) string {

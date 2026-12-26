@@ -25,6 +25,7 @@ var iconNames = map[kit.IconName]string{
 	kit.IconLock: "shield", kit.IconHome: "hard-drive", kit.IconTrash: "trash-2",
 	kit.IconRetry: "refresh-cw", kit.IconInbox: "blocks", kit.IconReceipt: "chart-no-axes-column",
 	kit.IconUser: "briefcase-business", kit.IconExternalLink: "arrow-up", kit.IconBan: "square",
+	kit.IconSparkles: "sparkles",
 }
 
 type iconKey struct {

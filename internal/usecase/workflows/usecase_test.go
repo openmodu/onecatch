@@ -23,6 +23,7 @@ import (
 
 type engineScript struct {
 	runtime agentrun.Runtime
+	events  []agentrun.Event
 	result  agentrun.Result
 	err     error
 }
@@ -50,6 +51,9 @@ func (e *scriptedEngine) Run(_ context.Context, request agentrun.Request, sink a
 	e.scripts = e.scripts[1:]
 	if script.runtime != "" && script.runtime != request.Runtime {
 		return agentrun.Result{}, fmt.Errorf("runtime = %s, want %s", request.Runtime, script.runtime)
+	}
+	for _, ev := range script.events {
+		sink(ev)
 	}
 	sink(agentrun.Event{Kind: agentrun.KindMessage, Text: "streamed", At: time.Now()})
 	return script.result, script.err
@@ -1092,5 +1096,75 @@ func TestDshImageQueueMatchesOneTurn(t *testing.T) {
 		}
 		_, node.Inbox = dshTurn(node)
 		node.Attempt++
+	}
+}
+
+func TestRecoverRunRestoresStartedSessionIdempotently(t *testing.T) {
+	def := domainworkflows.Definition{
+		ID:     "single_agent",
+		Name:   "Single Agent",
+		Policy: domainworkflows.Policy{MaxConsecutiveFailures: 2, StepTimeoutSeconds: 10},
+		Steps:  []domainworkflows.Step{{ID: "execute", Name: "Execute", Runtime: "agy"}},
+	}
+	engine := &scriptedEngine{
+		available: map[agentrun.Runtime]bool{agentrun.RuntimeAgy: true},
+		scripts: []engineScript{
+			{
+				runtime: agentrun.RuntimeAgy,
+				events:  []agentrun.Event{{Kind: agentrun.KindStarted, Text: "agy-session-1"}},
+				err:     errors.New("transient failure after start"),
+			},
+			{
+				runtime: agentrun.RuntimeAgy,
+				result:  success("OK", "agy-session-1"),
+			},
+		},
+	}
+	uc, store, task := setupUsecase(t, def, engine)
+	run, err := uc.StartTask(t.Context(), task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// First execution fails on attempt 1 (even without Result.SessionID),
+	// then retries attempt 2 using the session captured from KindStarted.
+	completed, err := uc.ExecuteRun(t.Context(), run.ID)
+	if err != nil || completed.Status != domainworkflows.RunCompleted {
+		t.Fatalf("ExecuteRun = %+v, %v", completed, err)
+	}
+	if len(engine.calls) != 2 || engine.calls[0].ResumeSessionID != "" || engine.calls[1].ResumeSessionID != "agy-session-1" {
+		t.Fatalf("expected retry to reuse started session, calls = %+v", engine.calls)
+	}
+
+	// Simulate an abrupt desktop crash after KindStarted saved StepRun.SessionIDAfter
+	// but before Run.Sessions was persisted: RecoverRun must restore Run.Sessions.
+	run2, err := uc.StartTask(t.Context(), task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := run2.Nodes["execute"]
+	node.Status = domainworkflows.NodeRunning
+	run2.Nodes["execute"] = node
+	run2.Status = domainworkflows.RunRunning
+	if _, err := store.Repos.Workflows.UpdateRun(t.Context(), run2, run2.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Repos.Workflows.SaveStepRun(t.Context(), domainworkflows.StepRun{
+		ID:             "step-crashed",
+		RunID:          run2.ID,
+		StepID:         "execute",
+		Attempt:        1,
+		Runtime:        "agy",
+		Status:         domainworkflows.StepRunRunning,
+		SessionIDAfter: "agy-crashed-session",
+		StartedAt:      time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := uc.RecoverRun(t.Context(), run2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recovered.Sessions["execute"] != "agy-crashed-session" {
+		t.Fatalf("RecoverRun sessions = %+v, want execute=agy-crashed-session", recovered.Sessions)
 	}
 }

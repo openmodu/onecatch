@@ -37,7 +37,7 @@ func (a *app) newWorkflowMenu(cx *el.Context) el.Element {
 			menu.ContentItem(template.Name, "", menuIcon("workflow", template.Name), func() { a.newWorkflowFrom(id) })
 		}
 		menu.Trigger(el.ViewFunc(func(cx *el.Context) el.Element {
-			return iconAction(cx, "new-workflow", "新建工作流", "plus", menu.Toggle, menu.Value())
+			return dagAction(cx, "new-workflow", "新建工作流", "plus", false, false, menu.Toggle, menu.Value())
 		}))
 		a.ui.WorkflowNew = menu
 	}

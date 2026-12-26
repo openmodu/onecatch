@@ -21,8 +21,7 @@ func (a *app) workflowLibrary(cx *el.Context) el.Element {
 		{"team", "自主团队工作流"},
 	} {
 		t := tab
-		scopeTabs.Child(button(t.label, func() { a.ui.WorkflowScope = t.id }, kit.ButtonGhost).
-			ID("workflow-scope/" + t.id).Selected(scope == t.id).Compact(true).Size(28).Render(cx))
+		scopeTabs.Child(teamSegmentedTab(cx, "workflow-scope/"+t.id, t.label, scope == t.id, func() { a.ui.WorkflowScope = t.id }))
 	}
 
 	list := el.Div().ID("workflow-library").WFull()

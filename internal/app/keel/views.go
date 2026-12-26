@@ -385,6 +385,10 @@ func (a *app) headerForPlatform(cx *el.Context, platform string) el.Element {
 	}
 	if usesDesktopHeader(platform) {
 		bar.H(el.Dp(44)).Pr(0).Child(desktopWindowButtons(cx))
+		return bar
+	}
+	if !a.teamHome() && a.page == "" && a.task != nil {
+		return el.Div().NoShrink().WFull().Child(bar, el.Div().H(el.Dp(1)).WFull().Bg(seamColor))
 	}
 	return bar
 }
@@ -833,6 +837,8 @@ func (a *app) requestMessage(cx *el.Context, e *entry) el.Element {
 
 func runStatus(status string) string {
 	switch status {
+	case "ready":
+		return "准备就绪"
 	case "running":
 		return "正在执行"
 	case "completed":

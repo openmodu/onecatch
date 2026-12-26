@@ -15,7 +15,7 @@ func TestSessionUsageAndRecoveryParity(t *testing.T) {
 	if normalizedSessionInput(100, 700, 200) != 1000 || normalizedSessionInput(1000, 700, 200) != 1000 || sessionCacheRate(1000, 700) != "70.0%" || sessionCacheRate(0, 0) != "—" {
 		t.Fatal("usage normalization mismatch")
 	}
-	for runtime, want := range map[string]string{"codex": "codex resume abc-123", "claude": "claude --resume abc-123", "modu": "modu_code --resume abc-123", "pi": "pi --session abc-123", "grok": "grok --resume abc-123", "trae": "traecli resume abc-123"} {
+	for runtime, want := range map[string]string{"codex": "codex resume abc-123", "claude": "claude --resume abc-123", "modu": "modu_code --resume abc-123", "pi": "pi --session abc-123", "grok": "grok --resume abc-123", "trae": "traecli resume abc-123", "agy": "agy --resume abc-123", "dsh": "dsh tui --resume abc-123"} {
 		if got := runtimeResumeCommand(runtime, "abc-123"); got != want {
 			t.Fatalf("%s: %s", runtime, got)
 		}

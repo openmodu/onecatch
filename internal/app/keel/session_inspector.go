@@ -42,6 +42,10 @@ func runtimeResumeCommand(runtime, id string) string {
 		return "pi --session " + id
 	case "grok":
 		return "grok --resume " + id
+	case "agy":
+		return "agy --resume " + id
+	case "dsh":
+		return "dsh tui --resume " + id
 	}
 	return ""
 }

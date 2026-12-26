@@ -300,6 +300,23 @@ func (s *Usecase) RecoverRun(ctx context.Context, runID string) (domainworkflows
 		return run, err
 	}
 	message := "desktop exited before the run completed"
+	if stepRuns, err := s.workflows.ListStepRuns(ctx, runID); err == nil {
+		recovered := make(map[string]domainworkflows.StepRun)
+		for _, sr := range stepRuns {
+			if sr.SessionIDAfter == "" || run.Sessions[sr.StepID] != "" {
+				continue
+			}
+			if prev, ok := recovered[sr.StepID]; !ok || !sr.StartedAt.Before(prev.StartedAt) {
+				recovered[sr.StepID] = sr
+			}
+		}
+		if len(recovered) > 0 && run.Sessions == nil {
+			run.Sessions = make(map[string]string, len(recovered))
+		}
+		for stepID, sr := range recovered {
+			run.Sessions[stepID] = sr.SessionIDAfter
+		}
+	}
 	for stepID, node := range run.Nodes {
 		if node.Status == domainworkflows.NodeRunning {
 			node.Status = domainworkflows.NodePending

@@ -13,8 +13,8 @@ func TestDefaultsAreSafeAndValid(t *testing.T) {
 	if got.Security.AllowFullSandbox {
 		t.Fatal("full sandbox must default to disabled")
 	}
-	if !got.Security.ConfirmFullSandboxEveryRun {
-		t.Fatal("full sandbox confirmation must default to enabled")
+	if got.Security.ConfirmFullSandboxEveryRun {
+		t.Fatal("full sandbox confirmation must default to disabled once full access is granted")
 	}
 	if got.Experimental.RemoteWorkersEnabled {
 		t.Fatal("remote workers must default to disabled")
@@ -307,7 +307,7 @@ func TestFullAccessDefaultDoesNotChangeSecurityGates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Execution.DefaultSandbox != "full" || got.Security.AllowFullSandbox || !got.Security.ConfirmFullSandboxEveryRun {
+	if got.Execution.DefaultSandbox != "full" || got.Security.AllowFullSandbox || got.Security.ConfirmFullSandboxEveryRun {
 		t.Fatalf("unexpected settings: %+v", got)
 	}
 	settings.Execution.DefaultSandbox = "invalid"

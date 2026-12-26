@@ -60,7 +60,12 @@ func prepareLocalProject(req *Request, runner Runner) error {
 		req.dshWorkspaceFile = filepath.Join(dir("DSH_HOME", ".dsh"), "storages", "workspace.json")
 		return registerDshProject(req.dshWorkspaceFile, path)
 	case RuntimeAgy:
-		return registerAgyProject(filepath.Join(home, ".gemini", "config", "projects"), path)
+		id, err := registerAgyProject(filepath.Join(home, ".gemini", "config", "projects"), path)
+		if err != nil {
+			return err
+		}
+		req.agyProjectID = id
+		return nil
 	case RuntimeClaude:
 		name := claudeProjectSeparator.ReplaceAllString(path, "-")
 		// Claude hashes long names itself.
@@ -235,12 +240,12 @@ func updateDshProject(file, path, sessionID string) error {
 	return writeProject(file, raw, doc)
 }
 
-func registerAgyProject(dir, path string) error {
+func registerAgyProject(dir, path string) (string, error) {
 	projectMu.Lock()
 	defer projectMu.Unlock()
 	entries, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+		return "", err
 	}
 	for _, entry := range entries {
 		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
@@ -248,9 +253,10 @@ func registerAgyProject(dir, path string) error {
 		}
 		raw, err := os.ReadFile(filepath.Join(dir, entry.Name()))
 		if err != nil {
-			return err
+			return "", err
 		}
 		var doc struct {
+			ID               string
 			ProjectResources struct {
 				Resources []struct {
 					FolderURI string
@@ -259,7 +265,7 @@ func registerAgyProject(dir, path string) error {
 			}
 		}
 		if err = json.Unmarshal(raw, &doc); err != nil {
-			return fmt.Errorf("read agy project %s: %w", entry.Name(), err)
+			return "", fmt.Errorf("read agy project %s: %w", entry.Name(), err)
 		}
 		for _, res := range doc.ProjectResources.Resources {
 			for _, value := range []string{res.FolderURI, res.GitFolder.FolderURI} {
@@ -272,7 +278,11 @@ func registerAgyProject(dir, path string) error {
 					root = strings.TrimPrefix(root, "/")
 				}
 				if sameProject(path, filepath.FromSlash(root)) {
-					return nil
+					id := strings.TrimSpace(doc.ID)
+					if id == "" {
+						id = strings.TrimSuffix(entry.Name(), ".json")
+					}
+					return id, nil
 				}
 			}
 		}
@@ -287,5 +297,8 @@ func registerAgyProject(dir, path string) error {
 	}
 	id := projectID(path)
 	doc := map[string]any{"id": id, "name": filepath.Base(path), "projectResources": map[string]any{"resources": []any{resource}}}
-	return writeProject(filepath.Join(dir, id+".json"), nil, doc)
+	if err := writeProject(filepath.Join(dir, id+".json"), nil, doc); err != nil {
+		return "", err
+	}
+	return id, nil
 }

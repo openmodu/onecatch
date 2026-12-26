@@ -177,11 +177,89 @@ func acpFileChanges(raw json.RawMessage) []FileChange {
 	return changes
 }
 
+// acpRawInputFileChanges synthesizes file diffs when an ACP edit tool supplies
+// its edit payload in rawInput rather than emitting an ACP diff content block.
+func acpRawInputFileChanges(raw json.RawMessage, locations []acpLocation) []FileChange {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil
+	}
+	var input map[string]any
+	if json.Unmarshal(trimmed, &input) != nil {
+		return nil
+	}
+	path := firstStringMap(input, "path", "Path", "file_path", "filePath")
+	if path == "" && len(locations) > 0 {
+		path = strings.TrimSpace(locations[0].Path)
+	}
+	if path == "" {
+		return nil
+	}
+	if edits, ok := input["Edits"].([]any); ok && len(edits) > 0 {
+		var hunks []string
+		for _, rawEdit := range edits {
+			edit, ok := rawEdit.(map[string]any)
+			if !ok {
+				continue
+			}
+			target := firstStringMap(edit, "Target", "target", "old_string", "oldText")
+			replacement := firstStringMap(edit, "Replacement", "replacement", "new_string", "newText")
+			if target != "" || replacement != "" {
+				hunks = append(hunks, replacementHunk(target, replacement))
+			}
+		}
+		if len(hunks) > 0 {
+			return []FileChange{boundedFileChange(FileChange{Path: path, Kind: "update", Diff: strings.Join(hunks, "\n")})}
+		}
+	}
+	oldText := firstStringMap(input, "Target", "target", "old_string", "oldText", "old_text")
+	newText, hasNew := firstStringPresence(input, "Replacement", "replacement", "new_string", "newText", "new_text")
+	if oldText != "" || hasNew {
+		return []FileChange{boundedFileChange(FileChange{Path: path, Kind: "update", Diff: replacementHunk(oldText, newText)})}
+	}
+	if content, ok := firstStringPresence(input, "Content", "content"); ok && content != "" {
+		return []FileChange{NewFileChange(path, "add", "", content)}
+	}
+	return nil
+}
+
+func firstStringMap(m map[string]any, keys ...string) string {
+	v, _ := firstStringPresence(m, keys...)
+	return v
+}
+
+func firstStringPresence(m map[string]any, keys ...string) (string, bool) {
+	for _, key := range keys {
+		if raw, exists := m[key]; exists {
+			if s, ok := raw.(string); ok {
+				return s, true
+			}
+		}
+	}
+	return "", false
+}
+
 // ACP may send a diff only in a later tool_call_update and need not include
 // locations. Keep one stable record per tool so those updates replace the
 // path-only preview, including a later failure.
 func (c *acpClient) emitFileChanges(update acpUpdate, raw string, at time.Time, sink Sink) {
 	changes := acpFileChanges(update.Content)
+	tool := c.tools[update.ToolCallID]
+	kind := update.Kind
+	if kind == "" {
+		kind = tool.Kind
+	}
+	locations := update.Locations
+	if len(locations) == 0 {
+		locations = tool.Locations
+	}
+	if len(changes) == 0 && (kind == "edit" || kind == "delete" || kind == "move") {
+		rawInput := update.RawInput
+		if len(bytes.TrimSpace(rawInput)) == 0 {
+			rawInput = tool.RawInput
+		}
+		changes = acpRawInputFileChanges(rawInput, locations)
+	}
 	previous := c.toolChanges[update.ToolCallID]
 	if len(changes) == 0 && len(previous) > 0 {
 		if update.Status != "failed" {
@@ -189,8 +267,8 @@ func (c *acpClient) emitFileChanges(update acpUpdate, raw string, at time.Time, 
 		}
 		changes = previous
 	}
-	if len(changes) == 0 && update.SessionUpdate == "tool_call" && (update.Kind == "edit" || update.Kind == "delete" || update.Kind == "move") {
-		for _, location := range update.Locations {
+	if len(changes) == 0 && update.SessionUpdate == "tool_call" && (kind == "edit" || kind == "delete" || kind == "move") {
+		for _, location := range locations {
 			if location.Path != "" {
 				changes = append(changes, FileChange{Path: location.Path})
 			}

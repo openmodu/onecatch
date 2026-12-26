@@ -149,7 +149,7 @@ func (p *settingsPage) harnessStatus(cx *el.Context, id string) el.Element {
 			text += "\n" + result.err
 		}
 	}
-	b := button("刷新模型", func() { p.checkHarnessID(id) }, kit.ButtonGhost).Loading(p.actions.busy == "harness")
+	b := iconButton("刷新模型", func() { p.checkHarnessID(id) }, kit.ButtonSecondary, kit.IconRetry).Compact(true).Size(28).Loading(p.actions.busy == "harness")
 	b.SetDisabled(p.actions.busy != "" || p.saving)
 	root := el.Div().Gap(8).Items(el.Stretch)
 	if text != "" {

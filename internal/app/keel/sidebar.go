@@ -64,7 +64,11 @@ func (a *app) sidebarPanel(cx *el.Context, height float32, peek bool) el.Element
 			links = append(links, kit.SidebarItem{ID: item.ID, Label: uiText(item.Label), Icon: item.Icon})
 		}
 	}
-	links = append(links, kit.SidebarItem{ID: "more", Label: uiText("更多"), Icon: kit.IconChevronDown, ContextMenu: a.ui.More})
+	moreIcon := kit.IconChevronRight
+	if a.ui.More != nil && a.ui.More.Value() {
+		moreIcon = kit.IconChevronDown
+	}
+	links = append(links, kit.SidebarItem{ID: "more", Label: uiText("更多"), Icon: moreIcon, ContextMenu: a.ui.More})
 	sections = append(sections, section{items: links})
 	var pinned, projects []kit.SidebarItem
 	activeProjects := map[string]time.Time{}

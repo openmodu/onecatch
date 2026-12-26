@@ -51,8 +51,11 @@ func TestProjectRegistrationIsIdempotent(t *testing.T) {
 				t.Fatal("existing project rewritten")
 			}
 			if rt == RuntimeAgy {
+				if req.agyProjectID == "" {
+					t.Fatal("missing agyProjectID")
+				}
 				raw, _ := os.ReadFile(filepath.Join(root, before.Name()))
-				if !bytes.Contains(raw, []byte("%20%23repo")) {
+				if !bytes.Contains(raw, []byte("%20%23repo")) || !bytes.Contains(raw, []byte(req.agyProjectID)) {
 					t.Fatal(string(raw))
 				}
 			}

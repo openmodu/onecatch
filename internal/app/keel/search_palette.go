@@ -25,7 +25,7 @@ func (a *app) openSearchPalette() {
 					return el.Div().Row().Items(el.Center).Gap(10).Child(uiassets.Lucide(cx, icon, 17, theme.Muted), el.Text(item.Title).Grow().MaxLines(1))
 				})
 			}).
-			PanelStyle(func(panel *el.DivEl) { panel.W(el.Dp(620)).Rounded(16) }).
+			PanelStyle(func(panel *el.DivEl) { panel.W(el.Dp(620)).Rounded(16).Border(1, cardBorderColor) }).
 			Header(el.ViewFunc(func(cx *el.Context) el.Element {
 				row := el.Div().Row().Items(el.Center).Gap(4).Px(16).Py(8)
 				for _, tab := range []struct{ ID, Label string }{{"", "全部"}, {"tasks", "对话"}, {"projects", "项目"}} {
@@ -81,15 +81,6 @@ func (a *app) refreshSearchItems() {
 
 func (a *app) renderSearchPalette(cx *el.Context) el.Element {
 	palette := theme.Current()
-	if a.dark {
-		palette.Surface = theme.RGB(0x303030)
-		palette.Subtle = theme.RGB(0x292929)
-		palette.SubtleHover = theme.RGB(0x444444)
-		palette.Highlight = theme.RGB(0x454545)
-		palette.Border = theme.RGB(0x494949)
-		palette.Muted = theme.RGB(0xb5b5b5)
-	} else {
-		palette.Border = theme.RGB(0xe9e9e7)
-	}
+	palette.Border = seamColor
 	return cx.Themed(palette, a.ui.SearchPalette)
 }

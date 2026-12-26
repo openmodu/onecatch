@@ -191,6 +191,50 @@ func TestProfileEffortsExcludeUnsupportedSavedPreference(t *testing.T) {
 	}
 }
 
+func TestReasoningSliderDisabledRail(t *testing.T) {
+	defer applyPalette(false)
+	for _, dark := range []bool{false, true} {
+		applyPalette(dark)
+		a := alignmentFixture(t)
+		a.dark = dark
+		a.runtime.SetValue("codex")
+		a.profile.key = a.runtimeProfileKey()
+		a.profile.configuration = agentrun.HarnessConfiguration{Model: "test", Models: []agentrun.HarnessModel{
+			{Model: "test", Efforts: []string{"low", "medium", "high", "xhigh"}},
+		}}
+		a.reasoningEffort = "high"
+		root := el.Root(a)
+		router, frame, click := alignmentRouter(root, 1120, 800, 1)
+		a.profile.popover.SetValue(true)
+		a.busy = true
+		frame()
+		frame()
+		pixels := interactionPixels(t, root, router, 1120, 800)
+		node, ok := alignmentNode(router.AppendSemantics(nil), "推理强度", false)
+		bounds := node.Bounds
+		if !ok || !node.Disabled {
+			t.Fatal("missing disabled reasoning slider")
+		}
+		if dir := os.Getenv("ONECATCH_KEEL_PREVIEWS"); dir != "" {
+			widget := core.Func(func(gtx layout.Context) layout.Dimensions { gtx.Source = router.Source(); return root.Layout(gtx) })
+			if err := window.ScreenshotAtScale(screenshotRoot{widget}, 1120, 800, 2, filepath.Join(dir, fmt.Sprintf("busy-slider-dark-%t.png", dark))); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Sample either side of the native track inset, away from the first stop.
+		y := bounds.Min.Y + bounds.Dy()/2
+		left, middle := pixels.At(bounds.Min.X+10, y), pixels.At(bounds.Min.X+40, y)
+		if maxChannelDelta(left, middle) > 2 {
+			t.Errorf("dark=%t: disabled slider fill changes color: %v -> %v", dark, left, middle)
+		}
+		bounds.Max.X = bounds.Min.X + 34
+		click(bounds)
+		if a.reasoningEffort != "high" {
+			t.Fatal("disabled slider changed effort")
+		}
+	}
+}
+
 func TestDirectRuntimeProfileModelList(t *testing.T) {
 	applyPalette(false)
 	a := alignmentFixture(t)

@@ -263,11 +263,11 @@ func (a *app) skillFilesInspector(cx *el.Context, mainWidth float32) el.Element 
 				b.Error = ""
 			}
 		}, false), skillDisabledButton(button("保存", a.saveActiveSkillFile, kit.ButtonGhost).ID("save-skill-file").Size(28), !dirty || b.Saving || s.Busy != "").Loading(b.Saving).Render(cx), iconAction(cx, "close-skill-file", "关闭文件", "x", a.closeSkillFile, false))
-		editor.Child(heading)
+		editor.Child(heading, el.Div().H(el.Dp(1)).WFull().Bg(seamColor))
 		if b.Error != "" {
 			editor.Child(inspectorNotice(b.Error, true))
 		}
-		editor.Child(textInput("skill-file-editor", s.Active, true).Bind(&b.Draft).Mono().TextSize(11.5).LineHeight(1.7).Border(0, color.NRGBA{}).FocusStyle(func(style *el.Style) { style.BorderColor(color.NRGBA{}) }).Bg(mixColor(theme.Subtle, theme.Bg, .6)).Px(12).Py(6).Grow().H(el.Dp(0)), el.Text("输入时中间的预览会同步更新 · "+skillSize(int64(len(b.Draft)))).TextSize(10).TextColor(theme.Muted).Px(12).Py(6))
+		editor.Child(textInput("skill-file-editor", s.Active, true).Bind(&b.Draft).Mono().TextSize(11.5).LineHeight(1.7).Border(0, color.NRGBA{}).FocusStyle(func(style *el.Style) { style.BorderColor(color.NRGBA{}) }).Bg(mixColor(theme.Subtle, theme.Bg, .6)).Px(12).Py(6).Grow().H(el.Dp(0)), el.Text("编辑草稿会自动暂存，保存后写入文件 · "+skillSize(int64(len(b.Draft)))).TextSize(10).TextColor(theme.Muted).Px(12).Py(6))
 	}
 	treeIcon, treeLabel := "panel-right-close", "收起文件树"
 	if effectiveCollapsed {

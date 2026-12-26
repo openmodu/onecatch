@@ -377,7 +377,7 @@ func toolDisplay(e *entry) (title, body, icon string) {
 	if start := strings.Index(body, " {"); start > 0 && json.Unmarshal([]byte(body[start+1:]), &args) == nil {
 		name = strings.TrimSpace(body[:start])
 		description, _ = args["description"].(string)
-		for _, key := range []string{"command", "cmd", "file_path", "filePath", "path", "query", "url", "prompt"} {
+		for _, key := range []string{"command", "cmd", "CommandLine", "file_path", "filePath", "path", "Path", "query", "url", "prompt"} {
 			if value, ok := args[key].(string); ok && strings.TrimSpace(value) != "" {
 				target = value
 				break
@@ -398,6 +398,8 @@ func toolDisplay(e *entry) (title, body, icon string) {
 		action, icon = "修改文件", "file-diff"
 	case lower == "grep" || lower == "glob" || lower == "search":
 		action, icon = "搜索", "search"
+	case lower == "fetch":
+		action, icon = "获取内容", "globe"
 	case lower == "bash" || lower == "shell" || lower == "exec_command" || name == "":
 		action, icon = "执行命令", "square-terminal"
 	}
@@ -700,7 +702,7 @@ func (a *app) messageActions(cx *el.Context, e *entry, user bool) el.Element {
 	copied := copyButton.Copied()
 	visible := cx.Hovered(id) || cx.Hovered(id+"/actions") || cx.FocusWithin(id+"/actions") || copied
 	// The metadata row must not inherit a short message bubble's narrow width.
-	actions := el.Div().ID(id + "/actions").Hover(func(*el.Style) {}).Absolute().Bottom(-24).W(el.Dp(132)).H(el.Dp(24)).Row().Items(el.Center).Gap(3)
+	actions := el.Div().ID(id + "/actions").Hover(func(*el.Style) {}).Absolute().Bottom(-28).W(el.Dp(132)).H(el.Dp(24)).Row().Items(el.Center).Gap(3)
 	if user {
 		actions.Right(0).Justify(el.End)
 	} else {

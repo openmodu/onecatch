@@ -116,12 +116,24 @@ func (a *app) performInstructionAction(action instructionAction, perform func(co
 }
 
 func (a *app) pendingInstructionList(cx *el.Context) el.Element {
-	list := el.Div().Role("list").Name("待执行的后续消息").Mx(20).MaxH(el.Dp(168)).ScrollY().Gap(1)
+	empty := el.Div().Role("list").Name("待执行的后续消息").Hidden(true)
 	if a.detail == nil || a.detail.Run.ID != a.runID {
-		return list.Hidden(true)
+		return empty
 	}
-	count := 0
-	if edit := &a.instructionEdit; edit.RunID == a.runID && edit.InstructionID != "" {
+	pendingItems := make([]domainworkflows.Instruction, 0, len(a.detail.Instructions))
+	for _, item := range a.detail.Instructions {
+		if item.Status == domainworkflows.InstructionPending {
+			pendingItems = append(pendingItems, item)
+		}
+	}
+	hasEditor := a.instructionEdit.RunID == a.runID && a.instructionEdit.InstructionID != ""
+	if len(pendingItems) == 0 && !hasEditor {
+		return empty
+	}
+	list := el.Div().Role("list").Name("待执行的后续消息").MaxH(el.Dp(176)).ScrollY().Bg(mixColor(theme.Surface, theme.Subtle, .55))
+	rowIndex := 0
+	if hasEditor {
+		edit := &a.instructionEdit
 		busy := a.instructionBusy() || a.busy || a.loading
 		if edit.Focus {
 			cx.Focus("pending-instruction-text/" + edit.InstructionID)
@@ -131,49 +143,77 @@ func (a *app) pendingInstructionList(cx *el.Context) el.Element {
 		save.SetDisabled(busy || strings.TrimSpace(edit.Content) == "")
 		cancel := button("取消编辑", func() { a.instructionEdit = instructionEdit{} }, kit.ButtonGhost)
 		cancel.SetDisabled(busy)
-		panel := el.Div().ID("pending-instruction-editor").P(10).Gap(6).Bg(theme.Subtle).Rounded(10).Child(
-			textArea("pending-instruction-text/"+edit.InstructionID, "编辑后续消息内容", &edit.Content, 2, 4).ReadOnly(busy).WFull().P(6).TextSize(14),
+		panel := el.Div().ID("pending-instruction-editor").P(10).Gap(6).Bg(theme.Subtle).Child(
+			textArea("pending-instruction-text/"+edit.InstructionID, "编辑后续消息内容", &edit.Content, 2, 4).ReadOnly(busy).WFull().P(6).TextSize(13.5),
 			el.Div().Row().Justify(el.End).Gap(6).Child(cancel.Render(cx), save.Render(cx)),
 		)
 		if _, pending := a.pendingInstruction(edit.InstructionID); !pending {
 			panel.Child(el.Text("消息已发送或已删除；编辑内容保留供复制。").TextSize(12).TextColor(theme.Muted))
 		}
 		list.Child(panel)
-		count++
+		rowIndex++
 	}
-	for _, item := range a.detail.Instructions {
-		if item.Status != domainworkflows.InstructionPending {
-			continue
+	for _, item := range pendingItems {
+		if rowIndex > 0 {
+			list.Child(el.Div().H(el.Dp(1)).WFull().Bg(seamColor))
 		}
 		instruction := item
+		attachments := instructionAttachments(instruction.Attachments)
 		content := strings.TrimSpace(instruction.Content)
+		contentMuted := false
 		if content == "" {
-			content = fmt.Sprintf("%d 个附件", len(instruction.Attachments))
+			imgCount := 0
+			for _, att := range attachments {
+				if att.isImage() {
+					imgCount++
+				}
+			}
+			if imgCount > 0 && imgCount == len(attachments) {
+				if imgCount == 1 {
+					content = "图片附件"
+				} else {
+					content = fmt.Sprintf("%d 张图片", imgCount)
+				}
+			} else {
+				content = fmt.Sprintf("%d 个附件", len(attachments))
+			}
+			contentMuted = true
 		}
 		busy := a.instructionBusy() || a.busy || a.loading
 		remove := iconAction(cx, "remove-instruction/"+instruction.ID, "删除后续消息", "trash-2", func() { a.actOnInstruction(instruction.ID, "remove") }, false).(*el.DivEl)
 		remove.Disabled(busy)
-		actions := el.Div().Row().Items(el.Center).Gap(2)
+		actions := el.Div().Row().Items(el.Center).Gap(2).NoShrink()
 		if instruction.FollowUp {
-			steer := el.Div().ID("steer-instruction/"+instruction.ID).Role("button").Name("调整方向").Focusable(true).CursorPointer().Row().Items(el.Center).Gap(5).H(el.Dp(28)).Px(6).Rounded(6).Disabled(busy || a.detail.Run.Status != domainworkflows.RunRunning).OnClick(func() { a.actOnInstruction(instruction.ID, "steer") }).Hover(func(s *el.Style) { s.Bg(theme.Highlight) }).FocusStyle(neutralFocus).Child(uiassets.Lucide(cx, "corner-down-right", 16, theme.Muted), el.Text("调整方向").TextSize(12).Medium().TextColor(theme.Muted))
+			steer := el.Div().ID("steer-instruction/"+instruction.ID).Role("button").Name("调整方向").Focusable(true).CursorPointer().Row().Items(el.Center).Gap(4).H(el.Dp(26)).Px(7).Rounded(6).Disabled(busy || a.detail.Run.Status != domainworkflows.RunRunning).OnClick(func() { a.actOnInstruction(instruction.ID, "steer") }).Hover(func(s *el.Style) { s.Bg(theme.Highlight) }).FocusStyle(neutralFocus).Child(uiassets.Lucide(cx, "corner-down-right", 14, theme.Muted), el.Text("调整方向").TextSize(11.5).Medium().TextColor(theme.Muted))
 			actions.Child(steer)
 		}
 		edit := iconAction(cx, "edit-instruction/"+instruction.ID, "编辑后续消息", "square-pen", func() { a.beginInstructionEdit(instruction.ID) }, false).(*el.DivEl)
 		edit.Disabled(busy || a.instructionEdit.RunID == a.runID && a.instructionEdit.InstructionID != "")
 		actions.Child(edit, remove)
-		row := el.Div().Role("listitem").Name(content).ID("pending-instruction/"+instruction.ID).Row().Items(el.Center).Gap(10).MinH(el.Dp(52)).Pl(14).Pr(10).Pb(8).RoundedCorners(10, 10, 0, 0).Bg(mixColor(theme.Surface, theme.Subtle, .96)).Child(uiassets.Lucide(cx, "list-end", 16, theme.Muted), el.Text(content).TextSize(14).LineHeight(1.45).MaxLines(1).Grow().W(el.Dp(0)), actions)
-		if count == 0 {
-			row.RoundedCorners(18, 18, 0, 0)
+
+		textEl := el.Text(content).TextSize(13).LineHeight(1.35).MaxLines(1).Grow().W(el.Dp(0))
+		if contentMuted {
+			textEl.TextColor(theme.Muted)
 		}
-		if len(instruction.Attachments) > 0 {
-			list.Child(el.Div().ID("pending-content/"+instruction.ID).Bg(mixColor(theme.Surface, theme.Subtle, .96)).RoundedCorners(18, 18, 0, 0).Child(
-				row,
-				el.Div().Pl(40).Pr(10).Pb(8).Child(a.conversationAttachments(cx, instructionAttachments(instruction.Attachments), "pending/"+instruction.ID, true)),
-			))
+		row := el.Div().Role("listitem").Name(content).ID("pending-instruction/" + instruction.ID).
+			Row().Items(el.Center).Gap(8).MinH(el.Dp(42)).Pl(12).Pr(8).Py(6)
+		if len(attachments) > 0 {
+			row.Child(a.pendingInlineAttachments(cx, attachments, "pending/"+instruction.ID))
 		} else {
-			list.Child(row)
+			row.Child(uiassets.Lucide(cx, "corner-down-right", 13, theme.Muted))
 		}
-		count++
+		row.Child(textEl, actions)
+		list.Child(row)
+		rowIndex++
 	}
-	return list.Hidden(count == 0)
+	trayInner := el.Div().WFull().RoundedCorners(11, 11, 0, 0).Bg(theme.Subtle)
+	if len(pendingItems) > 0 {
+		header := el.Div().Row().Items(el.Center).Gap(6).H(el.Dp(28)).Px(12).Child(
+			uiassets.Lucide(cx, "list-end", 13, theme.Muted),
+			el.Text(fmt.Sprintf("待发送队列 · %d", len(pendingItems))).TextSize(11.5).Medium().TextColor(theme.Muted),
+		)
+		trayInner.Child(header, el.Div().H(el.Dp(1)).WFull().Bg(seamColor))
+	}
+	trayInner.Child(list)
+	return el.Div().Mx(16).P(1).Pb(0).RoundedCorners(12, 12, 0, 0).Bg(cardBorderColor).Child(trayInner)
 }

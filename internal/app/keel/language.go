@@ -4,6 +4,7 @@ import (
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/locale"
+	"github.com/dyike/keel/ui/theme"
 )
 
 // Translate only application-owned labels. Never translate user content.
@@ -50,7 +51,7 @@ func (p *settingsPage) languageSetting() kit.SettingItem {
 			p.selects["language"] = selectView
 		}
 		selectView.SetValue(normalizeUIPreferences(p.app.ui.Preferences).Language)
-		return selectView.Render(cx).(*el.DivEl).W(el.Dp(128)).MaxW(el.Full)
+		return selectView.Render(cx).(*el.DivEl).Bg(theme.Subtle).Rounded(8).W(el.Dp(108)).MaxW(el.Full)
 	})}
 }
 
@@ -613,4 +614,17 @@ var englishUI = map[string]string{
 	"默认":     "Default",
 	"默认模型":   "Default model",
 	"默认访问权限": "Default permissions",
+	"准备就绪":   "Ready",
+	"强调色":    "Accent color",
+	"森绿":     "Forest",
+	"深海":     "Ocean",
+	"暮紫":     "Violet",
+	"琥珀":     "Amber",
+	"自定义按钮、选中态和链接的视觉强调色。":  "Choose the accent color for buttons, selections, and links.",
+	"选择内置终端的配色方案，切换后立即生效。": "Choose the color theme for the built-in terminal. Applies immediately.",
+	"满额可用":      "Full quota available",
+	"图片附件":      "Image attachment",
+	"获取内容":      "Fetch",
+	"规则与记忆":     "Rules & memory",
+	"定时巡检与周期任务": "Scheduled check-ins and recurring tasks",
 }
