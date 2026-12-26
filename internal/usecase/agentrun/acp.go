@@ -333,10 +333,19 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 			}
 		case acpIDSession:
 			if len(envelope.Error) > 0 {
+				if launch.runtime == RuntimeDsh && req.ResumeSessionID != "" && DshSessionBusy(string(envelope.Error)) {
+					// A write conflict happens before session/prompt. Never fork
+					// the user's history or send a prompt to another session.
+					return Result{}, fmt.Errorf("%w: %s", ErrDshSessionBusy, req.ResumeSessionID)
+				}
 				return Result{}, fmt.Errorf("open %s session: %s", launch.displayName, envelope.Error)
 			}
 			var response struct {
-				SessionID string `json:"sessionId"`
+				SessionID     string `json:"sessionId"`
+				ConfigOptions []struct {
+					ID           string          `json:"id"`
+					CurrentValue json.RawMessage `json:"currentValue"`
+				} `json:"configOptions"`
 			}
 			if err := json.Unmarshal(envelope.Result, &response); err != nil {
 				return Result{}, fmt.Errorf("decode %s session: %w", launch.displayName, err)
@@ -349,7 +358,23 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 			if response.SessionID == "" {
 				return Result{}, fmt.Errorf("decode %s session: missing session id", launch.displayName)
 			}
+			// Re-selecting an unchanged model can reset its reasoning level
+			// (dsh switches back to off). Keep the resumed selection intact.
+			if req.ResumeSessionID != "" && len(command.options) > 0 && command.options[0].id == "model" {
+				for _, option := range response.ConfigOptions {
+					var current string
+					if option.ID == "model" && json.Unmarshal(option.CurrentValue, &current) == nil && current == command.options[0].value {
+						command.options = command.options[1:]
+						break
+					}
+				}
+			}
 			client.sessionID = response.SessionID
+			if req.dshWorkspaceFile != "" {
+				if err := updateDshProject(req.dshWorkspaceFile, req.Workspace, response.SessionID); err != nil {
+					return client.result(), fmt.Errorf("attach dsh session to workspace: %w", err)
+				}
+			}
 			sink(Event{Kind: KindStarted, Text: response.SessionID, Raw: line, At: now()})
 			if launch.inspect != nil && nextOption == len(command.options) {
 				return Result{}, launch.inspect(envelope.Result)

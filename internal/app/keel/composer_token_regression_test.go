@@ -104,10 +104,16 @@ func TestComposerTokenBackgroundCentersMixedScriptInk(t *testing.T) {
 					}
 				}
 			}
+			// Include antialiased edges of thin strokes and descenders. Measure
+			// contrast relative to the pill so both palettes use the same cutoff.
+			contrast := func(c color.NRGBA) int {
+				return abs(int(c.R)-int(bg.R)) + abs(int(c.G)-int(bg.G)) + abs(int(c.B)-int(bg.B))
+			}
+			minInk := contrast(theme.Text) / 5
 			for y := pill.Min.Y; y < pill.Max.Y; y++ {
 				for x := pill.Min.X + int(5*scale); x < pill.Max.X-int(5*scale); x++ {
 					p := color.NRGBAModel.Convert(pixels.At(x, y)).(color.NRGBA)
-					if abs(int(p.R)-int(theme.Text.R))+abs(int(p.G)-int(theme.Text.G))+abs(int(p.B)-int(theme.Text.B)) < 90 {
+					if contrast(p) >= minInk {
 						ink = ink.Union(image.Rect(x, y, x+1, y+1))
 					}
 				}

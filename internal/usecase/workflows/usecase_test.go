@@ -942,3 +942,110 @@ func TestFollowUpWaitsForNextDispatchWhenQueuedBeforeFirstStep(t *testing.T) {
 		t.Fatalf("follow-up did not reach next dispatch: %+v", engine.calls)
 	}
 }
+
+func TestDshChangingOnlyEffortResumesSession(t *testing.T) {
+	definition := oneStepPauseWorkflow()
+	definition.Steps[0].Runtime = "dsh"
+	definition.Steps[0].ReasoningEffort = "off"
+	engine := &scriptedEngine{available: map[agentrun.Runtime]bool{agentrun.RuntimeDsh: true}, scripts: []engineScript{
+		{runtime: agentrun.RuntimeDsh, result: success(`{"verdict":"pass","summary":"first"}`, "dsh-session")},
+		{runtime: agentrun.RuntimeDsh, result: success(`{"verdict":"pass","summary":"second"}`, "dsh-session")},
+	}}
+	uc, _, task := setupUsecase(t, definition, engine)
+	run, err := uc.ExecuteTask(t.Context(), task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = uc.ResumeRunWithProfile(t.Context(), run.ID, "continue", ResumeProfile{StepID: "implement", Harness: "dsh", RuntimeSettings: domainworkflows.ResolvedRuntimeSettings{ReasoningEffort: "high"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(engine.calls) != 2 || engine.calls[1].ResumeSessionID != "dsh-session" || engine.calls[1].ReasoningEffort != "high" {
+		t.Fatalf("requests: %+v", engine.calls)
+	}
+}
+
+func TestDshDirectFollowUpsKeepSessionAndSendOnlyNewText(t *testing.T) {
+	def := domainworkflows.Definition{
+		ID: "single_agent", Name: "Single Agent",
+		Policy: domainworkflows.Policy{MaxConsecutiveFailures: 3, StepTimeoutSeconds: 10},
+		Steps:  []domainworkflows.Step{{ID: "execute", Name: "Execute", Runtime: "dsh"}},
+	}
+	engine := &scriptedEngine{available: map[agentrun.Runtime]bool{agentrun.RuntimeDsh: true}}
+	for range 4 {
+		engine.scripts = append(engine.scripts, engineScript{runtime: agentrun.RuntimeDsh, result: success("OK", "same")})
+	}
+	uc, _, task := setupUsecase(t, def, engine)
+	run, err := uc.ExecuteTask(t.Context(), task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, model := range []string{`["magpie","flash"]`, `["magpie","pro"]`, ""} {
+		text := []string{"当前的代码改动有什么呢", "帮我检查", "继续帮我提交"}[i]
+		profile := ResumeProfile{Harness: "dsh", StepID: "execute", Model: model, RuntimeSettings: domainworkflows.ResolvedRuntimeSettings{ReasoningEffort: "high"}}
+		if _, err := uc.ResumeRunWithProfile(t.Context(), run.ID, text, profile); err != nil {
+			t.Fatal(err)
+		}
+		call := engine.calls[i+1]
+		if call.ResumeSessionID != "same" || call.Prompt != text || call.Model != model {
+			t.Fatalf("follow-up %d: session=%q prompt=%q model=%q", i, call.ResumeSessionID, call.Prompt, call.Model)
+		}
+	}
+}
+
+func TestDshSeparateQueuedAndFailedTurns(t *testing.T) {
+	def := domainworkflows.Definition{
+		ID: "single_agent", Name: "Single Agent",
+		Policy: domainworkflows.Policy{MaxConsecutiveFailures: 3, StepTimeoutSeconds: 10},
+		Steps:  []domainworkflows.Step{{ID: "execute", Name: "Execute", Runtime: "dsh"}},
+	}
+	engine := &scriptedEngine{available: map[agentrun.Runtime]bool{agentrun.RuntimeDsh: true}}
+	for _, result := range []agentrun.Result{success("OK", "s"), success("OK", "s"), {SessionID: "s", FinalMessage: "missing credentials"}, success("OK", "s")} {
+		engine.scripts = append(engine.scripts, engineScript{runtime: agentrun.RuntimeDsh, result: result})
+	}
+	uc, store, task := setupUsecase(t, def, engine)
+	run, err := uc.StartTask(t.Context(), task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, text := range []string{"检查代码", "查看改动"} {
+		_, err := store.Repos.Workflows.EnqueueInstruction(t.Context(), run.ID, domainworkflows.Instruction{ID: fmt.Sprint(i), Content: text, CreatedAt: time.Unix(int64(i+1), 0)})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	paused, err := uc.ExecuteRun(t.Context(), run.ID)
+	if err != nil || paused.Status != domainworkflows.RunPaused || len(engine.calls) != 3 {
+		t.Fatalf("pause: %v %v calls=%d", paused.Status, err, len(engine.calls))
+	}
+	completed, err := uc.ResumeRun(t.Context(), run.ID, "继续")
+	if err != nil || completed.Status != domainworkflows.RunCompleted || len(engine.calls) != 4 {
+		t.Fatalf("resume: %v %v calls=%d", completed.Status, err, len(engine.calls))
+	}
+	for i, want := range []string{task.Prompt, "检查代码", "查看改动", "继续"} {
+		if call := engine.calls[i]; call.Prompt != want || i > 0 && call.ResumeSessionID != "s" {
+			t.Fatalf("turn %d: %q session=%s", i, call.Prompt, call.ResumeSessionID)
+		}
+	}
+}
+
+func TestDshFollowUpAfterFailedLaunchDoesNotReplayTask(t *testing.T) {
+	def := domainworkflows.Definition{
+		ID: "single_agent", Name: "Single Agent",
+		Policy: domainworkflows.Policy{MaxConsecutiveFailures: 3, StepTimeoutSeconds: 10},
+		Steps:  []domainworkflows.Step{{ID: "execute", Name: "Execute", Runtime: "dsh"}},
+	}
+	engine := &scriptedEngine{available: map[agentrun.Runtime]bool{agentrun.RuntimeDsh: true}, scripts: []engineScript{
+		{runtime: agentrun.RuntimeDsh, err: errors.New("failed before session/new")},
+		{runtime: agentrun.RuntimeDsh, result: success("OK", "s")},
+	}}
+	uc, _, task := setupUsecase(t, def, engine)
+	run, err := uc.ExecuteTask(t.Context(), task.ID)
+	if err != nil || run.Status != domainworkflows.RunPaused || len(engine.calls) != 1 {
+		t.Fatalf("pause: %v %v calls=%d", run.Status, err, len(engine.calls))
+	}
+	_, err = uc.ResumeRun(t.Context(), run.ID, "只看改动")
+	if err != nil || len(engine.calls) != 2 || engine.calls[1].Prompt != "只看改动" {
+		t.Fatalf("follow-up: %v calls=%+v", err, engine.calls)
+	}
+}

@@ -375,3 +375,72 @@ func TestLiveDshModelPicker(t *testing.T) {
 		t.Fatal("lost selected ACP model")
 	}
 }
+
+func TestDshEffortPersistsPerModelAndRun(t *testing.T) {
+	a := conversationFixture(t)
+	a.runtime.SetValue("dsh")
+	a.task.Harness = "dsh"
+	a.profile.key = a.runtimeProfileKey()
+	first, second := `["gateway","flash"]`, `["other","flash"]`
+	a.profile.configuration = agentrun.HarnessConfiguration{Model: first, Efforts: []string{"off", "low", "high", "max"}, Models: []agentrun.HarnessModel{
+		{Model: first, DisplayName: "Flash", DefaultEffort: "off"},
+		{Model: second, DisplayName: "Other", DefaultEffort: "off"},
+	}}
+	router, frame, click := alignmentRouter(el.Root(a), 1120, 800, 1)
+	trigger, ok := findSkillControl(router.AppendSemantics(nil), "模型设置：Flash 关闭")
+	if !ok {
+		t.Fatal("missing dsh model trigger")
+	}
+	click(trigger)
+	frame()
+	frame()
+	slider, ok := findSkillControl(router.AppendSemantics(nil), "推理强度")
+	if !ok {
+		t.Fatal("missing thinking slider")
+	}
+	click(slider)
+	for _, name := range []key.Name{key.NameHome, key.NameRightArrow, key.NameRightArrow} {
+		router.Queue(key.Event{Name: name, State: key.Press}, key.Event{Name: name, State: key.Release})
+		frame()
+		frame()
+	}
+	if a.reasoningEffort != "high" {
+		t.Fatalf("slider selected %q", a.reasoningEffort)
+	}
+	a.setProfileModel(second)
+	if got := a.profileRequestEffort(); got != "" {
+		t.Fatalf("another provider inherited %s", got)
+	}
+	a.setProfileEffort("low")
+	a.resetProfileSelection()
+	prefs, err := loadUIPreferences(a.backend.service.DataRoot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.ui.Preferences = prefs
+	if got := a.createTaskInput("hello").ReasoningEffort; got != "high" || a.runtimeProfileLabel() != "Flash 高" {
+		t.Fatalf("default model = %q, label = %q", got, a.runtimeProfileLabel())
+	}
+	a.setProfileModel(second)
+	if got := a.profileRequestEffort(); got != "low" {
+		t.Fatal(got)
+	}
+	a.detail.Workflow.Steps = []workflows.Step{{Runtime: "dsh", Model: first, ReasoningEffort: "max"}}
+	a.restoreDshRunProfile()
+	if a.model != first || a.profileRequestEffort() != "max" {
+		t.Fatal("reopened run lost the follow-up effort")
+	}
+	a.setProfileEffort("off")
+	a.resetProfileSelection()
+	if got := a.profileRequestEffort(); got != "off" {
+		t.Fatalf("explicit off became %q", got)
+	}
+	a.restoreProfileDefaults()
+	if got := a.profileRequestEffort(); got != "" {
+		t.Fatalf("reset kept %q", got)
+	}
+	a.setProfileModel(second)
+	if got := a.profileRequestEffort(); got != "low" {
+		t.Fatalf("reset affected another provider: %q", got)
+	}
+}

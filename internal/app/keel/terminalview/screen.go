@@ -74,6 +74,7 @@ type Screen struct {
 	glyphs                            []text.Glyph
 	painter                           theme.GlyphPainter
 	cellWidth, lineHeight, baseline   float32
+	lastSize                          image.Point
 	match                             *terminalMatch
 }
 
@@ -553,6 +554,7 @@ func (s *Screen) events(gtx core.C) {
 			s.focused = e.Focus
 			s.IME.reset()
 			if e.Focus {
+				s.cursorChanged = gtx.Now
 				s.Emulator.Focus()
 			} else {
 				s.Emulator.Blur()
@@ -618,10 +620,13 @@ func (s *Screen) Layout(gtx core.C) core.D {
 	s.baseline = float32(gtx.Sp(unit.Sp(12)))
 	cols := max(2, min(1000, int(float32(size.X-20)/s.cellWidth)))
 	rows := max(1, min(500, int(float32(size.Y-12)/s.lineHeight)))
+	resized := size != s.lastSize
+	s.lastSize = size
 	if gtx.Enabled() {
 		if cols != s.Emulator.Width() || rows != s.Emulator.Height() {
 			s.Emulator.Resize(cols, rows)
 			s.HasSelection = false
+			s.cursorChanged = gtx.Now
 			if s.OnResize != nil {
 				s.OnResize(rows, cols)
 			}
@@ -702,9 +707,16 @@ func (s *Screen) Layout(gtx core.C) core.D {
 		left, top := 10+float32(cursor.X)*s.cellWidth, 6+float32(cursor.Y)*s.lineHeight
 		drawCursor := true
 		if s.focused && s.blink {
+			if s.cursorChanged.IsZero() || resized {
+				s.cursorChanged = gtx.Now
+			}
 			elapsed := gtx.Now.Sub(s.cursorChanged)
+			if elapsed < 0 {
+				elapsed = 0
+				s.cursorChanged = gtx.Now
+			}
 			drawCursor = elapsed%(1100*time.Millisecond) < 550*time.Millisecond
-			if gtx.Enabled() {
+			if gtx.Enabled() && !resized {
 				gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(550*time.Millisecond - elapsed%(550*time.Millisecond))})
 			}
 		}
@@ -728,7 +740,7 @@ func (s *Screen) Layout(gtx core.C) core.D {
 		pos := s.Emulator.CursorPosition()
 		s.drawText(gtx, params, string(s.IME.Text), 10+float32(pos.X)*s.cellWidth, 6+float32(pos.Y)*s.lineHeight+s.baseline, s.Palette.Foreground)
 	}
-	if gtx.Enabled() && gtx.Focused(s) {
+	if gtx.Enabled() && gtx.Focused(s) && (!resized || s.IME.composing()) {
 		caret := s.Emulator.CursorPosition()
 		caretX, caretY := 10+float32(caret.X)*s.cellWidth, 6+float32(caret.Y)*s.lineHeight
 		bounds := image.Rectangle{}
@@ -839,9 +851,20 @@ func mixColor(foreground, background color.NRGBA, amount float32) color.NRGBA {
 	return color.NRGBA{R: mix(foreground.R, background.R), G: mix(foreground.G, background.G), B: mix(foreground.B, background.B), A: 255}
 }
 
+var systemMonoFace font.Typeface
+
+// SetSystemMonoFace registers a loaded system monospace font (such as a Linux
+// Nerd Font) to prepend ahead of the default fallback monospace stack.
+func SetSystemMonoFace(face string) {
+	systemMonoFace = font.Typeface(strings.TrimSpace(face))
+}
+
 func Typeface(platform string) font.Typeface {
 	if platform == "windows" {
 		return "Consolas, Microsoft YaHei, Microsoft YaHei UI, SimSun, Go Mono, Segoe UI Emoji"
+	}
+	if systemMonoFace != "" {
+		return systemMonoFace + ", " + theme.MonoFace
 	}
 	return theme.MonoFace
 }

@@ -26,8 +26,8 @@ type dagEdge struct {
 
 const (
 	dagEdgeStub     = 20 // straight run out of and into a port
-	dagEdgeLaneGap  = 28 // clearance between the steps and the first lane
-	dagEdgeLaneStep = 14 // spacing between parallel lanes
+	dagEdgeLaneGap  = 34 // clearance between the steps and the first lane
+	dagEdgeLaneStep = 26 // generous vertical spacing so stacked rework pills never collide
 )
 
 func (e dagEdge) same(other *dagEdge) bool {

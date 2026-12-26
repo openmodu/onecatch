@@ -112,7 +112,14 @@ func attachmentThumbnail(path string) image.Image {
 	draw.CatmullRom.Scale(thumb, thumb.Bounds(), decoded, decoded.Bounds(), draw.Src, nil)
 	return thumb
 }
-func readClipboard(done func(core.ClipboardData, error)) {
+func (a *app) readClipboard(done func(core.ClipboardData, error)) {
+	// Wayland exposes the selection only on the focused window's connection.
+	// Resolve it on every paste because the main window can be recreated.
+	if a.window != nil {
+		clipboard.UseWaylandDisplay(a.window.WaylandDisplay())
+	} else {
+		clipboard.UseWaylandDisplay(nil)
+	}
 	clipboard.Read(func(data clipboard.Data, err error) {
 		result := core.ClipboardData{Text: data.Text, Files: data.Files}
 		for _, item := range data.Images {

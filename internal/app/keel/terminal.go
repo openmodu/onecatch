@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -21,7 +22,9 @@ type terminalPane struct {
 	Starting, Running, Removed bool
 	ExitCode                   int
 	Rows, Cols                 int
+	SentRows, SentCols         int
 	ResizeVersion              uint64
+	resizeTimer                *time.Timer
 }
 type terminalTab struct {
 	ID   string
@@ -47,20 +50,54 @@ type terminalState struct {
 	Creating                                 int
 	SplitMenu                                *kit.MenuView
 	MoreMenu                                 *kit.MenuView
+	eventsMu                                 sync.Mutex
+	queuedEvents                             []queuedTerminalEvent
+	eventsScheduled                          bool
+}
+
+type queuedTerminalEvent struct {
+	name    string
+	payload any
 }
 
 func (a *app) initTerminal() {
 	a.terminal = terminalState{Height: 286, SearchFound: true, Panes: map[string]*terminalPane{}, Sessions: map[string]string{}, Pending: map[string]*terminalPending{}, Retired: map[string]bool{}}
 	a.buildTerminalSplitMenu()
 	a.backend.terminal.SetEmitter(func(name string, payload any) {
-		core.Update(func() {
-			if !a.closed {
-				a.terminalEvent(name, payload)
-			}
-		})
+		s := &a.terminal
+		s.eventsMu.Lock()
+		s.queuedEvents = append(s.queuedEvents, queuedTerminalEvent{name: name, payload: payload})
+		schedule := !s.eventsScheduled
+		if schedule {
+			s.eventsScheduled = true
+		}
+		s.eventsMu.Unlock()
+		if !schedule {
+			return
+		}
+		core.UpdateIf(a.flushTerminalEvents)
 	})
 }
-func (a *app) terminalEvent(name string, payload any) {
+
+func (a *app) flushTerminalEvents() bool {
+	s := &a.terminal
+	s.eventsMu.Lock()
+	batch := s.queuedEvents
+	s.queuedEvents = nil
+	s.eventsScheduled = false
+	s.eventsMu.Unlock()
+	if a.closed || len(batch) == 0 {
+		return false
+	}
+	changed := false
+	for _, ev := range batch {
+		if a.terminalEvent(ev.name, ev.payload) {
+			changed = true
+		}
+	}
+	return changed
+}
+func (a *app) terminalEvent(name string, payload any) bool {
 	s := &a.terminal
 	var id string
 	var data []byte
@@ -68,23 +105,23 @@ func (a *app) terminalEvent(name string, payload any) {
 	switch frame := payload.(type) {
 	case terminalservice.OutputFrame:
 		if name != terminalservice.OutputEvent {
-			return
+			return false
 		}
 		id = frame.SessionID
 		var err error
 		data, err = base64.StdEncoding.DecodeString(frame.Data)
 		if err != nil {
 			a.fail(err)
-			return
+			return true
 		}
 	case terminalservice.ExitFrame:
 		if name != terminalservice.ExitEvent {
-			return
+			return false
 		}
 		id = frame.SessionID
 		exit = &frame
 	default:
-		return
+		return false
 	}
 	if p := s.Panes[s.Sessions[id]]; p != nil {
 		if len(data) > 0 {
@@ -96,12 +133,12 @@ func (a *app) terminalEvent(name string, payload any) {
 			p.Error = exit.Error
 			p.Screen.Writable = false
 		}
-		return
+		return len(data) > 0 || exit != nil
 	}
 	// The reader can emit output before Create returns. Retain these frames
 	// until binding the session, including a very fast process's exit status.
 	if s.Creating == 0 || s.Retired[id] {
-		return
+		return false
 	}
 	pending := s.Pending[id]
 	if pending == nil {
@@ -118,6 +155,7 @@ func (a *app) terminalEvent(name string, payload any) {
 	if exit != nil {
 		pending.Exit = exit
 	}
+	return false
 }
 func (a *app) toggleTerminal() {
 	if a.terminal.Open {
@@ -291,15 +329,32 @@ func (a *app) resizeTerminal(p *terminalPane) {
 	if !p.Running || p.Session.ID == "" || p.Removed {
 		return
 	}
+	if p.Rows == p.SentRows && p.Cols == p.SentCols {
+		if p.resizeTimer != nil {
+			p.resizeTimer.Stop()
+		}
+		return
+	}
 	p.ResizeVersion++
 	version := p.ResizeVersion
-	id, rows, cols := p.Session.ID, p.Rows, p.Cols
-	time.AfterFunc(140*time.Millisecond, func() {
-		core.Update(func() {
+	if p.resizeTimer != nil {
+		p.resizeTimer.Stop()
+	}
+	// Debounce PTY resize behind a single reusable timer and check state with
+	// core.UpdateIf returning false so window drag-resizing never fires a storm
+	// of spurious full-window redraws.
+	p.resizeTimer = time.AfterFunc(220*time.Millisecond, func() {
+		core.UpdateIf(func() bool {
 			if a.closed || p.Removed || !p.Running || p.ResizeVersion != version {
-				return
+				return false
 			}
+			if p.Rows == p.SentRows && p.Cols == p.SentCols {
+				return false
+			}
+			id, rows, cols := p.Session.ID, p.Rows, p.Cols
+			p.SentRows, p.SentCols = rows, cols
 			go func() { _ = a.backend.terminal.Resize(id, uint16(rows), uint16(cols)) }()
+			return false
 		})
 	})
 }
@@ -309,6 +364,10 @@ func (a *app) disposeTerminal(p *terminalPane) {
 	}
 	p.Removed = true
 	p.ResizeVersion++
+	if p.resizeTimer != nil {
+		p.resizeTimer.Stop()
+		p.resizeTimer = nil
+	}
 	p.Screen.Close()
 	delete(a.terminal.Panes, p.ID)
 	if id := p.Session.ID; id != "" {

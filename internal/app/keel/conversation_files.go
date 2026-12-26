@@ -201,16 +201,17 @@ func (a *app) fileChangeCard(cx *el.Context, e *entry, id string, v *fileChangeV
 		header.Child(v.copy.Render(cx))
 		header.Child(el.Div().ID(id + "/caret").Role("button").Name(toggleLabel).Focusable(true).CursorPointer().OnClick(toggle).FocusStyle(neutralFocus).Size(el.Dp(20)).Center().Child(uiassets.Lucide(cx, caret, 13, theme.Muted)))
 	}
-	card := el.Div().ID(id).WFull().Bg(theme.Surface).Border(1, seamColor).Rounded(11).Child(header)
+	card := el.Div().ID(id).WFull().Bg(theme.Surface).Child(header)
 	if change.Diff == "" {
-		return card.Child(el.Div().H(el.Dp(1)).Bg(seamColor), el.Text("未保存代码差异").TextSize(11).TextColor(theme.Muted).Px(16).Py(10))
+		card.Child(el.Div().H(el.Dp(1)).Bg(seamColor), el.Text("未保存代码差异").TextSize(11).TextColor(theme.Muted).Px(16).Py(10))
+		return cardRing(cardBorderColor, 11, card)
 	}
 	card.Child(el.Div().H(el.Dp(1)).Bg(seamColor), v.diffBlock(id, expanded))
 	footer := el.Div().ID(id + "/expand").Role("button").Name(map[bool]string{false: "展开完整差异", true: "收起差异"}[expanded]).
 		Focusable(true).CursorPointer().OnClick(toggle).FocusStyle(neutralFocus).Row().Items(el.Center).MinH(el.Dp(34)).Px(12).
 		Child(el.Text(map[bool]string{false: "展开完整差异", true: "收起差异"}[expanded]).TextSize(11).TextColor(theme.Muted))
 	card.Child(el.Div().H(el.Dp(1)).Bg(seamColor), footer)
-	return card
+	return cardRing(cardBorderColor, 11, card)
 }
 
 func (v *fileChangeView) diffBlock(id string, expanded bool) el.Element {

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/dyike/keel/ui/core"
+	domainteam "github.com/openmodu/onecatch/internal/domain/team"
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
 	desktopservice "github.com/openmodu/onecatch/internal/service/desktop"
 )
@@ -97,12 +98,21 @@ func (a *app) projectDefinitions() []domainworkflows.Definition {
 	return out
 }
 
-// selectableDefinitions lists every workflow a new task in this project can
-// use: the project's files first, then the app's own workflows.
+func isTeamWorkflow(id string) bool { return domainteam.IsTeamWorkflow(id) }
+
+func isEphemeralTeamWorkflow(id string) bool {
+	return strings.HasPrefix(id, "team-goal-") ||
+		strings.HasPrefix(id, "team-lead-") ||
+		strings.HasPrefix(id, "team-cos-")
+}
+
+// selectableDefinitions lists every workbench workflow a new task in this
+// project can use: project files first, then app workflows, excluding
+// autonomous team workflows so both domains stay cleanly separated.
 func (a *app) selectableDefinitions() []domainworkflows.Definition {
 	out := a.projectDefinitions()
 	for _, d := range a.definitions {
-		if d.ID != "single_agent" {
+		if d.ID != "single_agent" && !isTeamWorkflow(d.ID) {
 			out = append(out, d)
 		}
 	}
@@ -111,6 +121,11 @@ func (a *app) selectableDefinitions() []domainworkflows.Definition {
 
 func (a *app) findDefinition(id string) (domainworkflows.Definition, bool) {
 	for _, d := range a.selectableDefinitions() {
+		if d.ID == id {
+			return d, true
+		}
+	}
+	for _, d := range a.definitions {
 		if d.ID == id {
 			return d, true
 		}

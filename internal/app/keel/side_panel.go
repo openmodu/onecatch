@@ -8,15 +8,19 @@ import (
 	"github.com/dyike/keel/ui/theme"
 	"image"
 	"image/color"
+	"path"
 	"runtime"
+	"strings"
 )
 
 func (a *app) sidePanelCard(cx *el.Context, content el.Element) el.Element {
+	inner := el.Div().WFull().HFull().Bg(theme.Surface).Rounded(13).Decorate(func(gtx core.C, draw func()) {
+		defer clip.UniformRRect(image.Rectangle{Max: gtx.Constraints.Max}, gtx.Dp(13)).Push(gtx.Ops).Pop()
+		draw()
+	}).Child(content)
 	return el.Div().W(el.Dp(a.inspectorWidth(cx))).HFull().NoShrink().P(8).Pl(0).Child(
-		el.Div().WFull().HFull().Bg(theme.Surface).Rounded(14).Shadow(theme.ElevationSm).Child(el.Div().WFull().HFull().Decorate(func(gtx core.C, draw func()) {
-			defer clip.UniformRRect(image.Rectangle{Max: gtx.Constraints.Max}, gtx.Dp(14)).Push(gtx.Ops).Pop()
-			draw()
-		}).Child(content)))
+		el.Div().WFull().HFull().P(1).Rounded(14).Bg(cardBorderColor).Child(inner),
+	)
 }
 
 func (a *app) panelHeader(cx *el.Context, title string) *el.DivEl {
@@ -48,32 +52,76 @@ func (a *app) inspectorPanelHeader(cx *el.Context) *el.DivEl {
 		}))
 		w.MoreMenu = menu
 	}
-	title := "Changes"
-	if w.Tab == "files" {
-		title = "Files"
-	} else if w.Tab != "review" {
-		for _, tab := range inspectorTabs {
-			if tab.ID == w.Tab {
-				title = tab.Label
-			}
-		}
-	}
 	label, icon := "放大状态栏", "maximize-2"
 	if w.Maximized {
 		label, icon = "还原状态栏", "minimize-2"
 	}
-	bar := a.panelHeader(cx, title)
-	if w.Tab == "review" {
-		return a.reviewPanelHeader(cx, label, icon)
-
-	} else if w.Tab == "files" {
-		return a.filesPanelHeader(cx, label, icon)
-	} else {
-		bar.Child(el.Div().Grow())
+	tabStrip := el.Div().Row().Items(el.Center).Gap(2).P(3).Rounded(8).Bg(theme.Subtle).NoShrink()
+	shortLabels := map[string]string{"status": "状态", "files": "文件", "git": "Git", "review": "审阅", "events": "事件"}
+	for _, tab := range inspectorTabs {
+		t := tab
+		active := w.Tab == t.ID
+		fg, bg := theme.Muted, color.NRGBA{}
+		if active {
+			fg, bg = theme.Text, theme.Surface
+		}
+		tabStrip.Child(el.Div().ID("inspector-tab/" + t.ID).Role("button").Name(t.Label).Selected(active).Focusable(true).CursorPointer().
+			Row().Items(el.Center).Gap(4).Px(7).H(el.Dp(24)).Rounded(6).Bg(bg).
+			OnClick(func() { w.Tab = t.ID; a.loadInspector() }).
+			Hover(func(s *el.Style) {
+				if !active {
+					s.Bg(theme.SubtleHover)
+				}
+			}).FocusStyle(neutralFocus).
+			Child(el.Text(shortLabels[t.ID]).TextSize(11.5).Medium().TextColor(fg).MaxLines(1)))
 	}
-	return bar.Child(w.MoreMenu.Render(cx),
+	var subHeader el.Element
+	if w.Tab == "review" {
+		subHeader = a.reviewPanelHeader(cx)
+	} else if w.Tab == "files" {
+		subHeader = a.filesPanelHeader(cx)
+	}
+	topRow := a.panelHeader(cx, "")
+	if w.Maximized && a.sidebarCollapsed(cx) {
+		topRow.Child(iconAction(cx, "show-sidebar", "展开侧栏", "panel-left", a.toggleSidebar, false))
+	}
+	topRow.Child(
+		tabStrip,
+		el.Div().Grow(),
+		w.MoreMenu.Render(cx),
 		iconAction(cx, "maximize-inspector", label, icon, func() { w.Maximized = !w.Maximized }, false),
-		iconAction(cx, "hide-inspector", "收起检查面板", "x", func() { w.Visible = false; w.Maximized = false }, false))
+		iconAction(cx, "hide-inspector", "收起检查面板", "x", func() { w.Visible = false; w.Maximized = false }, false),
+	)
+	wrap := el.Div().NoShrink().WFull().Child(topRow, el.Div().H(el.Dp(1)).WFull().Bg(seamColor))
+	if subHeader != nil {
+		wrap.Child(subHeader, el.Div().H(el.Dp(1)).WFull().Bg(seamColor))
+	}
+	return wrap
+}
+
+func shortTerminalTitle(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "终端"
+	}
+	// Trim shell prompt titles like "user@host:~/Work/code/.../onecatch" to the
+	// concise directory name so tabs stay compact and scannable.
+	if idx := strings.IndexByte(s, ':'); idx > 0 && idx+1 < len(s) {
+		rest := strings.TrimSpace(s[idx+1:])
+		if strings.HasPrefix(rest, "/") || strings.HasPrefix(rest, "~") {
+			s = rest
+		}
+	}
+	if s == "~" || s == "/" {
+		return s
+	}
+	if strings.HasPrefix(s, "/") || strings.HasPrefix(s, "~/") {
+		base := path.Base(strings.TrimRight(s, "/"))
+		if base != "" && base != "." && base != "/" {
+			return base
+		}
+	}
+	return s
 }
 
 func (a *app) terminalPanelHeader(cx *el.Context) *el.DivEl {
@@ -88,7 +136,7 @@ func (a *app) terminalPanelHeader(cx *el.Context) *el.DivEl {
 		}))
 		s.MoreMenu = menu
 	}
-	bar := a.panelHeader(cx, "Terminal")
+	bar := a.panelHeader(cx, "终端")
 	tabs := el.Div().Row().Items(el.Center).Gap(4).Grow().W(el.Dp(0)).ScrollX().Scrollbars(el.ScrollbarHidden)
 	for _, tab := range s.Tabs {
 		tab := tab
@@ -96,10 +144,11 @@ func (a *app) terminalPanelHeader(cx *el.Context) *el.DivEl {
 		if len(ids) == 0 || s.Panes[ids[0]] == nil {
 			continue
 		}
-		title := s.Panes[ids[0]].Title
+		rawTitle := s.Panes[ids[0]].Title
+		title := shortTerminalTitle(rawTitle)
 		label := button(title, func() { a.selectTerminalTab(tab) }, kit.ButtonGhost).Size(26).Compact(true).Render(cx).(*el.DivEl)
-		label.Hover(func(s *el.Style) { s.Bg(color.NRGBA{}) })
-		close := iconAction(cx, "terminal-close/"+tab.ID, "关闭终端标签 "+title, "x", func() { a.closeTerminalTab(tab.ID) }, false).(*el.DivEl)
+		label.MaxW(el.Dp(168)).Hover(func(s *el.Style) { s.Bg(color.NRGBA{}) })
+		close := iconAction(cx, "terminal-close/"+tab.ID, "关闭终端标签 "+rawTitle, "x", func() { a.closeTerminalTab(tab.ID) }, false).(*el.DivEl)
 		close.Size(el.Dp(22)).Rounded(4).Hover(func(s *el.Style) { s.Bg(theme.Highlight) })
 		item := el.Div().Row().Items(el.Center).NoShrink().H(el.Dp(28)).Pr(3).Rounded(7).
 			Hover(func(s *el.Style) { s.Bg(theme.SubtleHover) }).Child(label, close)
@@ -112,7 +161,8 @@ func (a *app) terminalPanelHeader(cx *el.Context) *el.DivEl {
 	if s.Maximized {
 		label, icon = "还原终端", "minimize-2"
 	}
-	return bar.Child(tabs, iconAction(cx, "terminal-new", "新建终端", "plus", func() { a.createTerminal("") }, false),
+	bar.Child(tabs, iconAction(cx, "terminal-new", "新建终端", "plus", func() { a.createTerminal("") }, false),
 		s.MoreMenu.Render(cx), iconAction(cx, "terminal-maximize", label, icon, func() { s.Maximized = !s.Maximized }, false),
 		iconAction(cx, "terminal-collapse", "关闭所有终端", "x", a.closeTerminalPanel, false))
+	return el.Div().NoShrink().WFull().Child(bar, el.Div().H(el.Dp(1)).WFull().Bg(seamColor))
 }

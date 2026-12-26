@@ -89,6 +89,9 @@ type Request struct {
 	// history) and applies Prompt as the next turn. The id is the SessionID a
 	// previous Result reported.
 	ResumeSessionID string
+	// Set only by local project preparation, never by inspection or helpers.
+	dshWorkspaceFile string
+	dshWeb           *dshWeb
 	// Environment is the complete environment inherited by the child process.
 	// Nil preserves the parent process environment.
 	Environment []string

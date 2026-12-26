@@ -56,23 +56,86 @@ func (a *app) dagEditor(cx *el.Context) el.Element {
 	if a.window != nil {
 		a.prepareWorkflowModels(*d)
 	}
+	vw, _ := cx.ViewportSize()
+	if !a.ui.WorkflowFullscreen && vw > 0 {
+		vw = max(float32(320), vw-48)
+	}
+	narrow := vw > 0 && vw < 1040
+	veryNarrow := vw > 0 && vw < 760
 	a.workflowEditor.SoftWrap(true).OnChange(a.applyWorkflowSource)
-	top := el.Div().Row().Wrap().Items(el.Center).MinH(el.Dp(32)).Gap(8).Child(
-		dagAction(cx, "workflow-loop-toggle", map[bool]string{true: "循环运行 · 开", false: "循环运行 · 关"}[d.LoopEnabled], "rotate-ccw", false, false, func() { d.LoopEnabled = !d.LoopEnabled; a.syncWorkflowDocument() }, d.LoopEnabled), el.Div().Grow(),
-		dagAction(cx, "dag-fullscreen", map[bool]string{true: "退出全屏", false: "全屏"}[a.ui.WorkflowFullscreen], map[bool]string{true: "minimize-2", false: "maximize-2"}[a.ui.WorkflowFullscreen], false, false, func() { a.ui.WorkflowFullscreen = !a.ui.WorkflowFullscreen }),
-		dagAction(cx, "dag-save", map[bool]string{true: "保存中…", false: "保存"}[a.busy], "save", true, a.busy || a.ui.DAG.SourceError != "" || a.ui.DAG.IDError != "" || a.editingWorkflow == "single_agent", a.saveWorkflow))
 	rounds := make([]kit.SelectOption, 0, 10)
 	for n := 1; n <= 10; n++ {
-		rounds = append(rounds, kit.SelectOption{Value: strconv.Itoa(n), Label: fmt.Sprintf("%d 轮", n)})
+		rounds = append(rounds, kit.SelectOption{Value: strconv.Itoa(n), Label: fmt.Sprintf("返工 %d 轮", n)})
 	}
-	identity := el.Div().Row().Gap(16).P(16).NoShrink().Rounded(12).Bg(theme.Surface).Child(
-		el.Div().Grow().W(el.Dp(0)).Child(dagField("名称", a.dagText("workflow-name", "工作流名称", &d.Name))),
-		el.Div().Grow().W(el.Dp(0)).Child(dagField("ID", field("workflow-id", "工作流 ID", &d.ID).TextSize(14).H(el.Dp(36)).WFull().OnChange(func(string) { a.syncWorkflowDocument() }))),
-		el.Div().W(el.Dp(140)).NoShrink().Child(dagField("返工上限", a.workflowSelect(cx, "dag-rework-rounds", "返工上限", strconv.Itoa(max(1, d.Policy.MaxReworkRounds)), rounds, func(value string) {
-			d.Policy.MaxReworkRounds, _ = strconv.Atoi(value)
-		}))))
-	header := el.Div().Px(20).Py(16).Gap(16).NoShrink().Child(top, identity, el.Div().Absolute().Left(0).Right(0).Bottom(0).H(el.Dp(1)).Bg(seamColor))
-	hint := "拖动步骤调整位置 · 点击两个步骤的连接点建立连线 · 点击连线删除"
+	back := dagAction(cx, "dag-back", "返回工作流", "chevron-left", false, false, func() { a.ui.WorkflowSource, a.ui.WorkflowFullscreen = false, false })
+	nameW := float32(168)
+	idW := float32(126)
+	roundsW := float32(122)
+	if veryNarrow {
+		nameW, idW, roundsW = 124, 96, 120
+	} else if narrow {
+		nameW, idW, roundsW = 148, 112, 120
+	}
+	nameInput := a.dagText("workflow-name", "工作流名称", &d.Name)
+	idInput := field("workflow-id", "ID", &d.ID).Mono().TextSize(11.5).H(el.Dp(32)).W(el.Dp(idW)).OnChange(func(string) { a.syncWorkflowDocument() })
+	roundsPicker := el.Div().W(el.Dp(roundsW)).NoShrink().Child(a.workflowSelect(cx, "dag-rework-rounds", "返工上限", strconv.Itoa(max(1, d.Policy.MaxReworkRounds)), rounds, func(value string) {
+		d.Policy.MaxReworkRounds, _ = strconv.Atoi(value)
+	}))
+	modeBar := el.Div().Row().Items(el.Center).Gap(2).P(2).Rounded(8).Bg(theme.Subtle).NoShrink()
+	for _, opt := range []struct{ id, label string }{{"canvas", "画布"}, {"split", "分屏"}, {"source", "JSON"}} {
+		opt := opt
+		active := a.ui.DAG.viewMode() == opt.id
+		fg, bg := theme.Muted, color.NRGBA{}
+		if active {
+			fg, bg = theme.Text, theme.Surface
+		}
+		modeBar.Child(el.Div().ID("dag-mode/"+opt.id).Role("button").Name("视图 "+opt.label).Selected(active).Focusable(true).CursorPointer().
+			Px(10).H(el.Dp(26)).Rounded(6).Bg(bg).Center().OnClick(func() {
+				a.ui.DAG.ViewMode = opt.id
+				if opt.id == "source" {
+					// Give JSON editing full width by default; user can still toggle config drawer anytime.
+					a.ui.DAG.InspectorOpen = false
+				}
+			}).
+			Child(el.Text(opt.label).TextSize(12).Medium().TextColor(fg)))
+	}
+	issueCount := len(a.ui.DAG.Validation)
+	if a.ui.DAG.SourceError != "" {
+		issueCount++
+	}
+	valBg, valFg, valText := teamTintedBg(theme.Success, 22), theme.Success, "校验"
+	if issueCount > 0 {
+		valBg, valFg, valText = teamTintedBg(accessWarningColor(), 24), accessWarningColor(), fmt.Sprintf("%d 项问题", issueCount)
+	}
+	valBtn := el.Div().ID("dag-validate").Role("button").Name("校验").Focusable(true).CursorPointer().
+		Row().Items(el.Center).Gap(5).H(el.Dp(30)).Px(10).Rounded(8).Bg(valBg).OnClick(a.validateDAG).
+		Child(uiassets.Lucide(cx, "circle-check", 13, valFg), el.Text(valText).TextSize(12).Medium().TextColor(valFg))
+	inspectorToggle := dagAction(cx, "dag-inspector-toggle", "节点配置", "settings-2", false, false, func() { a.ui.DAG.InspectorOpen = !a.ui.DAG.InspectorOpen }, a.ui.DAG.InspectorOpen)
+
+	// Responsive wrapping top bar keeps Back, Mode switch, Config toggle, Validation, and Save reachable at 640/960/1440.
+	headerRow := el.Div().Row().Wrap().Items(el.Center).Gap(6).Child(
+		back,
+		el.Div().W(el.Dp(nameW)).NoShrink().Child(nameInput),
+		idInput,
+		roundsPicker,
+	)
+	if !narrow {
+		headerRow.Child(el.Div().Grow())
+	}
+	headerRow.Child(modeBar)
+	if !narrow {
+		headerRow.Child(el.Div().Grow())
+	}
+	headerRow.Child(
+		inspectorToggle,
+		valBtn,
+		dagAction(cx, "workflow-loop-toggle", map[bool]string{true: "循环开", false: "循环关"}[d.LoopEnabled], "rotate-ccw", false, false, func() { d.LoopEnabled = !d.LoopEnabled; a.syncWorkflowDocument() }, d.LoopEnabled),
+		dagAction(cx, "dag-fullscreen", map[bool]string{true: "退出全屏", false: "全屏"}[a.ui.WorkflowFullscreen], map[bool]string{true: "minimize-2", false: "maximize-2"}[a.ui.WorkflowFullscreen], false, false, func() { a.ui.WorkflowFullscreen = !a.ui.WorkflowFullscreen }),
+		a.newWorkflowMenu(cx),
+		dagAction(cx, "dag-save", map[bool]string{true: "保存中…", false: "保存"}[a.busy], "save", true, a.busy || a.ui.DAG.SourceError != "" || a.ui.DAG.IDError != "" || a.editingWorkflow == "single_agent", a.saveWorkflow),
+	)
+	header := el.Div().Px(14).Py(8).NoShrink().Bg(theme.Surface).Child(headerRow)
+	hint := "拖动步骤调整位置 · 点击连接点建立连线 · 点击连线删除"
 	if from := a.ui.DAG.ConnectFrom; from != "" {
 		if a.ui.DAG.connectKind() == domainworkflows.EdgeRework {
 			hint = "「" + from + "」不通过时把工作退回给谁？点击目标步骤的连接点"
@@ -80,53 +143,82 @@ func (a *app) dagEditor(cx *el.Context) el.Element {
 			hint = "「" + from + "」完成后交给谁？点击目标步骤的连接点"
 		}
 	}
-	sourceFraction := float32(.36)
-	if a.ui.DAG.InspectorOpen {
-		sourceFraction = .26
-	}
-	source := el.Div().ID("dag-source-pane").W(el.Frac(sourceFraction)).NoShrink().HFull().Child(el.Text("源码 · JSON").TextSize(12).Medium().Px(12).Py(8), a.workflowEditor.Render(cx))
-	// Connection controls belong to the canvas viewport, rather than the
-	// scrollable graph, so they stay reachable while panning either axis.
-	viewport := el.Div().ID("dag-viewport").Grow().H(el.Dp(0)).WFull().Child(
-		el.Div().Px(12).Py(12).NoShrink().Child(a.dagCanvasToolbar(cx)),
-		el.Div().ID("dag-scroll").WFull().Grow().H(el.Dp(0)).ScrollX().ScrollY().Child(a.dagCanvas(cx)),
-	)
-	canvas := el.Div().ID("dag-canvas").Grow().W(el.Dp(0)).HFull().Child(el.Text("画布").TextSize(12).Medium().Px(12).Py(8), viewport, el.Text(hint).TextSize(11).TextColor(theme.Muted).Px(12).Py(8))
-	main := el.Div().Row().Grow().H(el.Dp(0)).Child(source, el.Div().W(el.Dp(1)).HFull().NoShrink().Bg(seamColor), canvas)
-
-	// Keep node configuration accessible alongside the live preview.
-	if a.ui.DAG.InspectorOpen {
-		main.Child(el.Div().W(el.Dp(1)).HFull().NoShrink().Bg(seamColor), a.dagInspector(cx))
-	}
-	footer := el.Div().ID("dag-validation").Row().Items(el.Center).NoShrink().MinH(el.Dp(44)).Px(16).Py(6).Gap(12).Bg(theme.Subtle).Child(dagAction(cx, "dag-validate", "校验", "circle-check", false, false, a.validateDAG))
-	notes := el.Div().Row().Grow().W(el.Dp(0)).ScrollX().Gap(12)
-	if a.ui.DAG.SourceError != "" {
-		notes.Child(el.Text(a.ui.DAG.SourceError).TextSize(12).TextColor(theme.DangerText))
-	} else if len(a.ui.DAG.Validation) == 0 {
-		notes.Child(el.Text("依赖不能成环；返工只能退回到上游步骤；可能并行的两个步骤不能同时写工作区。").TextSize(12).TextColor(theme.Muted).MaxLines(1))
-	} else {
-		for _, issue := range a.ui.DAG.Validation {
-			notes.Child(el.Text(issue.Path + " · " + issue.Message).TextSize(12).TextColor(theme.DangerText).MaxLines(1))
+	mode := a.ui.DAG.viewMode()
+	// Use an overlay drawer in narrow viewports, narrow split view, or JSON mode so
+	// canvas/code editing keeps full usable width and controls are never clipped.
+	drawerMode := narrow || mode == "source" || (mode == "split" && vw > 0 && vw < 1180)
+	source := el.Div().ID("dag-source-pane").NoShrink().HFull().Child(el.Text("源码 · JSON").TextSize(12).Medium().TextColor(theme.Muted).Px(12).Py(8), a.workflowEditor.Render(cx))
+	if mode == "split" {
+		sourceFraction := float32(.36)
+		if a.ui.DAG.InspectorOpen && !drawerMode {
+			sourceFraction = .28
 		}
+		source.W(el.Frac(sourceFraction))
+	} else {
+		source.Grow().W(el.Dp(0))
 	}
-	footer.Child(notes)
-	return el.Div().ID("dag-editor").Grow().H(el.Dp(0)).Disabled(a.busy).Child(header, el.Div().Px(20).Child(a.errorBanner(cx)), main, footer)
+	// Floating bottom pill toolbar hugs its controls tightly, clear of the horizontal scrollbar.
+	viewport := el.Div().ID("dag-viewport").Grow().H(el.Dp(0)).WFull().Child(
+		el.Div().ID("dag-scroll").WFull().Grow().H(el.Dp(0)).ScrollX().ScrollY().Child(a.dagCanvas(cx)),
+		el.Div().Absolute().Left(12).Bottom(20).Child(a.dagCanvasToolbar(cx)),
+	)
+	canvas := el.Div().ID("dag-canvas").Grow().W(el.Dp(0)).HFull().Child(
+		viewport,
+		el.Div().Row().Items(el.Center).Px(14).Py(5).Bg(theme.Bg).Child(
+			el.Text(hint).TextSize(11).TextColor(theme.Muted).MaxLines(1),
+		),
+	)
+	main := el.Div().Row().Grow().H(el.Dp(0))
+	switch mode {
+	case "source":
+		main.Child(source)
+	case "split":
+		main.Child(source, el.Div().W(el.Dp(1)).HFull().NoShrink().Bg(seamColor), canvas)
+	default:
+		main.Child(canvas)
+	}
+	if a.ui.DAG.InspectorOpen && !drawerMode {
+		main.Child(el.Div().W(el.Dp(1)).HFull().NoShrink().Bg(seamColor), a.dagInspector(cx, 320, false))
+	}
+	if a.ui.DAG.InspectorOpen && drawerMode {
+		drawerW := float32(320)
+		if vw > 0 {
+			drawerW = min(320, max(240, vw-36))
+		}
+		drawer := el.Div().Absolute().Top(0).Bottom(0).Right(0).Row().Shadow(theme.ElevationMd).Child(
+			el.Div().W(el.Dp(1)).HFull().NoShrink().Bg(cardBorderColor),
+			a.dagInspector(cx, drawerW, true),
+		)
+		main.Child(drawer)
+	}
+	root := el.Div().ID("dag-editor").Grow().H(el.Dp(0)).Disabled(a.busy).Child(header, el.Div().H(el.Dp(1)).WFull().Bg(seamColor))
+	if a.errorText != "" {
+		root.Child(el.Div().Px(16).Pt(8).Child(a.errorBanner(cx)))
+	}
+	if issueCount > 0 {
+		notes := el.Div().ID("dag-validation").Row().Wrap().Items(el.Center).Px(16).Py(6).Gap(10).Bg(teamTintedBg(accessWarningColor(), 18))
+		if a.ui.DAG.SourceError != "" {
+			notes.Child(el.Text(a.ui.DAG.SourceError).TextSize(11.5).TextColor(accessWarningColor()))
+		}
+		for _, issue := range a.ui.DAG.Validation {
+			notes.Child(el.Text(issue.Path + " · " + issue.Message).TextSize(11.5).TextColor(accessWarningColor()))
+		}
+		root.Child(notes, el.Div().H(el.Dp(1)).WFull().Bg(seamColor))
+	}
+	return root.Child(main)
 }
 
 func (a *app) dagCanvasToolbar(cx *el.Context) el.Element {
-	// Wrap whole groups on narrow canvases: never separate the connection
-	// label from its modes or hide actions behind the inspector.
 	edit := el.Div().Row().Items(el.Center).Gap(8).NoShrink().Child(
-		dagAction(cx, "dag-add", "步骤", "plus", false, a.busy, a.addDAGNode),
+		dagAction(cx, "dag-add", "步骤", "plus", true, a.busy, a.addDAGNode),
 		el.Div().W(el.Dp(1)).H(el.Dp(20)).NoShrink().Bg(seamColor),
 		el.Text("连线").TextSize(12).TextColor(theme.Muted), a.dagConnectToggle(cx),
 	)
 	arrange := el.Div().Row().Items(el.Center).Gap(6).NoShrink().Child(
 		dagAction(cx, "dag-layout", "自动布局", "layout-grid", false, a.busy, a.layoutDAG),
-		dagAction(cx, "dag-inspector-toggle", "节点配置", "settings-2", false, false, func() { a.ui.DAG.InspectorOpen = !a.ui.DAG.InspectorOpen }, a.ui.DAG.InspectorOpen),
 	)
-	return el.Div().ID("dag-connect-toolbar").WFull().MaxW(el.Dp(520)).
-		Row().Wrap().Items(el.Center).Gap(10).P(6).Rounded(9).Bg(theme.Surface).Shadow(theme.ElevationSm).Child(edit, arrange)
+	inner := el.Div().ID("dag-connect-toolbar").Row().Items(el.Center).Gap(8).Px(10).Py(6).Bg(theme.Surface).NoShrink().Child(edit, arrange)
+	return el.Div().P(1).Rounded(12).Bg(cardBorderColor).Shadow(theme.ElevationMd).NoShrink().Child(inner.Rounded(11))
 }
 
 func (a *app) dagCanvas(cx *el.Context) el.Element {
@@ -275,9 +367,13 @@ func stepFlowHint(d domainworkflows.Definition, id string) string {
 	return strings.Join(parts, " · ")
 }
 
-func (a *app) dagInspector(cx *el.Context) el.Element {
+func (a *app) dagInspector(cx *el.Context, width float32, overlay bool) el.Element {
 	d := &a.ui.WorkflowDraft
-	panel := el.Div().ID("dag-inspector").W(el.Dp(320)).NoShrink().HFull().Bg(theme.Bg)
+	bg := theme.Bg
+	if overlay {
+		bg = theme.Surface
+	}
+	panel := el.Div().ID("dag-inspector").W(el.Dp(width)).NoShrink().HFull().Bg(bg)
 	if len(d.Steps) == 0 {
 		return panel
 	}
@@ -287,7 +383,8 @@ func (a *app) dagInspector(cx *el.Context) el.Element {
 	remove := iconButton("", func() { a.removeWorkflowStep(i) }, kit.ButtonGhost, kit.IconTrash).ID("dag-delete").Name("删除步骤").Size(28).Compact(true)
 	remove.SetDisabled(len(d.Steps) <= 1)
 	remove.Content(el.ViewFunc(func(cx *el.Context) el.Element { return uiassets.Lucide(cx, "trash-2", 14, theme.DangerText) }))
-	panel.Child(el.Div().Row().Items(el.Start).Px(16).Py(14).H(el.Dp(77)).NoShrink().Gap(12).Child(el.Div().Grow().W(el.Dp(0)).Gap(4).Child(el.Text("步骤").TextSize(11).TextColor(theme.Muted).Medium(), el.Text(s.Name).TextSize(14).Bold().MaxLines(1)), remove.Render(cx), el.Div().Absolute().Left(0).Right(0).Bottom(0).H(el.Dp(1)).Bg(seamColor)))
+	closeBtn := iconAction(cx, "dag-inspector-close", "收起节点配置", "x", func() { a.ui.DAG.InspectorOpen = false }, false)
+	panel.Child(el.Div().Row().Items(el.Start).Px(16).Py(14).H(el.Dp(77)).NoShrink().Gap(8).Child(el.Div().Grow().W(el.Dp(0)).Gap(4).Child(el.Text("步骤").TextSize(11).TextColor(theme.Muted).Medium(), el.Text(s.Name).TextSize(14).Bold().MaxLines(1)), remove.Render(cx), closeBtn, el.Div().Absolute().Left(0).Right(0).Bottom(0).H(el.Dp(1)).Bg(seamColor)))
 	fields := el.Div().ID("dag-fields").Grow().H(el.Dp(0)).ScrollY().P(16).Gap(16)
 	fields.Child(dagField("名称", a.dagText("dag-node-name", "步骤名称", &s.Name)), dagField("ID", field("dag-node-id", "步骤 ID", &a.ui.WorkflowStepID).Mono().TextSize(14).H(el.Dp(36)).WFull().OnChange(func(id string) {
 		old := s.ID

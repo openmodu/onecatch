@@ -52,7 +52,9 @@ func (a *app) terminalDock(cx *el.Context) el.Element {
 	} else {
 		dock.H(el.Dp(a.terminalHeight(cx)))
 	}
-	dock.Child(el.Div().H(el.Dp(1)).WFull().NoShrink().Bg(seamColor))
+	if a.page != "" {
+		dock.Child(el.Div().H(el.Dp(1)).WFull().NoShrink().Bg(seamColor))
+	}
 	if !s.Maximized && a.page != "" {
 		dock.Child(el.Div().Absolute().Left(0).Right(0).Top(-5).H(el.Dp(10)).ID("terminal-resize").Role("separator").Name("调整终端高度").Focusable(true).Cursor(pointer.CursorRowResize).OnDrag(func(e el.DragEvent) {
 			switch e.Kind {

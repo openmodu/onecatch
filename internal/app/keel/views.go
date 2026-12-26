@@ -11,6 +11,7 @@ import (
 	"github.com/dyike/keel/gio/io/key"
 	"github.com/dyike/keel/gio/io/system"
 	"github.com/dyike/keel/gio/op/clip"
+	"github.com/dyike/keel/gio/unit"
 	"github.com/dyike/keel/ui/core"
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/kit"
@@ -23,15 +24,55 @@ import (
 )
 
 var (
-	sidebarColor = theme.RGB(0xfafaf9)
-	seamColor    = theme.RGB(0xe4e4e1)
+	sidebarColor    = theme.RGB(0xf3f3f0)
+	seamColor       = theme.RGB(0xe2e2dd)
+	cardBorderColor = theme.RGB(0xdfdfd9)
 )
 
 func accessWarningColor() color.NRGBA {
 	if theme.Text.R > 128 {
-		return theme.RGB(0xf28b82)
+		return theme.RGB(0xf87171)
 	}
-	return theme.RGB(0xb7443e)
+	return theme.RGB(0xc53030)
+}
+
+func accentPalette(dark bool, accent string) (primary, hover, info, onColor color.NRGBA) {
+	if dark {
+		onColor = theme.RGB(0xf4f7f7)
+		switch accent {
+		case "ocean":
+			return theme.RGB(0x3b82a6), theme.RGB(0x4b94b8), theme.RGB(0x7cc0e2), onColor
+		case "violet":
+			return theme.RGB(0x7c68b8), theme.RGB(0x8e7bc8), theme.RGB(0xb3a1e6), onColor
+		case "amber":
+			return theme.RGB(0xb88635), theme.RGB(0xc99746), theme.RGB(0xe2b970), onColor
+		default: // forest: calm desaturated slate-teal, never neon
+			return theme.RGB(0x367d79), theme.RGB(0x448f8b), theme.RGB(0x7bc2be), onColor
+		}
+	}
+	onColor = theme.RGB(0xffffff)
+	switch accent {
+	case "ocean":
+		return theme.RGB(0x0f5f8a), theme.RGB(0x0c4e72), theme.RGB(0x0f5f8a), onColor
+	case "violet":
+		return theme.RGB(0x5b3ca6), theme.RGB(0x4b308c), theme.RGB(0x5b3ca6), onColor
+	case "amber":
+		return theme.RGB(0x8c4d0f), theme.RGB(0x733e0b), theme.RGB(0x8c4d0f), onColor
+	default: // forest
+		return theme.RGB(0x1f6362), theme.RGB(0x18504f), theme.RGB(0x1f6362), onColor
+	}
+}
+
+// cardRing draws a crisp 1dp border around a rounded surface and clips its
+// inner children cleanly to the inner radius so headers/footers never bleed.
+func cardRing(stroke color.NRGBA, radius float32, inner *el.DivEl) *el.DivEl {
+	innerRadius := max(float32(0), radius-1)
+	clipped := inner.WFull().Rounded(innerRadius).Decorate(func(gtx core.C, draw func()) {
+		r := gtx.Dp(unit.Dp(innerRadius))
+		defer clip.UniformRRect(image.Rectangle{Max: gtx.Constraints.Max}, r).Push(gtx.Ops).Pop()
+		draw()
+	})
+	return el.Div().WFull().P(1).Rounded(radius).Bg(stroke).Child(clipped)
 }
 
 func applyPalette(dark bool) { applyAppPalette(dark, "forest") }
@@ -41,32 +82,44 @@ func applyAppPalette(dark bool, accent string) {
 	markdown.SelectionBg = theme.RGB(0xb4d5fe)
 	if dark {
 		p = theme.Dark()
-		markdown.SelectionBg = theme.RGB(0x305476)
-		p.Bg, p.Surface, p.Subtle, p.SubtleHover = theme.RGB(0x222222), theme.RGB(0x2c2c2c), theme.RGB(0x333333), theme.RGB(0x3e3e3e)
-		sidebarColor, seamColor = theme.RGB(0x272727), theme.RGB(0x393939)
+		markdown.SelectionBg = theme.RGB(0x254b62)
+		p.Bg = theme.RGB(0x15171a)
+		sidebarColor = theme.RGB(0x1b1e23)
+		p.Surface = theme.RGB(0x21252c)
+		p.Subtle = theme.RGB(0x282d36)
+		p.SubtleHover = theme.RGB(0x323844)
+		seamColor = theme.RGB(0x2e3440)
+		cardBorderColor = theme.RGB(0x343b48)
+		p.Text = theme.RGB(0xedeff4)
+		p.Muted = theme.RGB(0x9ca4b4)
+		p.Success = theme.RGB(0x4ade80)
+		p.Warning = theme.RGB(0xfbbf24)
+		p.Danger = theme.RGB(0xc53030)
+		p.DangerHover = theme.RGB(0xdc2626)
+		p.DangerText = theme.RGB(0xf87171)
 	} else {
-		p.Bg, p.Surface = theme.RGB(0xfcfcfb), theme.RGB(0xffffff)
-		p.Text, p.Muted = theme.RGB(0x1a1a1a), theme.RGB(0x73726e)
-		p.Subtle, p.SubtleHover = theme.RGB(0xf2f2f1), theme.RGB(0xedece8)
-		sidebarColor, seamColor = theme.RGB(0xfafaf9), theme.RGB(0xe4e4e1)
+		p.Bg = theme.RGB(0xfcfcfb)
+		sidebarColor = theme.RGB(0xf3f3f0)
+		p.Surface = theme.RGB(0xffffff)
+		p.Subtle = theme.RGB(0xf0f0ec)
+		p.SubtleHover = theme.RGB(0xe7e7e2)
+		seamColor = theme.RGB(0xe2e2dd)
+		cardBorderColor = theme.RGB(0xdfdfd9)
+		p.Text = theme.RGB(0x18181b)
+		p.Muted = theme.RGB(0x6e6d69)
+		p.Success = theme.RGB(0x15803d)
+		p.Warning = theme.RGB(0xb45309)
+		p.Danger = theme.RGB(0xc53030)
+		p.DangerHover = theme.RGB(0xa82424)
+		p.DangerText = theme.RGB(0xb91c1c)
 	}
-	p.OnColor = theme.RGB(0xffffff)
-	if dark {
-		p.OnColor = p.Bg
-		p.Text = theme.RGB(0xefefef)
-		p.Muted = theme.RGB(0xb6b6b6)
-	}
-	p.Primary = p.Text
+	p.Primary, p.PrimaryHover, p.Info, p.OnColor = accentPalette(dark, accent)
+	p.PrimaryText = p.Info
 	p.Frameless = true
-	p.Info = theme.RGB(0x216e78)
-	if dark {
-		p.Info = theme.RGB(0x73e0eb)
-	}
-	p.PrimaryHover, p.PrimaryText = p.Primary, p.Primary
 	p.Highlight = p.SubtleHover
 	p.CodeBg = p.Subtle
-	// All controls use fills for selection and focus. Only pane seams have a
-	// stroke; they are drawn explicitly rather than as a component's outer box.
+	// Keep Keel controls frameless; cards and inputs draw explicit 1dp hairlines
+	// via cardRing so borders stay crisp without boxing Ghost buttons.
 	p.Border = color.NRGBA{}
 	// Gio composites its scrim in linear light; this matches the source's
 	// half-black CSS overlay after conversion to display pixels.
@@ -186,9 +239,6 @@ func (a *app) Render(cx *el.Context) el.Element {
 			root.Child(a.inspectorSeam(cx), a.sidePanelCard(cx, a.inspector(cx)))
 		}
 	}
-	if !a.teamHome() && a.page == "skills" && a.skills.Visible {
-		root.Child(a.skillResizeSeam("skill-inspector-resize", "调整 Skills 检查面板宽度", &a.skills.Width, 280, 820, true), a.skillInspector(cx))
-	}
 	root.Child(peekTrigger)
 	if usesDesktopHeader(runtime.GOOS) {
 		return el.Div().WFull().HFull().Bg(theme.Bg).Child(a.header(cx), root.Grow().H(el.Dp(0)))
@@ -212,25 +262,54 @@ func (a *app) headerForPlatform(cx *el.Context, platform string) el.Element {
 	if a.page == "skills" {
 		title = "Skills 管理"
 	}
-	var leadingIcon el.Element = uiassets.Outline(cx, kit.IconFolder, 18, theme.Muted)
+	var leadingIcon el.Element = uiassets.Lucide(cx, "folder", 16, theme.Muted)
+	switch a.page {
+	case "skills":
+		leadingIcon = uiassets.Lucide(cx, "sparkles", 16, theme.Primary)
+	case "usage":
+		leadingIcon = uiassets.Lucide(cx, "chart-no-axes-column", 16, theme.Info)
+	}
 	if a.teamHome() {
 		title = a.teamHeaderTitle()
 		leadingIcon = nil
 	}
-	left := el.Div().Row().Items(el.Center).Gap(10).Grow().HFull().Child(leadingIcon)
-	if !a.teamHome() && a.task != nil && a.page == "" {
-		category := a.task.Category
-		if category == "" || category == "other" {
-			category = "其他"
+	left := el.Div().Row().Items(el.Center).Gap(8).Grow().HFull().Child(leadingIcon)
+	if !a.teamHome() && a.page == "" {
+		if ws := a.workspaceForID(a.workspaceID); ws.Name != "" {
+			left.Child(
+				el.Text(ws.Name).TextSize(13).TextColor(theme.Muted).MaxLines(1),
+				el.Text("/").TextSize(12).TextColor(seamColor).MaxLines(1),
+			)
 		}
-		left.Child(el.Div().Px(5).Py(2).Rounded(4).Bg(theme.Subtle).Child(el.Text(category).TextSize(10).TextColor(theme.Muted)))
 	}
 	if usesDesktopHeader(platform) {
 		left = windowsDragArea(left)
 	} else {
 		left = dragArea(cx, left)
 	}
-	left.Child(el.Text(title).Grow().W(el.Dp(0)).MaxLines(1).Medium().TextSize(13))
+	left.Child(el.Text(title).MaxLines(1).Medium().TextSize(13))
+	if !a.teamHome() && a.task != nil && a.page == "" {
+		status := string(a.task.Status)
+		if a.detail != nil && a.detail.Run.Status != "" {
+			status = string(a.detail.Run.Status)
+		}
+		if status != "" {
+			bg, fg := theme.Subtle, theme.Muted
+			switch status {
+			case "running":
+				bg, fg = teamTintedBg(theme.Success, 26), theme.Success
+			case "paused", "queued":
+				bg, fg = teamTintedBg(theme.Warning, 26), theme.Warning
+			case "failed":
+				bg, fg = teamTintedBg(accessWarningColor(), 26), accessWarningColor()
+			}
+			left.Child(el.Div().NoShrink().Row().Items(el.Center).Gap(5).Px(7).Py(2).Rounded(10).Bg(bg).Child(
+				el.Div().NoShrink().Size(el.Dp(6)).Rounded(3).Bg(fg),
+				el.Text(runStatus(status)).TextSize(11).Medium().TextColor(fg).MaxLines(1),
+			))
+		}
+	}
+	left.Child(el.Div().Grow().W(el.Dp(0)))
 	bar := el.Div().Row().Items(el.Center).H(el.Dp(mainTitleBarHeight)).Px(18).Gap(4)
 	if !usesDesktopHeader(platform) && a.sidebarCollapsed(cx) {
 		if platform == "darwin" {
@@ -262,18 +341,47 @@ func (a *app) headerForPlatform(cx *el.Context, platform string) el.Element {
 	if a.ui.Preferences.Mode == "team" && a.team.detail {
 		bar.Child(button("团队首页", func() { a.team.detail = false; a.loadTeam() }, kit.ButtonGhost).ID("team-home").Render(cx))
 	}
+	headerPill := func(id, name, iconName, text string, badge int, active bool, cb func()) el.Element {
+		fg, bg := theme.Muted, color.NRGBA{}
+		if active {
+			fg, bg = theme.Text, theme.Subtle
+		}
+		row := el.Div().Row().Items(el.Center).Gap(5).Child(
+			uiassets.Lucide(cx, iconName, 14, fg),
+			el.Text(text).TextSize(12).TextColor(fg).MaxLines(1),
+		)
+		if badge > 0 {
+			row.Child(el.Div().Px(5).Py(1).Rounded(7).Bg(theme.Subtle).Child(
+				el.Text(formatNumber(int64(badge))).TextSize(10.5).Medium().TextColor(theme.Info).MaxLines(1),
+			))
+		}
+		return el.Div().ID(id).Role("button").Name(name).Selected(active).Focusable(true).CursorPointer().
+			H(el.Dp(28)).Px(8).Rounded(7).Bg(bg).Center().OnClick(cb).
+			Hover(func(s *el.Style) { s.Bg(theme.SubtleHover) }).FocusStyle(neutralFocus).Child(row)
+	}
+	actions := el.Div().Row().Items(el.Center).Gap(6).NoShrink()
+	hasActions := false
 	if !a.teamHome() && (a.page == "" || a.page == "skills") {
-		bar.Child(iconAction(cx, "toggle-terminal", "Terminal", "terminal", a.toggleTerminal, a.terminal.Open))
+		actions.Child(headerPill("toggle-terminal", "Terminal", "terminal", "终端", 0, a.terminal.Open, a.toggleTerminal))
+		hasActions = true
 	}
 	if !a.teamHome() && a.page == "" {
-		bar.Child(
-			iconAction(cx, "show-changes", "Changes", "square-diff", func() { a.toggleInspector("review") }, a.workbench.Visible && a.workbench.Tab == "review"),
-			iconAction(cx, "show-files", "Files", "folder", func() { a.toggleInspector("files") }, a.workbench.Visible && a.workbench.Tab == "files"),
+		changedCount := 0
+		if a.captionGit != nil {
+			changedCount = len(a.captionGit.Files)
+		}
+		actions.Child(
+			headerPill("show-changes", "Changes", "square-diff", "改动", changedCount, a.workbench.Visible && a.workbench.Tab == "review", func() { a.toggleInspector("review") }),
+			headerPill("show-files", "Files", "folder", "文件", 0, a.workbench.Visible && a.workbench.Tab == "files", func() { a.toggleInspector("files") }),
 			a.headerMore(cx),
 		)
+		hasActions = true
 	}
-	if !a.teamHome() && a.page == "skills" && !a.skills.Visible {
-		bar.Child(iconAction(cx, "show-skill-inspector", "展开检查面板", "panel-right-open", func() { a.openSkillInspector(a.skills.Tab) }, false))
+	if hasActions {
+		if usesDesktopHeader(platform) {
+			actions.Pr(8)
+		}
+		bar.Child(actions)
 	}
 	if usesDesktopHeader(platform) {
 		bar.H(el.Dp(44)).Pr(0).Child(desktopWindowButtons(cx))
@@ -292,9 +400,23 @@ func (a *app) content(cx *el.Context) el.Element {
 		return a.usagePage(cx)
 	}
 	if a.task == nil {
-		return el.Div().Grow().Center().Px(24).Pb(46).Child(el.Div().WFull().MaxW(el.Dp(920)).Gap(18).Child(
+		if len(a.workspaces) == 0 {
+			onboarding := cardRing(cardBorderColor, 16, el.Div().Bg(theme.Surface).P(28).Items(el.Center).Gap(14).Child(
+				el.Div().Size(el.Dp(44)).Rounded(12).Bg(mixColor(theme.Primary, theme.Surface, 0.12)).Center().Child(uiassets.Lucide(cx, "folder", 22, theme.Primary)),
+				el.Div().Items(el.Center).Gap(6).Child(
+					el.Text(uiText("先添加一个本地或远端项目")).TextSize(18).Bold(),
+					el.Text(uiText("OneCatch 会在原目录运行 Agent，不会复制或上传你的代码仓库。")).TextSize(13).TextColor(theme.Muted),
+				),
+				el.Div().Row().Items(el.Center).Gap(10).Pt(4).Child(
+					button("添加第一个项目", a.newProject, kit.ButtonPrimary).ID("empty-add-project").Size(34).Render(cx),
+					button("配置 Agent Harness", func() { a.openSettingsSection("harness") }, kit.ButtonSecondary).ID("empty-open-harness").Size(34).Render(cx),
+				),
+			))
+			return el.Div().Grow().Center().Px(24).Pb(46).Child(el.Div().WFull().MaxW(el.Dp(560)).Gap(16).Child(onboarding, a.errorBanner(cx)))
+		}
+		return el.Div().Grow().Center().Px(24).Pb(46).Child(el.Div().WFull().MaxW(el.Dp(860)).Gap(20).Child(
 			el.Div().WFull().Items(el.Center).Gap(8).Child(el.Text(uiText("你想推进什么？")).TextSize(28).Bold(), el.Text(uiText("描述目标和约束，任务标题会由 AI 自动生成。")).TextSize(13).TextColor(theme.Muted)),
-			a.composer(cx), a.workspaceCaption(cx), a.errorBanner(cx),
+			a.composer(cx), a.errorBanner(cx),
 		))
 	}
 	column := el.Div().Grow().H(el.Dp(0))
@@ -304,7 +426,25 @@ func (a *app) content(cx *el.Context) el.Element {
 		column.Child(el.Div().Px(32).Py(8).Child(el.Text("正在读取对话…").TextColor(theme.Muted).TextSize(12)))
 	}
 
-	column.Child(a.conversationScroll(cx), el.Div().Center().Px(24).Pt(8).Pb(14).Child(el.Div().WFull().MaxW(el.Dp(920)).Gap(10).Child(a.errorBanner(cx), a.composerContext(cx), a.composer(cx), a.workspaceCaption(cx))))
+	// Keep the conversation scroller full-height down to the bottom edge so the
+	// scrollbar track is never clipped or shifted when the composer grows.
+	// Right(14) leaves the rightmost scrollbar track unobstructed all the way down.
+	composerDock := el.Div().ID("composer-dock").Absolute().Left(0).Right(14).Bottom(0).
+		Bg(theme.Bg).Center().Px(24).Pt(10).Pb(14).
+		Decorate(func(gtx core.C, draw func()) {
+			if gtx.Enabled() {
+				scale := gtx.Metric.PxPerDp
+				if scale <= 0 {
+					scale = 1
+				}
+				if h := float32(gtx.Constraints.Max.Y) / scale; h > 0 {
+					a.composerHeight = h
+				}
+			}
+			draw()
+		}).
+		Child(el.Div().WFull().MaxW(el.Dp(860)).Gap(10).Child(a.errorBanner(cx), a.composerContext(cx), a.composer(cx)))
+	column.Child(a.conversationScroll(cx), composerDock)
 	return column
 }
 
@@ -338,6 +478,9 @@ func (a *app) composer(cx *el.Context) el.Element {
 		hint = "继续发送消息…"
 		if a.detail.Run.Status == domainworkflows.RunPaused && !a.detail.Active {
 			hint = "补充指令并恢复运行…"
+			if dshSessionBlocked(a.detail.Run) {
+				hint = "连接 DSH Web 或释放会话后重新发送…"
+			}
 		}
 		if _, ok := a.mentionWorkflow(); ok {
 			hint = strings.TrimSuffix(hint, "…") + "，@ 某个步骤只发给它…"
@@ -349,7 +492,7 @@ func (a *app) composer(cx *el.Context) el.Element {
 	}
 	input := messageInput("prompt", "任务指令", hint, rows, 10, a.send, func(e el.KeyEvent) bool {
 		return a.composerSkillKey(cx, e) || a.composerMentionKey(cx, e)
-	}).PasteReader(readClipboard).OnPaste(a.pasteTaskAttachments).OnPasteError(a.fail).Document(&a.promptDocument).OnChange(func(text string) { a.prompt = text }).Scrollbars(el.ScrollbarAlways).WFull()
+	}).PasteReader(a.readClipboard).OnPaste(a.pasteTaskAttachments).OnPasteError(a.fail).Document(&a.promptDocument).OnChange(func(text string) { a.prompt = text }).Scrollbars(el.ScrollbarAlways).WFull()
 	if a.skillPicker.open || a.mentionPicker.open {
 		input.CaptureKeys(string(key.NameReturn), string(key.NameEnter), string(key.NameTab), string(key.NameEscape), string(key.NameUpArrow), string(key.NameDownArrow))
 	}
@@ -378,7 +521,7 @@ func (a *app) composer(cx *el.Context) el.Element {
 		}
 		controls.Child(accessValue(cx, a.task.Sandbox, label))
 	} else {
-		controls.Child(el.Div().W(el.Dp(136)).Child(a.sandbox.Render(cx)))
+		controls.Child(el.Div().W(el.Dp(126)).Child(a.sandbox.Render(cx)))
 	}
 	if gauge := a.contextGauge(cx); gauge != nil {
 		controls.Child(gauge)
@@ -403,16 +546,24 @@ func (a *app) composer(cx *el.Context) el.Element {
 	if a.library.Queue && a.task == nil {
 		sendLabel = "加入队列"
 	}
-	canResumeEmpty := a.detail != nil && !a.detail.Active && a.detail.Run.Status == domainworkflows.RunPaused
+	canResumeEmpty := a.canResumeEmpty()
 	sendDisabled := a.instructionBusy() || a.loading || a.task != nil && a.task.Status == domaintasks.StatusQueued && a.runID == "" || (a.task == nil || a.runID != "") && !canResumeEmpty && strings.TrimSpace(a.prompt) == "" && len(a.attachments.Items) == 0 || a.attachments.Loading || a.attachments.Picking
 	if a.task == nil && !a.conversationWorkerReady() {
 		sendDisabled = true
 	}
 	sendControl := sendButton(cx, "send", sendLabel, a.send, a.busy, sendDisabled)
 	if a.detail != nil && a.detail.Active && strings.TrimSpace(a.prompt) == "" && len(a.attachments.Items) == 0 {
-		stop := iconButton("", a.stop, kit.ButtonSecondary, kit.IconBan).ID("stop").Name("停止当前轮次").Size(30).Compact(true).Loading(a.busy)
+		stopBg := teamTintedBg(accessWarningColor(), 28)
+		stopFg := accessWarningColor()
+		stop := button("停止", a.stop, kit.ButtonGhost).ID("stop").Name("停止当前轮次").Size(30).Compact(true).Loading(a.busy).
+			Content(el.ViewFunc(func(cx *el.Context) el.Element {
+				return el.Div().Row().Items(el.Center).Gap(5).Child(
+					el.Div().Size(el.Dp(8)).Rounded(2).Bg(stopFg),
+					el.Text("停止").TextSize(12).Medium().TextColor(stopFg),
+				)
+			}))
 		stop.SetDisabled(a.instructionBusy() || a.loading)
-		controls.Child(stop.Render(cx))
+		controls.Child(stop.Render(cx).(*el.DivEl).Bg(stopBg).Rounded(8).Px(10).NoShrink())
 	} else if a.detail == nil || a.detail.Run.Status == domainworkflows.RunRunning || a.detail.Run.Status == domainworkflows.RunPaused || a.detail.Run.Status == domainworkflows.RunCompleted {
 		controls.Child(sendControl)
 	}
@@ -428,14 +579,46 @@ func (a *app) composer(cx *el.Context) el.Element {
 	if a.task == nil && !a.conversationWorkerReady() {
 		box.Child(el.Text(uiText("所选 Worker 不可用，或不支持当前 Agent。请选择可用的执行位置。")).TextSize(12).TextColor(theme.Danger))
 	}
-	return el.Div().WFull().Child(a.pendingInstructionList(cx), box)
+	cardInner := el.Div().WFull().Bg(theme.Surface).Child(
+		box,
+		el.Div().H(el.Dp(1)).WFull().Bg(seamColor),
+		el.Div().WFull().Bg(theme.Subtle).Px(12).Py(6).Child(a.workspaceCaption(cx)),
+	)
+	framed := cardRing(cardBorderColor, 16, cardInner).Shadow(theme.ElevationSm)
+	return el.Div().WFull().Child(a.pendingInstructionList(cx), framed)
 }
 
 func (a *app) errorBanner(cx *el.Context) el.Element {
 	if a.errorText == "" {
 		return el.Div().Hidden(true)
 	}
-	return el.Div().Row().Items(el.Center).Gap(8).P(10).Rounded(8).Bg(theme.Subtle).Child(kit.Icon(kit.IconWarning).Color(theme.DangerText).Size(16).Render(cx), el.Text(a.errorText).TextSize(12).TextColor(theme.DangerText).Grow(), action(cx, "dismiss-error", "", kit.IconClose, func() { a.errorText = "" }))
+	errColor := accessWarningColor()
+	errText := a.errorText
+	copyBtn := kit.CopyButton(func() string { return errText }).Content(el.ViewFunc(func(cx *el.Context) el.Element {
+		return el.Div().Row().Items(el.Center).Gap(4).Px(6).Py(2).Rounded(6).Bg(theme.Surface).Child(
+			uiassets.Lucide(cx, "copy", 12, theme.Muted),
+			el.Text("复制详情").TextSize(11).TextColor(theme.Text),
+		)
+	}))
+	errBg := mixColor(errColor, theme.Surface, 0.08)
+	inner := el.Div().WFull().Bg(errBg).Px(14).Py(10).Gap(6).Child(
+		el.Div().Row().Items(el.Center).Gap(8).Child(
+			kit.Icon(kit.IconWarning).Color(errColor).Size(15).Render(cx),
+			el.Text("操作未完成").TextSize(12.5).Medium().TextColor(errColor).Grow(),
+			copyBtn.Render(cx),
+			action(cx, "dismiss-error", "", kit.IconClose, func() { a.errorText = "" }),
+		),
+		el.Text(errText).Mono().TextSize(11.5).TextColor(theme.Text).LineHeight(1.45),
+	)
+	return cardRing(mixColor(errColor, seamColor, 0.55), 11, inner)
+}
+
+func (a *app) conversationBottomInset() float32 {
+	h := a.composerHeight
+	if h <= 0 {
+		h = 156
+	}
+	return h + 12
 }
 
 func (a *app) message(cx *el.Context, index int) el.Element {
@@ -448,10 +631,16 @@ func (a *app) message(cx *el.Context, index int) el.Element {
 		a.conversation.renderedRows = make(map[string]bool)
 	}
 	a.conversation.renderedRows[e.key] = true
+	var row el.Element
 	if len(e.columns) > 0 {
-		return a.parallelPages(cx, e)
+		row = a.parallelPages(cx, e)
+	} else {
+		row = a.messageEntry(cx, e, index)
 	}
-	return a.messageEntry(cx, e, index)
+	if index == len(rows)-1 {
+		return el.Div().NoShrink().WFull().Pb(a.conversationBottomInset()).Child(row)
+	}
+	return row
 }
 
 func (a *app) messageEntry(cx *el.Context, e *entry, index int) el.Element {
@@ -541,54 +730,104 @@ func (a *app) messageEntry(cx *el.Context, e *entry, index int) el.Element {
 }
 
 func (a *app) requestMessage(cx *el.Context, e *entry) el.Element {
-	content := el.Div().WFull().P(14).Gap(10)
 	if e.permission != nil {
-		content.Child(el.Text("需要你的许可").Medium(), el.Text(e.permission.ToolName+"  "+e.text).TextSize(13), el.Text(e.permission.Description).TextSize(12).TextColor(theme.Muted))
-		if len(e.permission.Input) > 0 {
+		warnColor := accessWarningColor()
+		inner := el.Div().WFull().Bg(mixColor(warnColor, theme.Surface, 0.04)).P(16).Gap(10)
+		head := el.Div().Row().Items(el.Center).Gap(8).Child(
+			el.Div().Row().Items(el.Center).Gap(5).Px(8).Py(3).Rounded(8).Bg(mixColor(warnColor, theme.Surface, 0.12)).Child(
+				uiassets.Lucide(cx, "shield-alert", 13, warnColor),
+				el.Text("需要你的明确授权").TextSize(11).Medium().TextColor(warnColor),
+			),
+			el.Text(e.permission.ToolName).TextSize(13).Medium(),
+		)
+		inner.Child(head)
+		if e.permission.Description != "" {
+			inner.Child(el.Text(e.permission.Description).TextSize(13).LineHeight(1.5))
+		}
+		cmdText := strings.TrimSpace(e.text)
+		if cmdText == "" && len(e.permission.Input) > 0 {
+			if rawCmd, ok := e.permission.Input["command"].(string); ok && strings.TrimSpace(rawCmd) != "" {
+				cmdText = rawCmd
+			}
+		}
+		if cmdText != "" {
+			inner.Child(el.Div().WFull().Rounded(8).Bg(theme.CodeBg).Px(12).Py(9).Child(
+				el.Text("$ " + cmdText).Mono().TextSize(12).TextColor(theme.Text).LineHeight(1.5),
+			))
+		} else if len(e.permission.Input) > 0 {
 			data, _ := json.MarshalIndent(e.permission.Input, "", "  ")
-			content.Child(el.Text(string(data)).Mono().TextSize(12).TextColor(theme.Muted))
+			inner.Child(el.Div().WFull().Rounded(8).Bg(theme.CodeBg).Px(12).Py(9).Child(
+				el.Text(string(data)).Mono().TextSize(11.5).TextColor(theme.Muted).LineHeight(1.45),
+			))
 		}
 		if a.detail != nil && a.detail.Active {
-			content.Child(el.Div().Row().Gap(8).Child(button("允许一次", func() { a.respondPermission(e, "allow_once") }, kit.ButtonPrimary).Render(cx), button("拒绝", func() { a.respondPermission(e, "deny") }, kit.ButtonSecondary).Render(cx)))
+			deny := button("拒绝", func() { a.respondPermission(e, "deny") }, kit.ButtonSecondary).Size(32).Render(cx)
+			allow := button("允许一次", func() { a.respondPermission(e, "allow_once") }, kit.ButtonDanger).Size(32).Render(cx)
+			inner.Child(el.Div().Row().Items(el.Center).Gap(8).Pt(2).Child(deny, allow))
 		}
-	} else if e.question != nil {
+		return inner
+	}
+	if e.question != nil {
+		inner := el.Div().WFull().P(16).Gap(10)
 		heading := "等待你的回答"
 		if e.question.Async {
 			heading = "可以补充信息，任务仍在继续"
 		}
-		content.Child(el.Text(heading).Medium())
+		inner.Child(el.Div().Row().Items(el.Center).Gap(6).Child(
+			uiassets.Lucide(cx, "message-square", 14, theme.Info),
+			el.Text(heading).TextSize(12.5).Medium().TextColor(theme.Muted),
+		))
 		busy := a.pendingResponses[e.question.ID]
 		active := a.detail != nil && a.detail.Active
 		complete := true
 		for _, q := range e.question.Questions {
 			key := requestKey(e.step, e.question.ID) + "/" + q.ID
-			content.Child(el.Text(q.Question).TextSize(14))
-			options := el.Div().Row().Wrap().Gap(6)
+			inner.Child(el.Text(q.Question).TextSize(14).Medium().LineHeight(1.5))
+			options := el.Div().WFull().Gap(6)
 			for _, option := range q.Options {
-				choice := button(option.Label, func() { a.answers[key] = option.Label }, kit.ButtonSecondary).Selected(a.answers[key] == option.Label)
-				choice.SetDisabled(busy || !active)
-				options.Child(choice.Render(cx))
-				if option.Description != "" {
-					options.Child(el.Text(option.Description).TextSize(12).TextColor(theme.Muted))
+				opt := option
+				selected := a.answers[key] == opt.Label
+				bg := theme.Subtle
+				if selected {
+					bg = mixColor(theme.Primary, theme.Surface, 0.14)
 				}
+				dot := el.Div().Size(el.Dp(13)).Rounded(7).Bg(cardBorderColor).Center().NoShrink()
+				if selected {
+					dot = el.Div().Size(el.Dp(13)).Rounded(7).Bg(theme.Primary).Center().NoShrink().Child(
+						el.Div().Size(el.Dp(5)).Rounded(3).Bg(theme.OnColor),
+					)
+				}
+				body := el.Div().Grow().W(el.Dp(0)).Gap(2).Child(
+					el.Text(opt.Label).TextSize(13).Medium().TextColor(theme.Text),
+				)
+				if opt.Description != "" {
+					body.Child(el.Text(opt.Description).TextSize(12).TextColor(theme.Muted).LineHeight(1.4))
+				}
+				card := el.Div().Role("button").Name(opt.Label).Selected(selected).Focusable(!busy && active).Disabled(busy || !active).
+					CursorPointer().Row().Items(el.Start).Gap(10).Px(12).Py(9).Rounded(9).Bg(bg).
+					OnClick(func() { a.answers[key] = opt.Label }).
+					Hover(func(s *el.Style) { s.Bg(theme.SubtleHover) }).FocusStyle(neutralFocus).
+					Child(el.Div().Pt(3).Child(dot), body)
+				options.Child(card)
 			}
 			answer := a.answers[key]
 			complete = complete && strings.TrimSpace(answer) != ""
-			input := field("answer/"+key, "你的回答", &answer).ReadOnly(busy || !active).OnChange(func(value string) { a.answers[key] = value })
+			input := field("answer/"+key, "或输入自定义回答…", &answer).ReadOnly(busy || !active).OnChange(func(value string) { a.answers[key] = value }).WFull().MinH(el.Dp(34))
 			if q.IsSecret {
 				input.Password()
 			}
-			content.Child(options, input)
+			inner.Child(options, input)
 		}
 		if active {
-			submit := button("提交回答", func() { a.respondQuestion(e, false) }, kit.ButtonPrimary)
+			submit := button("提交回答", func() { a.respondQuestion(e, false) }, kit.ButtonPrimary).Size(32)
 			submit.SetDisabled(busy || !complete)
-			skip := button("跳过", func() { a.respondQuestion(e, true) }, kit.ButtonGhost)
+			skip := button("跳过", func() { a.respondQuestion(e, true) }, kit.ButtonGhost).Size(32)
 			skip.SetDisabled(busy)
-			content.Child(el.Div().Row().Gap(8).Child(submit.Render(cx), skip.Render(cx)))
+			inner.Child(el.Div().Row().Gap(8).Pt(2).Child(submit.Render(cx), skip.Render(cx)))
 		}
+		return inner
 	}
-	return content
+	return el.Div().WFull().P(14)
 }
 
 func runStatus(status string) string {
@@ -631,5 +870,5 @@ func (a *app) conversationScroll(cx *el.Context) el.Element {
 	jump := el.Div().ID("jump-latest").Role("button").Name("回到最新").Focusable(true).Size(el.Dp(36)).Rounded(18).Center().
 		Bg(theme.Surface).Border(1, seamColor).Shadow(theme.ElevationSm).CursorPointer().OnClick(a.scroller.ScrollToEnd).
 		Hover(func(s *el.Style) { s.Bg(theme.Subtle) }).FocusStyle(neutralFocus).Child(uiassets.Lucide(cx, "arrow-down", 20, theme.Text))
-	return area.Child(el.Div().Absolute().Left(0).Right(0).Bottom(12).Row().Justify(el.Center).Child(jump))
+	return area.Child(el.Div().Absolute().Left(0).Right(14).Bottom(a.conversationBottomInset()).Row().Justify(el.Center).Child(jump))
 }

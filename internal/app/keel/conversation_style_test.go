@@ -149,7 +149,7 @@ func TestConversationTableDividersAndComposerSurface(t *testing.T) {
 					if !ok {
 						t.Fatal("missing composer editor")
 					}
-					surface := theme.Subtle
+					surface := theme.Surface
 					y := editor.Bounds.Min.Y + editor.Bounds.Dy()/2
 					for _, x := range []int{editor.Bounds.Min.X - 4*scale, editor.Bounds.Max.X - 16*scale} {
 						if got := at(x, y); got != surface {

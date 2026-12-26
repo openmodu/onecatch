@@ -14,7 +14,7 @@ an `agentrun.Result`, so workflows do not depend on the transport.
 | `modu` | native Go SDK, or `modu_code -p … -json` | `--resume` | n/a |
 | `pi` | `pi -p --mode json` | `--session <id>` | `--tools` allowlist |
 | `grok` | ACP over stdio (`grok agent … stdio`) | `session/load` | `GROK_SANDBOX` profile |
-| `dsh` | `dsh acp` over stdio | `session/resume` | `DSH_PERMISSION_MODE` |
+| `dsh` | Local DSH Web when authorized, otherwise `dsh acp` | Same session ID | Web permission preset or `DSH_PERMISSION_MODE` |
 | `agy` | `agy acp` over stdio | `session/resume` | `--sandbox` or explicit full access |
 
 ## Codex session ownership
@@ -198,6 +198,22 @@ sandbox flag. `--list-models` prints a padded table used for model discovery.
 
 ## DeepSeek Harness and Antigravity CLI
 
+For local interactive Dsh runs, start `dsh web` and paste its full loopback
+launch URL (including `?token=…`) into **本机 DSH Web** in the DeepSeek Harness
+settings. Click **连接**. OneCatch exchanges the URL for a cookie and stores
+the origin and cookie in `~/.onecatch/dsh-web.json` (0600 on Unix). **断开**
+removes the local credential. Reconnect after a port change or expiration.
+Use the same Dsh home and profile for the Web service and CLI.
+
+Before each turn, a refused connection to the configured listener selects
+ACP. Once Web responds, authentication failures, busy sessions, mismatched
+working directories and ambiguous delivery errors stop the turn without
+replay. New sessions use the project's workspace ID. Both paths resume
+the stored Dsh session ID. Web output follows recorded events for the
+submitted request, at message granularity. Handle permission prompts in
+DSH Web. Selecting a model via Web can update Dsh's own default selection.
+The Web RPC format was tested with Dsh 0.3.0-rc.4.
+
 Both use the same ACP client as Grok. Before sending the prompt the client
 waits for each `session/set_config_option` acknowledgement. Dsh uses a JSON
 provider/model pair for `model` and accepts `reasoning_effort`. Agy uses a
@@ -210,6 +226,17 @@ configured another route. A menu selection keeps the exact ACP provider/model
 value. With no selected model, an explicit `acp` route in the user's
 `profiles/acp/cordis.patch.yml` takes precedence over `agent-default-model`.
 With neither override, the server chooses its own default.
+
+Keel remembers explicit dsh thinking choices per worker and provider/model
+in `keel-ui.json`, including an explicit `off`. Opening a conversation restores
+its run profile first. Dsh model and effort changes keep the session. Reapplying
+the same model on `session/resume` resets the effort in dsh 0.3.0-rc.4, so
+OneCatch skips that option when the returned model already matches.
+
+Direct Dsh tasks send one user message per ACP prompt. Queued instructions
+run in order, each on the same session. A failed turn pauses instead of
+automatically replaying a potentially recorded action. A new follow-up
+does not prepend the original task even if launch failed before session creation.
 
 Dsh now owns session persistence. Old headless logs remain on disk and are
 not imported into ACP.
@@ -232,7 +259,9 @@ staging paths and ephemeral helpers are skipped. No trust grants are added.
   Antigravity uses `~/.gemini/config/projects` and matches both plain folder
   and Git resources, including multi-root projects. These are local file
   formats checked against dsh 0.3.0-rc.4 and agy 1.6.4. An incompatible dsh
-  registry stops registration so existing data stays intact. ACP receives
+  registry stops registration so existing data stays intact. After Dsh opens
+  or resumes a local session, OneCatch adds its ID to the matching workspace's
+  `sessionIds` once, preserving existing order and user assignments. ACP receives
   the working directory independently of project display names.
 * Claude, Pi and Modu CLI store sessions under per-directory paths. OneCatch
   prepares those directories and leaves session creation to each CLI.

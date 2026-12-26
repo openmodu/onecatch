@@ -34,10 +34,10 @@ type skillWorkspaceState struct {
 	Actions                                                                       *kit.MenuView
 	TargetMenus                                                                   map[string]*kit.MenuView
 	Debug                                                                         skillDebugState
-	CreateName, CreateDescription, CreateError, Error, ListError, Busy, Pane, Tab string
-	ListVersion, FileVersion, TreeVersion                                         uint64
-	Width, RailWidth, TreeWidth, DragX                                            float32
-	Visible, Maximized, TreeCollapsed                                             bool
+	CreateName, CreateDescription, CreateError, Error, ListError, FileError, FailedFile, Busy, Pane, Tab string
+	ListVersion, FileVersion, TreeVersion                                                                uint64
+	Width, RailWidth, TreeWidth, DragX                                                                   float32
+	Visible, Maximized, TreeCollapsed, TreeManual                                                        bool
 	Tree                                                                          map[string][]skillmanager.SkillFileEntry
 	Expanded, DirectoryLoading                                                    map[string]bool
 	DirectoryVersions                                                             map[string]uint64
@@ -52,6 +52,14 @@ type skillFileBuffer struct {
 	Draft, Error string
 	Saving       bool
 	Version      uint64
+}
+
+func (a *app) skillDebugActive() bool {
+	return a.skills.Pane == "debug" || (a.skills.Visible && a.skills.Tab == "debug")
+}
+
+func (a *app) skillFilesActive() bool {
+	return a.skills.Pane == "files" || (a.skills.Visible && a.skills.Tab == "files")
 }
 
 func (a *app) skillService() skillLibraryService {
@@ -130,7 +138,7 @@ func (a *app) applySkillList(version uint64, items []skillmanager.Skill, targets
 			core.Update(func() { a.applySkillDocument(version, name, doc, err) })
 		}()
 	}
-	if a.skills.Visible {
+	if a.skillFilesActive() || a.skillDebugActive() {
 		a.refreshSkillTree()
 	}
 }
@@ -144,6 +152,7 @@ func (a *app) selectSkill(name string) {
 	a.skills.Error = ""
 	a.library.SkillDoc = nil
 	a.skills.Pane = "skill"
+	a.skills.Visible = false
 	if name == "" {
 		a.library.SkillDoc = nil
 		a.skills.Preview.SetSource("")
@@ -165,7 +174,7 @@ func (a *app) applySkillDocument(version uint64, name string, doc skillmanager.S
 	}
 	a.library.SkillDoc = &doc
 	a.skills.Expanded[name] = true
-	if a.skills.Visible {
+	if a.skillFilesActive() || a.skillDebugActive() {
 		a.loadSkillDirectory(name)
 	}
 }
@@ -346,30 +355,45 @@ func (a *app) skillsPage(cx *el.Context) el.Element {
 	if !a.sidebarCollapsed(cx) {
 		available -= a.sidebarWidth(cx) + 1
 	}
-	if s.Visible {
-		available -= min(s.Width, max(280, available-400)) + 1
+	railWidth := min(s.RailWidth, max(196, available-300))
+	if available > 0 && available < 760 {
+		railWidth = min(railWidth, 210)
 	}
-	railWidth := min(s.RailWidth, max(176, available-161))
 	mainWidth := max(float32(0), available-railWidth-1)
-	padding := float32(32)
-	headerPadding := float32(24)
-	if mainWidth < 320 {
+	padding := float32(28)
+	headerPadding := float32(22)
+	if mainWidth < 360 {
 		padding, headerPadding = 12, 12
 	}
-	bar := el.Div().Row().Items(el.Center).H(el.Dp(48)).Px(8).Gap(1).Child(iconAction(cx, "refresh-skills", "刷新", "refresh-cw", a.loadSkills, false), iconAction(cx, "create-skill", "新建 Skill", "plus", a.showSkillCreate, false), iconAction(cx, "sync-skills", "同步", "folder-sync", func() { s.Pane = "sync"; a.loadSkills() }, s.Pane == "sync"))
-	rail := el.Div().Role("complementary").Name("Skill 库").W(el.Dp(railWidth)).NoShrink().HFull().Child(bar, el.Div().Px(8).Pb(8).Child(field("skill-search", "搜索 Skill", &a.library.SkillSearch).H(el.Dp(28)).MinH(el.Dp(28)).MaxH(el.Dp(28)).Py(0).Px(10).TextSize(12)))
-	rows := el.Div().ScrollY().Grow().H(el.Dp(0)).Px(8).Pb(8).Gap(1)
+	bar := el.Div().Row().Items(el.Center).H(el.Dp(48)).Px(10).Gap(6).Child(
+		el.Text(fmt.Sprintf("%d 个 Skill", len(a.library.Skills))).TextSize(12).Medium().TextColor(theme.Muted).Grow(),
+		el.Div().Row().Items(el.Center).Gap(2).Child(
+			iconAction(cx, "refresh-skills", "刷新", "refresh-cw", a.loadSkills, false),
+			iconAction(cx, "create-skill", "新建 Skill", "plus", a.showSkillCreate, false),
+		),
+	)
+	rail := el.Div().Role("complementary").Name("Skill 库").W(el.Dp(railWidth)).NoShrink().HFull().Bg(sidebarColor).Child(
+		bar,
+		el.Div().Px(10).Pb(10).Child(cardRing(cardBorderColor, 9, el.Div().Bg(theme.Surface).Child(
+			field("skill-search", "搜索 Skill", &a.library.SkillSearch).Bg(theme.Surface).H(el.Dp(30)).MinH(el.Dp(30)).MaxH(el.Dp(30)).Py(0).Px(10).TextSize(12),
+		))),
+	)
+	rows := el.Div().ScrollY().Grow().H(el.Dp(0)).Px(8).Pb(10).Gap(4)
 	count := 0
 	for _, entry := range a.library.Skills {
 		skill := entry
 		if !strings.Contains(strings.ToLower(skill.Name+" "+skill.Description), strings.ToLower(strings.TrimSpace(a.library.SkillSearch))) {
 			continue
 		}
-		row := el.Div().ID("skill/" + skill.Name).Role("button").Name(skill.Name + " " + skill.Description).Focusable(true).CursorPointer().Rounded(8).Px(10).Py(8).Gap(2).Disabled(s.Busy != "").OnClick(func() { a.selectSkill(skill.Name) }).Hover(func(style *el.Style) { style.Bg(theme.Highlight) }).FocusStyle(neutralFocus)
-		if s.Pane != "sync" && skill.Name == a.library.SkillName {
+		selected := s.Pane != "sync" && skill.Name == a.library.SkillName
+		row := el.Div().ID("skill/" + skill.Name).Role("button").Name(skill.Name + " " + skill.Description).Focusable(true).CursorPointer().Rounded(8).Px(10).Py(8).Gap(2).Disabled(s.Busy != "").OnClick(func() { a.selectSkill(skill.Name) }).Hover(func(style *el.Style) { style.Bg(theme.SubtleHover) }).FocusStyle(neutralFocus)
+		if selected {
 			row.Bg(theme.Highlight)
 		}
-		rows.Child(row.Child(el.Div().MinH(el.Dp(21)).Child(el.Text(skill.Name).TextSize(13).Medium().MaxLines(1)), el.Div().MinH(el.Dp(18)).Child(el.Text(skill.Description).TextSize(11).LineHeight(1.625).MaxLines(1).TextColor(theme.Muted))))
+		rows.Child(row.Child(
+			el.Div().MinH(el.Dp(20)).Child(el.Text(skill.Name).TextSize(13).Medium().MaxLines(1)),
+			el.Div().MinH(el.Dp(18)).Child(el.Text(skill.Description).TextSize(11).LineHeight(1.5).MaxLines(1).TextColor(theme.Muted)),
+		))
 		count++
 	}
 	if count == 0 {
@@ -380,54 +404,110 @@ func (a *app) skillsPage(cx *el.Context) el.Element {
 		rows.Child(el.Text(label).TextSize(11).TextColor(theme.Muted).Px(10).Py(12))
 	}
 	rail.Child(rows)
-	detail := el.Div().Grow().W(el.Dp(0)).HFull().ScrollY().Px(padding).Pt(28).Pb(36).Items(el.Center)
-	content := el.Div().WFull().MaxW(el.Dp(704)).Gap(12)
-	if s.ListError != "" {
-		content.Child(el.Text(s.ListError).TextSize(12).TextColor(theme.DangerText))
-	}
-	if s.Error != "" {
-		content.Child(el.Text(s.Error).TextSize(12).TextColor(theme.DangerText))
-	}
-	if s.Pane == "sync" {
-		content.Child(a.skillSyncPage(cx))
-	} else if doc := a.library.SkillDoc; doc != nil {
-		metadata, body := parseManagedSkill(a.skillPreviewContent())
-		description := metadata["description"]
-		if description == "" {
-			description = doc.Description
-		}
-		header := el.Div().Px(headerPadding).Pt(20).Pb(16).Gap(12)
-		actions := el.Div().Row().Items(el.Center).Gap(1).Child(iconAction(cx, "edit-skill", "编辑 SKILL.md", "square-pen", func() { a.openSkillInspector("files") }, false), iconAction(cx, "debug-skill", "Modu 调试", "play", func() { a.openSkillInspector("debug") }, false), s.Actions.Render(cx))
-		title := el.Div().Gap(4).Child(el.Div().MinH(el.Dp(24)).Child(el.Text(doc.Name).TextSize(19).Bold().MaxLines(1)), el.Div().MinH(el.Dp(21)).Child(el.Text(description).TextSize(13).LineHeight(1.625).TextColor(theme.Muted)))
-		if mainWidth-padding*2-headerPadding*2 < 220 {
-			header.Child(actions, title)
+
+	// Unified 3-pane workspace: top segmented tabs replace the cramped 4th inspector pane.
+	activePane := s.Pane
+	if activePane == "" {
+		if s.Visible && (s.Tab == "files" || s.Tab == "debug") {
+			activePane = s.Tab
 		} else {
-			header.Child(el.Div().Row().Items(el.Start).Gap(12).Child(title.Grow().W(el.Dp(0)), actions))
+			activePane = "skill"
 		}
-		header.Child(el.Div().MinH(el.Dp(18)).Child(el.Text(doc.Path + " · " + skillSize(doc.SizeBytes) + " · " + doc.UpdatedAt.Local().Format("2006/1/2 15:04:05")).Mono().TextSize(11).TextColor(theme.Muted).MaxLines(1)))
-		keys := []string{}
-		for key := range metadata {
-			if key != "name" && key != "description" {
-				keys = append(keys, key)
+	}
+	tabBar := teamSegmentedBar()
+	for _, tab := range []struct {
+		id, label string
+		onSelect  func()
+	}{
+		{"skill", "说明预览", func() { s.Pane = "skill"; s.Visible = false }},
+		{"files", "文件源码", func() { a.openSkillInspector("files") }},
+		{"debug", "Modu 调试", func() { a.openSkillInspector("debug") }},
+		{"sync", "同步目标", func() { s.Pane = "sync"; s.Visible = false; a.loadSkills() }},
+	} {
+		t := tab
+		tabBar.Child(button(t.label, t.onSelect, kit.ButtonGhost).ID("skill-pane/" + t.id).Selected(activePane == t.id).Compact(true).Size(28).Render(cx))
+	}
+	topTabs := el.Div().Row().Items(el.Center).Px(padding).Py(10).NoShrink().Child(tabBar)
+
+	var workspaceBody el.Element
+	switch activePane {
+	case "files":
+		workspaceBody = el.Div().Grow().H(el.Dp(0)).Child(a.skillFilesInspector(cx, mainWidth))
+	case "debug":
+		workspaceBody = el.Div().Grow().H(el.Dp(0)).Child(a.skillDebugInspector(cx))
+	default:
+		detail := el.Div().Grow().WFull().H(el.Dp(0)).ScrollY().Px(padding).Pt(16).Pb(36).Items(el.Center)
+		content := el.Div().WFull().MaxW(el.Dp(760)).Gap(12)
+		if s.ListError != "" {
+			content.Child(el.Text(s.ListError).TextSize(12).TextColor(theme.DangerText))
+		}
+		if s.Error != "" {
+			content.Child(el.Text(s.Error).TextSize(12).TextColor(theme.DangerText))
+		}
+		if activePane == "sync" {
+			content.Child(a.skillSyncPage(cx))
+		} else if doc := a.library.SkillDoc; doc != nil {
+			metadata, body := parseManagedSkill(a.skillPreviewContent())
+			description := metadata["description"]
+			if description == "" {
+				description = doc.Description
 			}
-		}
-		sort.Strings(keys)
-		for _, key := range keys {
-			header.Child(el.Div().Row().Gap(6).Child(el.Text(key).Mono().TextSize(10).TextColor(theme.Muted), el.Text(metadata[key]).TextSize(11).MaxLines(1)))
-		}
-		s.Preview.SetSource(body)
-		prose := el.Div().Px(headerPadding).Py(20)
-		if strings.TrimSpace(body) == "" {
-			prose.Child(el.Text("这个 Skill 的正文还是空的，在右侧编辑 SKILL.md 补上说明。").TextSize(12).TextColor(theme.Muted))
+			header := el.Div().Px(headerPadding).Pt(20).Pb(16).Gap(10)
+			actions := el.Div().Row().Items(el.Center).Gap(4).Child(
+				button("编辑源码", func() { a.openSkillInspector("files") }, kit.ButtonSecondary).ID("edit-skill").Compact(true).Size(28).Render(cx),
+				button("试运行", func() { a.openSkillInspector("debug") }, kit.ButtonGhost).ID("debug-skill").Compact(true).Size(28).Render(cx),
+				s.Actions.Render(cx),
+			)
+			title := el.Div().Gap(4).Child(
+				el.Div().MinH(el.Dp(24)).Child(el.Text(doc.Name).TextSize(19).Bold().MaxLines(1)),
+				el.Div().MinH(el.Dp(21)).Child(el.Text(description).TextSize(13).LineHeight(1.6).TextColor(theme.Muted)),
+			)
+			if mainWidth-padding*2-headerPadding*2 < 260 {
+				header.Child(actions, title)
+			} else {
+				header.Child(el.Div().Row().Items(el.Start).Gap(12).Child(title.Grow().W(el.Dp(0)), actions))
+			}
+			keys := []string{}
+			for key := range metadata {
+				if key != "name" && key != "description" {
+					keys = append(keys, key)
+				}
+			}
+			sort.Strings(keys)
+			for _, key := range keys {
+				header.Child(el.Div().Row().Gap(6).Child(el.Text(key).Mono().TextSize(10).TextColor(theme.Muted), el.Text(metadata[key]).TextSize(11).MaxLines(1)))
+			}
+			s.Preview.SetSource(body)
+			prose := el.Div().Px(headerPadding).Py(20)
+			if strings.TrimSpace(body) == "" {
+				prose.Child(el.Text("这个 Skill 的正文还是空的，切换到「文件源码」即可直接编辑 SKILL.md。").TextSize(12).TextColor(theme.Muted))
+			} else {
+				prose.Child(s.PreviewView.Render(cx))
+			}
+			displayPath := "~/.onecatch/skills/" + doc.Name + "/SKILL.md"
+			footer := el.Div().Row().Items(el.Center).Px(headerPadding).Py(10).Bg(theme.Subtle).Child(
+				el.Text(displayPath).Mono().TextSize(11).TextColor(theme.Muted).MaxLines(1).Grow(),
+				el.Text(skillSize(doc.SizeBytes) + " · " + doc.UpdatedAt.Local().Format("2006/1/2 15:04")).TextSize(11).TextColor(theme.Muted).MaxLines(1),
+			)
+			content.Child(cardRing(cardBorderColor, 14, el.Div().Bg(theme.Surface).Child(
+				header,
+				el.Div().H(el.Dp(1)).Bg(seamColor),
+				prose,
+				el.Div().H(el.Dp(1)).Bg(seamColor),
+				footer,
+			)))
 		} else {
-			prose.Child(s.PreviewView.Render(cx))
+			content.Items(el.Center).Gap(8).Child(
+				el.Text("从第一个 Skill 开始").TextSize(17).Bold(),
+				el.Text("Skill 保存在 ~/.onecatch/skills，可编辑、通过 Modu 单独调试，并同步到其他 Agent。").TextSize(13).LineHeight(1.625).TextColor(theme.Muted),
+				button("新建 Skill", a.showSkillCreate, kit.ButtonPrimary).Size(30).Render(cx),
+			)
 		}
-		content.Child(el.Div().Rounded(16).Bg(theme.Surface).Child(header, el.Div().H(el.Dp(1)).Bg(seamColor), prose), el.Text("直接编辑 Markdown。保存时会校验名称、frontmatter 和 description。").TextSize(11).LineHeight(1.625).TextColor(theme.Muted).Px(4))
-	} else {
-		content.Items(el.Center).Gap(8).Child(el.Text("从第一个 Skill 开始").TextSize(17).Bold(), el.Text("Skill 保存在 ~/.onecatch/skills，可编辑、通过 Modu 单独调试，并同步到其他 Agent。").TextSize(13).LineHeight(1.625).TextColor(theme.Muted), button("新建 Skill", a.showSkillCreate, kit.ButtonPrimary).Size(28).Render(cx))
+		detail.Child(content)
+		workspaceBody = detail
 	}
-	detail.Child(content)
-	return el.Div().Row().Grow().H(el.Dp(0)).Child(rail, a.skillResizeSeam("skill-rail", "调整 Skill 库宽度", &s.RailWidth, 176, 420, false), detail)
+	rightPane := el.Div().Grow().W(el.Dp(0)).HFull().Child(topTabs, el.Div().H(el.Dp(1)).WFull().Bg(seamColor), workspaceBody)
+	return el.Div().Row().Grow().H(el.Dp(0)).Child(rail, a.skillResizeSeam("skill-rail", "调整 Skill 库宽度", &s.RailWidth, 196, 420, false), rightPane)
 }
 
 func (a *app) skillResizeSeam(id, label string, width *float32, minimum, maximum float32, fromRight bool) el.Element {

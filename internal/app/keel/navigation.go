@@ -24,6 +24,9 @@ type navigationItem struct {
 var sidebarItems = []navigationItem{{"skills", "Skills", kit.IconUser}, {"usage", "用量", kit.IconReceipt}, {"workflows", "工作流", kit.IconArchive}}
 
 type uiPreferences struct {
+	// DshEfforts stores explicit slider choices by worker and ACP model.
+	DshEfforts map[string]string `json:"dshEfforts,omitempty"`
+
 	Mode              string   `json:"mode,omitempty"`
 	Version           int      `json:"version"`
 	Navigation        []string `json:"navigation"`
@@ -91,6 +94,7 @@ type uiState struct {
 	Executor                        *kit.PopoverView
 	Add                             *kit.MenuView
 	WorkflowSource                  bool
+	WorkflowScope                   string
 	SelectedWorkflow                string
 	WorkflowConfirm                 *kit.DialogView
 	WorkflowRaw                     bool

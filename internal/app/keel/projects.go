@@ -335,7 +335,7 @@ func (a *app) loadWorktrees() {
 	}()
 }
 func (a *app) createTaskInput(prompt string) desktopservice.CreateTaskInput {
-	input := desktopservice.CreateTaskInput{WorkspaceID: a.workspaceID, Prompt: prompt, WorkflowID: a.workflow.Value(), Harness: a.runtime.Value(), Model: strings.TrimSpace(a.model), ReasoningEffort: strings.TrimSpace(a.reasoningEffort), ServiceTier: strings.TrimSpace(a.serviceTier), Sandbox: a.sandbox.Value(), WorktreeMode: a.workbench.WorktreeMode, AttachmentPaths: a.attachmentPaths(), WorkerID: a.workerID}
+	input := desktopservice.CreateTaskInput{WorkspaceID: a.workspaceID, Prompt: prompt, WorkflowID: a.workflow.Value(), Harness: a.runtime.Value(), Model: strings.TrimSpace(a.model), ReasoningEffort: a.profileRequestEffort(), ServiceTier: strings.TrimSpace(a.serviceTier), Sandbox: a.sandbox.Value(), WorktreeMode: a.workbench.WorktreeMode, AttachmentPaths: a.attachmentPaths(), WorkerID: a.workerID}
 	if a.remoteConversation() {
 		input.WorktreeMode = "project"
 	}
@@ -346,19 +346,19 @@ func (a *app) createTaskInput(prompt string) desktopservice.CreateTaskInput {
 }
 func (a *app) workspaceCaption(cx *el.Context) el.Element {
 	workspace := a.workspaceForID(a.workspaceID)
-	row := el.Div().WFull().Row().Wrap().Items(el.Center).Gap(6).Px(8)
+	row := el.Div().WFull().Row().Wrap().Items(el.Center).Gap(6).Px(2)
 	if workspace.ID == "" {
-		return row.Child(button("选择项目", a.newProject, kit.ButtonGhost).Compact(true).Size(28).Render(cx))
+		return row.Child(iconButton("选择或添加项目", a.newProject, kit.ButtonSecondary, kit.IconFolder).Compact(true).Size(26).Render(cx))
 	}
-	project := iconButton(workspace.Name, func() { a.editProject(workspace.ID) }, kit.ButtonGhost, kit.IconFolder).Name(workspace.Path).Compact(true).Size(28)
+	project := iconButton(workspace.Name, func() { a.editProject(workspace.ID) }, kit.ButtonGhost, kit.IconFolder).Name(workspace.Path).Compact(true).Size(26)
 	row.Child(project.Render(cx))
 	location := "本地"
 	if workspace.RemoteFS != nil {
 		location = "远端"
 	}
-	row.Child(el.Div().Row().Items(el.Center).Gap(5).Px(8).Py(4).Rounded(14).Bg(theme.Subtle).Child(uiassets.Lucide(cx, "hard-drive", 12, theme.Success), el.Text(location).TextSize(12).TextColor(theme.Success)))
+	row.Child(el.Div().Row().Items(el.Center).Gap(4).Px(7).Py(2).Rounded(10).Bg(teamTintedBg(theme.Success, 22)).Child(uiassets.Lucide(cx, "hard-drive", 11, theme.Success), el.Text(location).TextSize(11).Medium().TextColor(theme.Success)))
 	if w, ok := a.selectedWorker(); a.remoteConversation() && ok && w.SyncLocal {
-		row.Child(el.Text("按轮同步").TextSize(12).TextColor(theme.Muted))
+		row.Child(el.Text("按轮同步").TextSize(11.5).TextColor(theme.Muted))
 	}
 	snapshot := a.captionGit
 	if snapshot == nil || !snapshot.IsRepo {
@@ -368,21 +368,31 @@ func (a *app) workspaceCaption(cx *el.Context) el.Element {
 	if a.task == nil && a.effectiveWorktreeMode() == "new" {
 		branch = "基于 " + branch
 	}
-	row.Child(el.Div().W(el.Dp(1)).H(el.Dp(14)).Bg(seamColor), uiassets.Lucide(cx, "git-branch", 13, theme.Muted), el.Text(branch).MaxLines(1).TextSize(12).TextColor(theme.Muted))
+	row.Child(
+		el.Div().W(el.Dp(1)).H(el.Dp(13)).Bg(seamColor),
+		el.Div().Row().Items(el.Center).Gap(4).Px(7).Py(2).Rounded(6).Bg(teamTintedBg(theme.Primary, 18)).Child(
+			uiassets.Lucide(cx, "git-branch", 12, theme.PrimaryText),
+			el.Text(branch).Mono().MaxLines(1).TextSize(11).Medium().TextColor(theme.PrimaryText),
+		),
+	)
 	if workspace.RemoteFS == nil && !a.remoteConversation() {
 		if a.task == nil {
 			a.workbench.WorktreeMenu.SetDisabled(a.busy || a.loading)
 			row.Child(a.workbench.WorktreeMenu.Render(cx))
 		} else if a.task.Worktree != nil {
-			row.Child(uiassets.Lucide(cx, "git-fork", 13, theme.Muted), el.Text(a.worktreeLabel()).TextSize(12).TextColor(theme.Muted))
+			row.Child(uiassets.Lucide(cx, "git-fork", 12, theme.Muted), el.Text(a.worktreeLabel()).TextSize(11.5).TextColor(theme.Muted))
 		}
 	}
 	if a.task != nil || a.effectiveWorktreeMode() != "new" {
-		label := "干净"
+		label, fg := "工作区干净", theme.Muted
 		if len(snapshot.Files) > 0 {
-			label = fmt.Sprintf("%d 项改动", len(snapshot.Files))
+			label, fg = fmt.Sprintf("%d 项未提交改动", len(snapshot.Files)), theme.PrimaryText
 		}
-		row.Child(el.Div().Grow(), button(label, func() { a.toggleInspector("review") }, kit.ButtonGhost).Compact(true).Size(26).Render(cx))
+		btn := button(label, func() { a.toggleInspector("review") }, kit.ButtonGhost).Compact(true).Size(24).
+			Content(el.ViewFunc(func(*el.Context) el.Element {
+				return el.Text(label).TextSize(11.5).Medium().TextColor(fg)
+			}))
+		row.Child(el.Div().Grow(), btn.Render(cx))
 	}
 	return row
 }

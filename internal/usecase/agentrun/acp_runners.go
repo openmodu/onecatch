@@ -2,9 +2,19 @@ package agentrun
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
+	"strings"
 )
+
+var ErrDshSessionBusy = errors.New("dsh_session_busy")
+
+// DshSessionBusy also recognizes the original RPC error saved by older builds.
+func DshSessionBusy(message string) bool {
+	return strings.Contains(message, ErrDshSessionBusy.Error()) ||
+		strings.Contains(message, "already owned by an active write handle")
+}
 
 // ACPRunner drives CLIs that expose their controls as ACP session options.
 type ACPRunner struct{ launch acpLaunch }
@@ -38,10 +48,24 @@ func (r *ACPRunner) Run(ctx context.Context, req Request, sink Sink) (Result, er
 	if req.Remote != nil {
 		return Result{}, fmt.Errorf("%s does not support remote FS runs", r.launch.displayName)
 	}
+	if r.Runtime() == RuntimeDsh && req.dshWeb != nil {
+		return req.dshWeb.run(ctx, req, sink)
+	}
 	return runACPSession(ctx, r.launch, req, sink, nil)
 }
 
 func dshCommand(req Request) (acpCommand, error) {
+	mode, model, effort, err := dshRunSettings(req)
+	if err != nil {
+		return acpCommand{}, err
+	}
+	cmd := acpCommand{args: []string{"acp"}, environment: []string{"DSH_PERMISSION_MODE=" + mode}}
+	cmd.setOption("model", model)
+	cmd.setOption("reasoning_effort", effort)
+	return cmd, nil
+}
+
+func dshRunSettings(req Request) (string, string, string, error) {
 	mode := string(req.Sandbox)
 	switch req.Sandbox {
 	case "":
@@ -50,14 +74,13 @@ func dshCommand(req Request) (acpCommand, error) {
 	case SandboxFull:
 		mode = "danger-full-access"
 	default:
-		return acpCommand{}, fmt.Errorf("dsh: unsupported sandbox %q", req.Sandbox)
+		return "", "", "", fmt.Errorf("dsh: unsupported sandbox %q", req.Sandbox)
 	}
-	cmd := acpCommand{args: []string{"acp"}, environment: []string{"DSH_PERMISSION_MODE=" + mode}}
 	model, effort := req.Model, req.ReasoningEffort
 	if model == "" {
 		defaults, err := dshProfileDefaults(req.Environment)
 		if err != nil {
-			return acpCommand{}, err
+			return "", "", "", err
 		}
 		if defaults.Provider != "" && defaults.Model != "" {
 			model = dshModelValue(defaults.Provider, defaults.Model)
@@ -73,9 +96,7 @@ func dshCommand(req Request) (acpCommand, error) {
 		}
 		model = dshModelValue(provider, model)
 	}
-	cmd.setOption("model", model)
-	cmd.setOption("reasoning_effort", effort)
-	return cmd, nil
+	return mode, model, effort, nil
 }
 
 func agyCommand(req Request) (acpCommand, error) {

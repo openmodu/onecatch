@@ -16,12 +16,14 @@ import (
 
 func (a *app) openSkillInspector(tab string) {
 	s := &a.skills
-	s.Visible = true
 	s.Tab = tab
+	s.Visible = true
 	if tab == "debug" {
+		s.Pane = "debug"
 		a.loadSkillDebugHistory()
 		return
 	}
+	s.Pane = "files"
 	a.refreshSkillTree()
 	if name := a.library.SkillName; name != "" {
 		s.Expanded[name] = true
@@ -59,6 +61,8 @@ func (a *app) loadSkillDirectory(dir string) {
 			s.DirectoryLoading[dir] = false
 			if err != nil {
 				s.Error = err.Error()
+				s.FileError = err.Error()
+				s.FailedFile = ""
 				return
 			}
 			s.Tree[dir] = entries
@@ -70,26 +74,40 @@ func (a *app) openSkillFile(name string) {
 		return
 	}
 	s := &a.skills
+	prevActive := s.Active
 	s.FileVersion++
-	s.Active = name
+	s.FileError = ""
+	s.FailedFile = ""
+	s.Error = ""
 	if s.Buffers[name] != nil {
+		s.Active = name
 		return
 	}
 	version, api := s.FileVersion, a.skillService()
 	go func() {
 		file, err := api.ReadSkillFile(name)
-		core.Update(func() {
-			if a.closed || version != s.FileVersion || s.Active != name {
-				return
-			}
-			if err != nil {
-				s.Error = err.Error()
-				s.Active = ""
-				return
-			}
-			s.Buffers[name] = &skillFileBuffer{File: file, Draft: file.Content}
-		})
+		core.Update(func() { a.applySkillFileRead(name, prevActive, version, file, err) })
 	}()
+}
+func (a *app) applySkillFileRead(name, prevActive string, version uint64, file skillmanager.SkillFileContent, err error) {
+	s := &a.skills
+	if a.closed || version != s.FileVersion {
+		return
+	}
+	if err != nil {
+		s.Error = err.Error()
+		s.FileError = err.Error()
+		s.FailedFile = name
+		if prevActive != "" && s.Buffers[prevActive] != nil {
+			s.Active = prevActive
+		}
+		return
+	}
+	s.Error = ""
+	s.FileError = ""
+	s.FailedFile = ""
+	s.Buffers[name] = &skillFileBuffer{File: file, Draft: file.Content}
+	s.Active = name
 }
 func (a *app) saveActiveSkillFile() { a.saveSkillFile(a.skills.Active) }
 func (a *app) saveSkillFile(name string) {
@@ -173,7 +191,7 @@ func (a *app) skillInspector(cx *el.Context) el.Element {
 	if s.Tab == "debug" {
 		body = a.skillDebugInspector(cx)
 	} else {
-		body = a.skillFilesInspector(cx)
+		body = a.skillFilesInspector(cx, s.Width)
 	}
 	width, _ := cx.ViewportSize()
 	if !a.sidebarCollapsed(cx) {
@@ -187,12 +205,52 @@ func (a *app) skillInspector(cx *el.Context) el.Element {
 	}
 	return pane
 }
-func (a *app) skillFilesInspector(cx *el.Context) el.Element {
+func (a *app) skillFilesInspector(cx *el.Context, mainWidth float32) el.Element {
 	s := &a.skills
 	b := s.Buffers[s.Active]
-	editor := el.Div().Grow().W(el.Dp(0)).HFull().Bg(mixColor(theme.Subtle, theme.Bg, .6))
+	// Auto-collapse the file tree on narrow workspaces (e.g. 960px window) so the
+	// code editor keeps >= 400dp width unless the user explicitly expanded it.
+	effectiveCollapsed := s.TreeCollapsed || (!s.TreeManual && mainWidth > 0 && mainWidth-s.TreeWidth-8 < 400)
+	editor := el.Div().ID("skill-file-editor-pane").Grow().W(el.Dp(0)).HFull().Bg(mixColor(theme.Subtle, theme.Bg, .6))
+	fileErr := s.FileError
+	if fileErr == "" {
+		fileErr = s.Error
+	}
+	if fileErr != "" {
+		errColor := accessWarningColor()
+		msg := fileErr
+		if s.FailedFile != "" {
+			msg = "读取 " + s.FailedFile + " 失败：" + fileErr
+		}
+		retryTarget := s.FailedFile
+		retryAction := func() {
+			if retryTarget != "" {
+				a.openSkillFile(retryTarget)
+			} else {
+				s.FileError = ""
+				s.Error = ""
+				a.refreshSkillTree()
+			}
+		}
+		dismissAction := func() {
+			s.FileError = ""
+			s.FailedFile = ""
+			s.Error = ""
+		}
+		banner := cardRing(mixColor(errColor, cardBorderColor, 0.5), 8, el.Div().ID("skill-file-error").Row().Items(el.Center).Gap(8).Px(10).Py(8).Bg(mixColor(errColor, theme.Surface, 0.08)).Child(
+			uiassets.Lucide(cx, "triangle-alert", 14, errColor),
+			el.Text(msg).TextSize(12).TextColor(errColor).LineHeight(1.4).Grow().W(el.Dp(0)),
+			button("重试", retryAction, kit.ButtonSecondary).ID("retry-skill-file").Compact(true).Size(24).Render(cx),
+			iconAction(cx, "dismiss-skill-file-error", "关闭提示", "x", dismissAction, false),
+		))
+		editor.Child(el.Div().Px(10).Pt(8).NoShrink().Child(banner))
+	}
 	if b == nil {
-		editor.Child(el.Div().Grow().H(el.Dp(0)).ScrollY().P(16).Child(el.Text("从右侧文件树选择一个文件。支持编辑 SKILL.md、references 和 scripts。").TextSize(12).LineHeight(1.625).TextColor(theme.Muted)))
+		hint := "从右侧文件树选择一个文件。支持编辑 SKILL.md、references 和 scripts。"
+		if effectiveCollapsed {
+			hint = "文件树已自动收起以保证编辑区宽度，点击右上角图标可展开文件树。"
+		}
+		editor.Child(el.Div().Grow().H(el.Dp(0)).ScrollY().P(16).Child(el.Text(hint).TextSize(12).LineHeight(1.625).TextColor(theme.Muted)))
 	} else {
 		dirty := b.Draft != b.File.Content
 		heading := el.Div().Row().Items(el.Center).H(el.Dp(40)).Px(8).Gap(4).Child(el.Text(path.Base(s.Active)).Mono().TextSize(11).MaxLines(1).Grow().W(el.Dp(0)))
@@ -211,20 +269,27 @@ func (a *app) skillFilesInspector(cx *el.Context) el.Element {
 		}
 		editor.Child(textInput("skill-file-editor", s.Active, true).Bind(&b.Draft).Mono().TextSize(11.5).LineHeight(1.7).Border(0, color.NRGBA{}).FocusStyle(func(style *el.Style) { style.BorderColor(color.NRGBA{}) }).Bg(mixColor(theme.Subtle, theme.Bg, .6)).Px(12).Py(6).Grow().H(el.Dp(0)), el.Text("输入时中间的预览会同步更新 · "+skillSize(int64(len(b.Draft)))).TextSize(10).TextColor(theme.Muted).Px(12).Py(6))
 	}
-	listing := el.Div().NoShrink().HFull()
-	header := el.Div().Row().Items(el.Center).H(el.Dp(44)).Px(8).Gap(4).Child(uiassets.Lucide(cx, "folder", 13, theme.Muted), el.Text("~/.onecatch/skills").Mono().TextSize(10).TextColor(theme.Muted).MaxLines(1).Grow().W(el.Dp(0)), iconAction(cx, "refresh-skill-files", "刷新文件", "refresh-cw", a.refreshSkillTree, false), iconAction(cx, "collapse-skill-tree", "切换文件树", "panel-right-close", func() { s.TreeCollapsed = !s.TreeCollapsed }, s.TreeCollapsed))
-	if s.TreeCollapsed {
-		listing.W(el.Dp(36)).Child(iconAction(cx, "expand-skill-tree", "展开文件树", "panel-right-open", func() { s.TreeCollapsed = false }, false))
-	} else {
+	treeIcon, treeLabel := "panel-right-close", "收起文件树"
+	if effectiveCollapsed {
+		treeIcon, treeLabel = "panel-right-open", "展开文件树"
+	}
+	header := el.Div().Row().Items(el.Center).H(el.Dp(40)).Px(10).Gap(6).Child(
+		uiassets.Lucide(cx, "folder", 13, theme.Muted),
+		el.Text("~/.onecatch/skills").Mono().TextSize(11).TextColor(theme.Muted).MaxLines(1).Grow().W(el.Dp(0)),
+		iconAction(cx, "refresh-skill-files", "刷新文件", "refresh-cw", a.refreshSkillTree, false),
+		iconAction(cx, "collapse-skill-tree", treeLabel, treeIcon, func() {
+			s.TreeManual = true
+			s.TreeCollapsed = !effectiveCollapsed
+		}, !effectiveCollapsed),
+	)
+	root := el.Div().Row().Grow().H(el.Dp(0)).Child(editor)
+	if !effectiveCollapsed {
 		tree := el.Div().ScrollY().Grow().H(el.Dp(0)).Px(4).Pb(8)
 		a.appendSkillTree(cx, tree, "", 0)
-		listing.W(el.Dp(s.TreeWidth)).Child(tree)
+		listing := el.Div().ID("skill-file-tree").NoShrink().HFull().W(el.Dp(s.TreeWidth)).Child(tree)
+		root.Child(a.skillResizeSeam("skill-tree-resize", "调整 Skill 文件树宽度", &s.TreeWidth, 110, 320, true), listing)
 	}
-	root := el.Div().Row().Grow().H(el.Dp(0)).Child(editor)
-	if !s.TreeCollapsed {
-		root.Child(a.skillResizeSeam("skill-tree-resize", "调整 Skill 文件树宽度", &s.TreeWidth, 110, 320, true))
-	}
-	return el.Div().Grow().H(el.Dp(0)).Child(header, root.Child(listing))
+	return el.Div().Grow().H(el.Dp(0)).Child(header, el.Div().H(el.Dp(1)).WFull().Bg(seamColor), root)
 }
 func (a *app) appendSkillTree(cx *el.Context, root *el.DivEl, dir string, depth int) {
 	if depth > 32 {

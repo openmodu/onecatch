@@ -1,6 +1,7 @@
 package keeldesktop
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -160,4 +161,28 @@ func TestDirectInstructionIsVisibleBeforeDispatchClaimsIt(t *testing.T) {
 	detail.Instructions[0].AppliedAt = at.Add(2 * time.Second)
 	tx.detail(detail)
 	assertUserMessages(t, tx, "initial", "send now")
+}
+
+func TestDshBusySessionVisibleUntilResume(t *testing.T) {
+	for _, message := range []string{`open DeepSeek Harness session: {"data":{"details":"session is already owned by an active write handle"}}`, "dsh_session_busy: s"} {
+		tx := newTranscript()
+		d := desktopservice.RunDetail{Run: domainworkflows.Run{ID: "r", Status: domainworkflows.RunPaused, PauseReason: "dsh_turn_failed", LastError: message, UpdatedAt: time.Now()}}
+		a := app{detail: &d}
+		tx.detail(d)
+		tx.detail(d)
+		rows := buildConversationEntries(tx.visible())
+		if len(rows) != 1 || rows[0].kind != agentrun.KindError || !strings.Contains(rows[0].text, "消息未发送") || a.canResumeEmpty() {
+			t.Fatalf("missing busy notice or unsafe resume: %+v", rows)
+		}
+		d.Run.Status = domainworkflows.RunRunning
+		tx.detail(d)
+		if len(tx.visible()) != 0 {
+			t.Fatal("stale busy notice")
+		}
+		d.Run.Status = domainworkflows.RunPaused
+		d.Run.PauseReason = "interrupted"
+		if !a.canResumeEmpty() {
+			t.Fatal("ordinary resume disabled")
+		}
+	}
 }

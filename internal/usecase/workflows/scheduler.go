@@ -316,6 +316,12 @@ func (s *Usecase) applyStepResult(ctx context.Context, task domaintasks.Task, de
 		run.Sessions[stepID] = item.sessionID
 	}
 	node := run.Nodes[stepID]
+	// Direct Dsh turns send the task first, then one inbox entry per ACP
+	// prompt. ApplyOutcome normally consumes the entire inbox.
+	var pending []domainworkflows.Message
+	if directDsh(definition, item.step) {
+		_, pending = dshTurn(node)
+	}
 	switch {
 	case item.err != nil && (ctx.Err() != nil || errors.Is(item.err, context.Canceled)):
 		// Interrupted, or cancelled because a sibling paused the run. The step
@@ -332,6 +338,14 @@ func (s *Usecase) applyStepResult(ctx context.Context, task domaintasks.Task, de
 			*pauseReason, *pauseMessage = item.pause, item.err.Error()
 		}
 		_ = s.appendEvent(ctx, run.ID, "step.failed", stepID, map[string]any{"error": item.err.Error(), "reason": item.pause})
+	case item.failure != "" && directDsh(definition, item.step):
+		// A failed prompt can already be in Dsh history. Never replay it
+		// automatically or merge it into the next instruction.
+		node.Status, node.Error, node.FinishedAt = domainworkflows.NodePaused, item.failure, s.now()
+		node.Inbox = pending
+		run.Nodes[stepID] = node
+		*pauseReason, *pauseMessage = "dsh_turn_failed", item.failure
+		_ = s.appendEvent(ctx, run.ID, "step.failed", stepID, map[string]any{"error": item.failure, "reason": *pauseReason})
 	case item.failure != "":
 		run = domainworkflows.RecordStepFailure(definition, run, stepID, item.failure, s.now())
 		if strings.HasPrefix(item.failure, protocolFailure) {
@@ -348,6 +362,11 @@ func (s *Usecase) applyStepResult(ctx context.Context, task domaintasks.Task, de
 			break
 		}
 		run = next
+		if len(pending) > 0 {
+			nextNode := run.Nodes[stepID]
+			nextNode.Status, nextNode.Inbox = domainworkflows.NodePending, pending
+			run.Nodes[stepID] = nextNode
+		}
 		payload := map[string]any{"verdict": outcome.Verdict, "summary": outcome.Summary}
 		if outcome.Verdict == domainworkflows.VerdictRework {
 			payload["target"] = reworkTarget(definition, stepID, outcome.Target)

@@ -22,16 +22,17 @@ func (a *app) usagePage(cx *el.Context) el.Element {
 	if width < 700 {
 		padding = 16
 	}
-	root := el.Div().ID("usage-page").Grow().H(el.Dp(0)).ScrollY().P(padding).Gap(24)
+	scroll := el.Div().ID("usage-page").Grow().H(el.Dp(0)).ScrollY().P(padding).Items(el.Center)
+	root := el.Div().WFull().MaxW(el.Dp(960)).Gap(20)
+	contentWidth := min(float32(960), max(float32(320), width-2*padding))
 	refresh := iconButton("刷新", func() { a.loadUsage(true) }, kit.ButtonGhost, kit.IconRetry).Loading(a.library.UsageLoading)
-	root.Child(el.Div().Row().Items(el.Center).Child(el.Text("用量").Grow().TextSize(24).Medium(), refresh.Render(cx)))
-	filters := el.Div().Row().Wrap().Gap(6)
-	filters.Child(button("全部", func() { a.library.UsageFilter = "" }, kit.ButtonGhost).Selected(a.library.UsageFilter == "").Render(cx))
+	filters := el.Div().Row().Items(el.Center).Gap(4).P(3).Rounded(9).Bg(theme.Subtle).NoShrink()
+	filters.Child(button("全部", func() { a.library.UsageFilter = "" }, kit.ButtonGhost).Compact(true).Size(28).Selected(a.library.UsageFilter == "").Render(cx))
 	for _, usage := range a.library.Usage {
 		id := string(usage.Runtime)
-		filters.Child(button(usageProviderName(id), func() { a.library.UsageFilter = id }, kit.ButtonGhost).Selected(a.library.UsageFilter == id).Render(cx))
+		filters.Child(button(usageProviderName(id), func() { a.library.UsageFilter = id }, kit.ButtonGhost).Compact(true).Size(28).Selected(a.library.UsageFilter == id).Render(cx))
 	}
-	root.Child(filters)
+	root.Child(el.Div().Row().Items(el.Center).Gap(12).Child(filters, el.Div().Grow(), refresh.Render(cx)))
 	aggregate := summarizeUsage(a.library.Usage, a.library.UsageFilter, now)
 	metrics := el.Div().Row().Wrap().Gap(12)
 	for _, m := range []struct {
@@ -46,7 +47,11 @@ func (a *app) usagePage(cx *el.Context) el.Element {
 		if m.available {
 			value = formatNumber(m.value)
 		}
-		metrics.Child(el.Div().Grow().MinW(el.Dp(135)).P(16).Rounded(10).Bg(theme.Subtle).Gap(8).Child(el.Text(m.label).TextSize(12).TextColor(theme.Muted), el.Text(value).TextSize(22).Medium().MaxLines(1)))
+		card := el.Div().P(16).Bg(theme.Surface).Gap(6).Child(
+			el.Text(m.label).TextSize(12).TextColor(theme.Muted),
+			el.Text(value).TextSize(22).Medium().MaxLines(1),
+		)
+		metrics.Child(el.Div().Grow().MinW(el.Dp(150)).P(1).Rounded(12).Bg(cardBorderColor).Child(card.WFull().Rounded(11)))
 	}
 	root.Child(metrics)
 	if len(aggregate.Daily) > 0 {
@@ -59,7 +64,7 @@ func (a *app) usagePage(cx *el.Context) el.Element {
 			cx.ScrollToX(heatmapID, 1000000)
 			a.library.UsageHeatmapReady = heatmapID
 		}
-		root.Child(usageHeatmap(aggregate.Daily, now, width-2*padding, heatmapID))
+		root.Child(usageHeatmap(aggregate.Daily, now, contentWidth-34, heatmapID))
 	}
 	for _, usage := range a.library.Usage {
 		id := string(usage.Runtime)
@@ -92,9 +97,9 @@ func (a *app) usagePage(cx *el.Context) el.Element {
 			if limit.PlanType != "" {
 				title += " · " + limit.PlanType
 			}
-			card := el.Div().P(16).Rounded(10).Bg(theme.Subtle).Gap(12)
+			card := el.Div().P(16).Bg(theme.Surface).Gap(12)
 			if title != "" {
-				card.Child(el.Text(title).TextSize(12).TextColor(theme.Muted))
+				card.Child(el.Text(title).TextSize(12).Medium().TextColor(theme.Muted))
 			}
 			windows := el.Div().Row().Wrap().Gap(20)
 			for _, w := range []*agentrun.AccountRateLimitWindow{limit.Primary, limit.Secondary} {
@@ -102,23 +107,37 @@ func (a *app) usagePage(cx *el.Context) el.Element {
 					continue
 				}
 				percent := max(0, min(100, w.UsedPercent))
-				color := theme.Primary
+				barColor := theme.Primary
+				labelColor := theme.PrimaryText
 				if percent >= 90 {
-					color = theme.DangerText
+					barColor = accessWarningColor()
+					labelColor = barColor
+				} else if percent >= 75 {
+					barColor = theme.Warning
+					labelColor = barColor
 				}
-				progress := kit.Progress("").Height(5).Color(color)
-				progress.SetValue(float32(percent) / 100)
+				// Native clean progress bar avoids kit.Progress duplicating the percentage text.
+				track := el.Div().WFull().H(el.Dp(6)).Rounded(3).Bg(theme.Subtle).Row().Child(
+					el.Div().W(el.Frac(float32(percent) / 100)).HFull().Rounded(3).Bg(barColor),
+				)
 				reset := "重置时间未知"
 				if w.ResetsAt > 0 {
-					reset = "重置于 " + time.Unix(w.ResetsAt, 0).Local().Format("01-02 15:04 MST -07:00")
+					reset = "重置于 " + time.Unix(w.ResetsAt, 0).Local().Format("01-02 15:04")
 				}
-				windows.Child(el.Div().Grow().MinW(el.Dp(200)).Gap(10).Child(el.Div().Row().Child(el.Text(usageWindowLabel(w.WindowDurationMins)).Grow().TextSize(13), el.Text(fmt.Sprintf("已用 %d%%", percent)).TextSize(13).Medium().TextColor(color)), progress.Render(cx), el.Text(reset).TextSize(11).TextColor(theme.Muted)))
+				windows.Child(el.Div().Grow().MinW(el.Dp(220)).Gap(8).Child(
+					el.Div().Row().Items(el.Center).Child(
+						el.Text(usageWindowLabel(w.WindowDurationMins)).Grow().TextSize(13),
+						el.Text(fmt.Sprintf("已用 %d%%", percent)).TextSize(13).Medium().TextColor(labelColor),
+					),
+					track,
+					el.Text(reset).TextSize(11).TextColor(theme.Muted),
+				))
 			}
 			card.Child(windows)
 			if limit.QuotaRemaining != nil {
-				card.Child(el.Text(fmt.Sprintf("剩余额度：%d", *limit.QuotaRemaining)).TextSize(12))
+				card.Child(el.Text(fmt.Sprintf("剩余额度：%d", *limit.QuotaRemaining)).TextSize(12).TextColor(theme.Muted))
 			}
-			section.Child(card)
+			section.Child(cardRing(cardBorderColor, 12, card))
 		}
 		if len(usage.RateLimits) == 0 {
 			section.Child(el.Text("此来源未提供账户限额").TextSize(12).TextColor(theme.Muted))
@@ -169,9 +188,9 @@ func (a *app) usagePage(cx *el.Context) el.Element {
 			a.library.UsageChartKey = key
 		}
 		a.library.UsageChart.SeriesStyle(0, kit.ChartSeriesStyle{Stroke: &theme.Primary, Fill: &theme.Primary})
-		root.Child(el.Div().Gap(16).Child(el.Text("近 30 天").TextSize(16).Medium(), a.library.UsageChart.Render(cx)))
+		root.Child(cardRing(cardBorderColor, 12, el.Div().Bg(theme.Surface).P(16).Gap(12).Child(el.Text("近 30 天 Token 趋势").TextSize(14).Medium(), a.library.UsageChart.Render(cx))))
 	}
-	return root
+	return scroll.Child(root)
 }
 
 func usageProviderName(id string) string {
@@ -211,9 +230,12 @@ func formatNumber(value int64) string {
 	return strings.Join(append([]string{raw}, groups...), ",")
 }
 func usageHeatmap(daily map[string]int64, now time.Time, width float32, id string) el.Element {
-	cellSize := max(float32(8), (width-52*4)/53)
 	end := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	start := end.AddDate(0, 0, -52*7-int(end.Weekday()))
+	// Fill the card width symmetrically (up to 53 weeks, minimum ~42 weeks on
+	// standard desktop) so there is never an awkward half-empty card void.
+	weeks := max(26, min(53, int((width+4)/18)))
+	cellSize := max(float32(10), (width-float32(weeks-1)*4)/float32(weeks))
+	start := end.AddDate(0, 0, -(weeks-1)*7-int(end.Weekday()))
 	var visible []int64
 	for day := start; !day.After(end); day = day.AddDate(0, 0, 1) {
 		if value := daily[day.Format("2006-01-02")]; value > 0 {
@@ -221,9 +243,27 @@ func usageHeatmap(daily map[string]int64, now time.Time, width float32, id strin
 		}
 	}
 	sort.Slice(visible, func(i, j int) bool { return visible[i] < visible[j] })
-	grid := el.Div().ID(id).Row().Gap(4).ScrollX().Scrollbars(el.ScrollbarHover)
-	for week := 0; week < 53; week++ {
-		column := el.Div().Gap(4).Pb(12).NoShrink()
+	step := cellSize + 4
+	totalGridW := float32(weeks)*cellSize + float32(max(0, weeks-1))*4
+	monthRow := el.Div().ID(id + "/months").W(el.Dp(totalGridW)).H(el.Dp(16)).NoShrink()
+	columns := el.Div().Row().Gap(4).NoShrink()
+	lastMonth := ""
+	lastLabelX := float32(-100)
+	for week := 0; week < weeks; week++ {
+		column := el.Div().Gap(4).Pb(4).NoShrink()
+		weekStart := start.AddDate(0, 0, week*7)
+		if m := weekStart.Format("1月"); m != lastMonth && !weekStart.After(end) {
+			x := float32(week) * step
+			// Avoid overlapping adjacent month labels on very narrow widths while
+			// keeping each visible month anchored directly above its starting week.
+			if x-lastLabelX >= 32 {
+				monthRow.Child(el.Div().Absolute().Left(x).Top(0).Child(
+					el.Text(m).TextSize(10.5).TextColor(theme.Muted).MaxLines(1),
+				))
+				lastLabelX = x
+			}
+			lastMonth = m
+		}
 		for weekday := 0; weekday < 7; weekday++ {
 			date := start.AddDate(0, 0, week*7+weekday)
 			tokens := daily[date.Format("2006-01-02")]
@@ -234,16 +274,41 @@ func usageHeatmap(daily map[string]int64, now time.Time, width float32, id strin
 			fg := theme.Subtle
 			if level > 0 {
 				fg = theme.Primary
-				fg.A = uint8(50 + level*50)
+				fg.A = uint8(60 + level*48)
 			}
 			if date.After(end) {
 				fg.A = 0
 			}
 			column.Child(el.Div().Size(el.Dp(cellSize)).NoShrink().Rounded(3).Bg(fg).Role("gridcell").Name(date.Format("2006-01-02") + " · " + formatNumber(tokens) + " Token"))
 		}
-		grid.Child(column)
+		columns.Child(column)
 	}
-	return el.Div().Gap(12).Child(el.Text("活跃记录").TextSize(16).Medium(), el.Text("过去 53 周 · 每日 Token").TextSize(12).TextColor(theme.Muted), grid)
+	grid := el.Div().ID(id).ScrollX().Scrollbars(el.ScrollbarHover).Child(
+		el.Div().Gap(6).NoShrink().Child(monthRow, columns),
+	)
+	legend := el.Div().Row().Items(el.Center).Gap(4).Child(el.Text("少").TextSize(10.5).TextColor(theme.Muted))
+	for level := 0; level <= 4; level++ {
+		c := theme.Subtle
+		if level > 0 {
+			c = theme.Primary
+			c.A = uint8(60 + level*48)
+		}
+		legend.Child(el.Div().Size(el.Dp(10)).Rounded(2).Bg(c))
+	}
+	legend.Child(el.Text("多").TextSize(10.5).TextColor(theme.Muted))
+	footer := el.Div().Row().Items(el.Center).Child(
+		el.Div().Grow(),
+		legend,
+	)
+	card := el.Div().Bg(theme.Surface).P(16).Gap(12).Child(
+		el.Div().Row().Items(el.Center).Child(
+			el.Text("活跃热力图").TextSize(14).Medium().Grow(),
+			el.Text(fmt.Sprintf("近 %d 周 · 每日 Token", weeks)).TextSize(11.5).TextColor(theme.Muted),
+		),
+		grid,
+		footer,
+	)
+	return cardRing(cardBorderColor, 12, card)
 }
 
 func usageAxisNumber(value float64) string {

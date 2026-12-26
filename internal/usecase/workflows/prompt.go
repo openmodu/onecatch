@@ -16,6 +16,14 @@ import (
 // what changed: inbox messages and the latest upstream results.
 func composeStepPrompt(task domaintasks.Task, definition domainworkflows.Definition, step domainworkflows.Step, run domainworkflows.Run, delivered map[string]string) string {
 	inbox := run.Nodes[step.ID].Inbox
+	if directDsh(definition, step) {
+		if message, _ := dshTurn(run.Nodes[step.ID]); message != nil {
+			// Even a launch failure without a session ID must not cause a
+			// previous task to be prepended to the next human instruction.
+			return message.Text
+		}
+		return composeDirectAgentPrompt(task, step, run, "")
+	}
 	if directAgentDefinition(definition) {
 		return composeDirectAgentPrompt(task, step, run, messageTexts(inbox))
 	}
@@ -160,6 +168,19 @@ func stepLabels(definition domainworkflows.Definition, ids []string) string {
 		labels = append(labels, stepLabel(definition, id))
 	}
 	return strings.Join(labels, ", ")
+}
+
+// The first attempt sends the task itself. Each subsequent turn takes
+// exactly one message, leaving the rest for later ACP prompts.
+func dshTurn(node domainworkflows.NodeState) (*domainworkflows.Message, []domainworkflows.Message) {
+	if node.Attempt <= 1 || len(node.Inbox) == 0 {
+		return nil, node.Inbox
+	}
+	return &node.Inbox[0], node.Inbox[1:]
+}
+
+func directDsh(definition domainworkflows.Definition, step domainworkflows.Step) bool {
+	return directAgentDefinition(definition) && step.Runtime == "dsh"
 }
 
 func directAgentDefinition(definition domainworkflows.Definition) bool {

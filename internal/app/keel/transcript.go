@@ -137,6 +137,10 @@ func (t *transcript) history(events []desktopservice.RuntimeEventView) {
 	}
 }
 
+func dshSessionBlocked(run domainworkflows.Run) bool {
+	return run.Status == domainworkflows.RunPaused && run.PauseReason == "dsh_turn_failed" && agentrun.DshSessionBusy(run.LastError)
+}
+
 func (t *transcript) detail(d desktopservice.RunDetail) {
 	attachments := make([]conversationAttachment, 0, len(d.Task.Attachments))
 	for _, item := range d.Task.Attachments {
@@ -180,6 +184,17 @@ func (t *transcript) detail(d desktopservice.RunDetail) {
 			recipient = step.Name
 		}
 		t.items[key] = &entry{key: key, text: i.Content, attachments: instructionAttachments(i.Attachments), user: true, at: at, recipient: recipient}
+	}
+	// A rejected session/resume has no runtime events. Derive the notice
+	// from durable state for both live updates and previously paused runs.
+	if d.Run.ID != "" {
+		const key = "dsh-session-busy"
+		if dshSessionBlocked(d.Run) {
+			t.items[key] = &entry{key: key, kind: agentrun.KindError, failed: true, at: d.Run.UpdatedAt,
+				text: "消息未发送。另一个 DSH 进程正在占用这个会话。请在 Agent 设置中连接本机 DSH Web，或等占用进程释放会话后重新发送消息。"}
+		} else {
+			delete(t.items, key)
+		}
 	}
 	t.transitions(d)
 	t.history(d.RuntimeEvents)

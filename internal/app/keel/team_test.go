@@ -121,7 +121,7 @@ func TestTeamChannelRendersInlineDecisionCardAndSettingsTabs(t *testing.T) {
 	if _, ok := alignmentButton(router.AppendSemantics(nil), "A：保留一个版本"); !ok {
 		t.Fatal("inline one-tap decision option missing from team channel")
 	}
-	if _, ok := alignmentButton(router.AppendSemantics(nil), "同时临时解锁本次硬门控（合并/推送/发布）"); !ok {
+	if _, ok := findReviewNode(router.AppendSemantics(nil), "同时临时解锁本次硬门控（合并/推送/发布）"); !ok {
 		t.Fatal("gate override toggle missing on decision card")
 	}
 	if _, ok := alignmentButton(router.AppendSemantics(nil), "简报 (2)"); !ok {

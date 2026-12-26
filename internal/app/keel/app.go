@@ -75,6 +75,7 @@ type app struct {
 	profile                                                                                 runtimeProfileState
 	scroller                                                                                *kit.MessageScrollerView
 	scrollerKeys                                                                            []string
+	composerHeight, teamComposerHeight                                                      float32
 	historyLoading                                                                          map[string]bool
 	prompt, query, model, reasoningEffort, serviceTier, projectPath, projectName, errorText string
 	busy, loading                                                                           bool
@@ -153,7 +154,7 @@ func newApp(b *backend) *app {
 			}
 			a.detail.Run, a.detail.StepRuns, a.detail.Instructions, a.detail.Active = v.Run, v.StepRuns, v.Instructions, v.Active
 			a.followActiveInspectorSource()
-			a.transcript.detail(desktopservice.RunDetail{Task: a.detail.Task, Workflow: a.detail.Workflow, Instructions: v.Instructions})
+			a.transcript.detail(desktopservice.RunDetail{Run: v.Run, Task: a.detail.Task, Workflow: a.detail.Workflow, Instructions: v.Instructions})
 			a.syncMessages()
 		})
 	})
@@ -293,11 +294,13 @@ func (a *app) updatePickers() {
 // is gone (a project file was removed, or another project is open).
 func (a *app) syncWorkflowEntries() {
 	flows := []kit.SelectOption{{Value: "single_agent", Label: "单 Agent 完成"}}
+	selectable := map[string]bool{"single_agent": true}
 	for _, d := range a.selectableDefinitions() {
+		selectable[d.ID] = true
 		flows = append(flows, kit.SelectOption{Value: d.ID, Label: d.Name})
 	}
 	a.workflow.SetEntries(uniqueSelectOptions(flows)...)
-	if _, ok := a.findDefinition(a.workflow.Value()); a.task == nil && !ok || a.workflow.Value() == "" {
+	if a.task == nil && !selectable[a.workflow.Value()] || a.workflow.Value() == "" {
 		a.workflow.SetValue("single_agent")
 	}
 }
@@ -393,6 +396,7 @@ func (a *app) openRun(id string) {
 				return
 			}
 			a.applyRunDetail(detail, snapshot)
+			a.restoreDshRunProfile()
 			a.scroller.ScrollToEnd()
 		})
 	}()
@@ -661,7 +665,7 @@ var rowSignatureSeed = maphash.MakeSeed()
 
 func (a *app) send() {
 	if a.page == "skills" {
-		if a.skills.Visible && a.skills.Tab == "debug" && a.skills.Debug.PromptFocused {
+		if a.skillDebugActive() && a.skills.Debug.PromptFocused {
 			a.runSkillDebug()
 		}
 		return
@@ -676,6 +680,12 @@ func (a *app) sendSteering() {
 	if a.page == "" {
 		a.sendWithMode(true)
 	}
+}
+
+func (a *app) canResumeEmpty() bool {
+	// An empty resume after a rejected Dsh turn would send a generic
+	// continuation against the previous task, not the rejected prompt.
+	return a.detail != nil && !a.detail.Active && a.detail.Run.Status == domainworkflows.RunPaused && !dshSessionBlocked(a.detail.Run)
 }
 
 func (a *app) sendWithMode(steer bool) {
@@ -704,11 +714,11 @@ func (a *app) sendWithMode(steer bool) {
 	version, runID := a.selection, a.runID
 	a.busy, a.errorText = true, ""
 	if runID != "" {
-		if prompt == "" && (a.detail == nil || a.detail.Active || a.detail.Run.Status != domainworkflows.RunPaused) {
+		if prompt == "" && !a.canResumeEmpty() {
 			a.busy = false
 			return
 		}
-		input := desktopservice.ResumeRunInput{Instruction: prompt, Model: a.model, ReasoningEffort: a.reasoningEffort, ServiceTier: a.serviceTier, Harness: a.continuationHarness()}
+		input := desktopservice.ResumeRunInput{Instruction: prompt, Model: a.model, ReasoningEffort: a.profileRequestEffort(), ServiceTier: a.serviceTier, Harness: a.continuationHarness()}
 		// A workflow's steps carry their own Agent and model; a follow-up is
 		// only text, so it never replaces a step's model or session.
 		if a.task != nil && a.task.WorkflowID != "single_agent" {

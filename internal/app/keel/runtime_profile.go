@@ -80,11 +80,7 @@ func (a *app) renderReasoningPicker(cx *el.Context) el.Element {
 			if i < 0 || i >= len(choices) {
 				return
 			}
-			a.reasoningEffort = choices[i]
-			if a.reasoningEffort == a.inheritedProfileEffort() {
-				a.reasoningEffort = ""
-			}
-			a.profile.menuKey = ""
+			a.setProfileEffort(choices[i])
 		}).Appearance(func(style *kit.SliderAppearance) {
 			style.TrackSize, style.ThumbSize = 26, 34
 			style.TrackRadius, style.ThumbRadius, style.ThumbBorderWidth = 13, 17, 0
@@ -118,7 +114,7 @@ func (a *app) renderReasoningPicker(cx *el.Context) el.Element {
 		}, fast))
 	})
 	resetButton := el.ViewFunc(func(cx *el.Context) el.Element {
-		return el.Div().Disabled(disabled).Child(iconAction(cx, "reasoning-reset", "恢复默认模型设置", "rotate-ccw", a.resetProfileSelection, false))
+		return el.Div().Disabled(disabled).Child(iconAction(cx, "reasoning-reset", "恢复默认模型设置", "rotate-ccw", a.restoreProfileDefaults, false))
 	})
 	// Retain tooltip identity while their controls follow the current model.
 	if a.profile.fastTip == nil {
@@ -203,8 +199,77 @@ func (a *app) selectedProfileModel(value string) agentrun.HarnessModel {
 	}
 	return agentrun.HarnessModel{Model: value, DisplayName: value}
 }
+
+// A dsh ACP selection identifies both provider and model. Keep preferences
+// separate for workers, whose model catalogs can differ from the local one.
+func (a *app) dshEffortKey() string {
+	if a.runtime.Value() != "dsh" {
+		return ""
+	}
+	model := firstProfileValue(a.model, a.inheritedProfileModel())
+	if model == "" {
+		return ""
+	}
+	if a.remoteConversation() {
+		return a.workerID + "\x00" + model
+	}
+	return model
+}
+
+func (a *app) rememberedDshEffort() string {
+	effort := a.ui.Preferences.DshEfforts[a.dshEffortKey()]
+	if effort != "" && slices.Contains(a.profileEfforts(a.model, false), effort) {
+		return effort
+	}
+	return ""
+}
+
+// Use the same override for new tasks and follow-ups. A saved run's
+// selection wins over the last choice made in another conversation.
+func (a *app) profileRequestEffort() string {
+	return firstProfileValue(a.reasoningEffort, a.rememberedDshEffort())
+}
+
+func (a *app) setProfileEffort(effort string) {
+	a.reasoningEffort = effort
+	if key := a.dshEffortKey(); key != "" {
+		if a.ui.Preferences.DshEfforts == nil {
+			a.ui.Preferences.DshEfforts = make(map[string]string)
+		}
+		if a.ui.Preferences.DshEfforts[key] != effort {
+			a.ui.Preferences.DshEfforts[key] = effort
+			a.saveUIPreferences()
+		}
+	} else if effort == a.inheritedProfileEffort() {
+		a.reasoningEffort = ""
+	}
+	a.profile.menuKey = ""
+}
+
+func (a *app) restoreProfileDefaults() {
+	if key := a.dshEffortKey(); key != "" && a.ui.Preferences.DshEfforts[key] != "" {
+		delete(a.ui.Preferences.DshEfforts, key)
+		a.saveUIPreferences()
+	}
+	a.resetProfileSelection()
+}
+
+// The task stores the initial selection. Follow-up changes live on the
+// run definition. Restore only at open, never during a background refresh.
+func (a *app) restoreDshRunProfile() {
+	if a.runtime.Value() != "dsh" || a.task == nil || a.task.WorkflowID != "single_agent" || a.detail == nil || len(a.detail.Workflow.Steps) != 1 {
+		return
+	}
+	step := a.detail.Workflow.Steps[0]
+	if step.Runtime != "dsh" {
+		return
+	}
+	a.model = step.Model
+	a.reasoningEffort = firstProfileValue(step.ReasoningEffort, a.detail.Run.RuntimeSettings["dsh"].ReasoningEffort)
+}
+
 func (a *app) inheritedProfileEffort() string {
-	return firstProfileValue(a.settings.Runtimes[a.runtime.Value()].ReasoningEffort, a.profileCodexConfiguration().ReasoningEffort, a.selectedProfileModel(a.model).DefaultEffort)
+	return firstProfileValue(a.rememberedDshEffort(), a.settings.Runtimes[a.runtime.Value()].ReasoningEffort, a.profileCodexConfiguration().ReasoningEffort, a.selectedProfileModel(a.model).DefaultEffort)
 }
 func (a *app) inheritedProfileTier() string {
 	return firstProfileValue(a.settings.Runtimes[a.runtime.Value()].ServiceTier, a.profileCodexConfiguration().ServiceTier, "standard")
@@ -282,6 +347,9 @@ func (a *app) profileTiers(model string) []agentrun.CodexServiceTier {
 	return nil
 }
 func (a *app) setProfileModel(model string) {
+	if a.runtime.Value() == "dsh" && a.selectedProfileModel(model).Model != a.selectedProfileModel(a.model).Model {
+		a.reasoningEffort = ""
+	}
 	a.model = model
 	capability, _ := harnesses.Find(a.runtime.Value())
 	if len(capability.Efforts) == 0 {

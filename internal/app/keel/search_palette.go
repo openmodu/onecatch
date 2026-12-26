@@ -37,12 +37,12 @@ func (a *app) openSearchPalette() {
 			})).
 			Footer(el.ViewFunc(func(cx *el.Context) el.Element {
 				row := el.Div().Row().Items(el.Center).Gap(18).Px(16).Py(12).Bg(theme.Subtle)
-				for _, hint := range []struct{ Key, Label string }{{"↑ ↓", "选择"}, {"↵", "打开"}, {"Esc", "关闭"}} {
+				for _, hint := range []struct{ Key, Label string }{{"↑↓", "选择"}, {"Enter", "打开"}, {"Esc", "关闭"}} {
 					row.Child(el.Div().Row().Items(el.Center).Gap(6).Child(
-						el.Text(hint.Key).TextSize(11).TextColor(theme.Text).Bg(theme.SubtleHover).Rounded(4).Px(5).Py(2),
+						el.Text(hint.Key).Mono().TextSize(10.5).Medium().TextColor(theme.Text).Bg(theme.Surface).Rounded(4).Px(6).Py(2),
 						el.Text(hint.Label).TextSize(11).TextColor(theme.Muted)))
 				}
-				return el.Div().Child(el.Div().H(el.Dp(1)).Bg(theme.Border), row)
+				return el.Div().Child(el.Div().H(el.Dp(1)).Bg(seamColor), row)
 			}))
 	}
 	a.ui.SearchCategory = ""

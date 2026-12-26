@@ -454,7 +454,14 @@ func (s *Usecase) applyResumeProfile(ctx context.Context, definition domainworkf
 	settings := profile.RuntimeSettings
 	settings.EnvironmentAllowlist = append([]string(nil), settings.EnvironmentAllowlist...)
 	currentSettings := run.RuntimeSettings[harness]
-	changed := step.Runtime != harness || step.Model != profile.Model || step.ReasoningEffort != settings.ReasoningEffort || !resolvedRuntimeSettingsEqual(currentSettings, settings)
+	// Dsh applies model and thinking options on the resumed session. The
+	// same model can also arrive as either a default or an explicit ACP pair.
+	optionsChanged := step.Model != profile.Model || step.ReasoningEffort != settings.ReasoningEffort
+	if harness == string(agentrun.RuntimeDsh) {
+		optionsChanged = false
+		currentSettings.ReasoningEffort = settings.ReasoningEffort
+	}
+	changed := step.Runtime != harness || optionsChanged || !resolvedRuntimeSettingsEqual(currentSettings, settings)
 	step.Runtime = harness
 	step.Model = strings.TrimSpace(profile.Model)
 	step.ReasoningEffort = strings.TrimSpace(settings.ReasoningEffort)

@@ -344,3 +344,9 @@ go vet ./internal/repo/workflows ./internal/usecase/workflows ./internal/service
 工具行末尾可直接复制完整命令或参数。展开工具组后可按调用顺序批量复制，调用间用空行隔开，跳过审批、提问和结果。需要输出时，展开对应调用并使用结果区的复制按钮。行尾复制和展开使用独立的点击区域。
 
 离屏回归 `TestToolSummaryCopiesWithoutOpening` 检查单条和整组复制的内容及折叠状态。`TestTeamCrossMessageSelectionAndFullCopy` 在 1× 和 2× 下验证跨消息拖选、其他消息改写后的选区以及整条消息复制。这些测试覆盖事件路由和应用发出的剪贴板写入请求，尚未在安装客户端中验证系统剪贴板或输入法。
+
+## Wayland 输入框粘贴
+
+输入框 Ctrl+V 走 `app.readClipboard`。Keel v0.6.10 的 `clipboard.Read` 需要当前焦点窗口的 Wayland 连接，未设置时可能回退到 X11。每次读取前传入当前窗口的 `WaylandDisplay()`，避免窗口重建后复用旧连接。终端中的 X11 报错本身不能证明对话选区丢失。
+
+已在隔离的 Sway 会话中用 Keel 测试窗口和实际粘贴回调验证中英文文本、PNG 的 Ctrl+V。未在用户正在运行的 OneCatch 窗口验证。回归时还应检查切换焦点后从其他应用粘贴、图片附件预览和空剪贴板处理。

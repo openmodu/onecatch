@@ -11,6 +11,7 @@ import (
 	"github.com/dyike/keel/ui/locale"
 	"github.com/dyike/keel/ui/theme"
 	domainharnesses "github.com/openmodu/onecatch/internal/domain/harnesses"
+	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
 
 func settingsTitle(id string) string {
@@ -80,12 +81,7 @@ func (p *settingsPage) ensureSettingsView() {
 			for ii := range groups[gi].Items {
 				item := &groups[gi].Items[ii]
 				item.Keywords = append(item.Keywords, section.Label, section.Description, item.Label, item.Description)
-				// Keep help text searchable without displaying a second line on every setting.
 				item.Keywords = append(item.Keywords, uiText(item.Description))
-				if item.Label != "数据目录" {
-					item.Description = ""
-					item.DescriptionContent = nil
-				}
 				item.Label, item.Description = uiText(item.Label), uiText(item.Description)
 			}
 		}
@@ -317,6 +313,19 @@ func (p *settingsPage) harnessCards(cx *el.Context) el.Element {
 			arrow = kit.IconChevronDown
 		}
 		toggle := func() { p.harnessExpanded[id] = !p.harnessExpanded[id] }
+		statusLabel, statusBg, statusFg := "未检测到", theme.Subtle, theme.Muted
+		for _, r := range p.app.runtimes {
+			if r.ID == id {
+				if r.Available && r.Enabled {
+					statusLabel, statusBg, statusFg = "已就绪", teamTintedBg(theme.Success, 24), theme.Success
+				} else if r.Available && !r.Enabled {
+					statusLabel, statusBg, statusFg = "已停用", theme.Subtle, theme.Muted
+				} else if r.Enabled {
+					statusLabel, statusBg, statusFg = "未检测到", teamTintedBg(theme.Warning, 24), theme.Warning
+				}
+				break
+			}
+		}
 		header := el.Div().OnKey(func(e el.KeyEvent) bool {
 			if e.Name != string(key.NameReturn) && e.Name != string(key.NameSpace) {
 				return false
@@ -325,7 +334,12 @@ func (p *settingsPage) harnessCards(cx *el.Context) el.Element {
 				toggle()
 			}
 			return true
-		}).Row().Items(el.Center).Gap(10).Py(16).Focusable(true).Role("button").Name(name).Selected(expanded).CursorPointer().OnClick(toggle).Child(el.Text(name).Medium().Grow(), kit.Icon(arrow).Size(16).Render(cx))
+		}).Row().Items(el.Center).Gap(10).Py(14).Focusable(true).Role("button").Name(name).Selected(expanded).CursorPointer().OnClick(toggle).Child(
+			el.Div().Size(el.Dp(28)).Rounded(7).Bg(theme.Subtle).Center().NoShrink().Child(runtimeMark(cx, id, 16)),
+			el.Text(name).Medium().Grow(),
+			el.Div().NoShrink().Px(8).Py(3).Rounded(9).Bg(statusBg).Child(el.Text(statusLabel).TextSize(11).Medium().TextColor(statusFg)),
+			kit.Icon(arrow).Size(16).Render(cx),
+		)
 		if index > 0 {
 			root.Child(el.Div().H(el.Dp(1)).NoShrink().Bg(seamColor))
 		}
@@ -336,7 +350,11 @@ func (p *settingsPage) harnessCards(cx *el.Context) el.Element {
 				cell := el.Div().Items(el.Stretch).Gap(6).Child(el.Text(uiText(row.Label)).TextSize(12).TextColor(theme.Muted), row.Control.Render(cx))
 				grid.Child(cell)
 			}
-			card.Child(el.Div().Pb(16).Gap(16).Items(el.Stretch).Child(grid, p.harnessStatus(cx, id)))
+			body := el.Div().Pb(16).Gap(16).Items(el.Stretch).Child(grid)
+			if id == "dsh" {
+				body.Child(p.dshWebSettings(cx))
+			}
+			card.Child(body.Child(p.harnessStatus(cx, id)))
 		}
 		root.Child(card)
 	}
@@ -364,4 +382,31 @@ func (p *settingsPage) terminalThemeSetting() kit.SettingItem {
 		return control.(*el.DivEl).W(el.Dp(128)).MaxW(el.Full)
 	})}
 
+}
+
+func (p *settingsPage) dshWebSettings(cx *el.Context) el.Element {
+	input := field("dsh-web-link", "粘贴 dsh web 启动时显示的完整链接", &p.dshWebLink).
+		Password().PasteReader(p.app.readClipboard).OnPasteError(p.setStatusError).WFull()
+	connect := button("连接", func() {
+		link, ctx := p.dshWebLink, p.workerContext()
+		p.dshWebLink = ""
+		p.settingsAction("dsh-connect", func() (func(), error) {
+			err := agentrun.ConnectDshWeb(ctx, link)
+			return func() { p.status = "已授权 DSH Web，离线时自动使用 ACP" }, err
+		})
+	}, kit.ButtonPrimary)
+	disconnect := button("断开", func() {
+		p.dshWebLink = ""
+		p.settingsAction("dsh-disconnect", func() (func(), error) {
+			err := agentrun.DisconnectDshWeb()
+			return func() { p.status = "已移除本机授权，后续使用 ACP" }, err
+		})
+	}, kit.ButtonGhost)
+	busy := p.saving || p.actions.busy != ""
+	connect.SetDisabled(busy || strings.TrimSpace(p.dshWebLink) == "")
+	disconnect.SetDisabled(busy)
+	return el.Div().Gap(6).Items(el.Stretch).Child(
+		el.Text("本机 DSH Web").TextSize(12).TextColor(theme.Muted),
+		el.Div().Row().Items(el.Center).Gap(8).Child(el.Div().Grow().W(el.Dp(0)).Child(input), connect.Render(cx), disconnect.Render(cx)),
+		el.Text("授权后优先使用 Web，服务关闭时通过 ACP 继续同一会话。断开仅移除本机授权。").TextSize(12).TextColor(theme.Muted))
 }
