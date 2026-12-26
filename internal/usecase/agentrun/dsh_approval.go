@@ -4,12 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/gorilla/websocket"
 )
 
 type webToolCall struct {
@@ -28,8 +25,7 @@ type webEventFrame struct {
 // The Host replays outstanding approvals to new event subscribers. Subscribe
 // only while blocked, and never answer another session's or turn's events.
 func (w *dshWeb) approve(ctx context.Context, session string, turn *webTurn, req Request, sink Sink) (bool, error) {
-	dialer := websocket.Dialer{HandshakeTimeout: 4 * time.Second}
-	socket, _, err := dialer.DialContext(ctx, "ws"+strings.TrimPrefix(w.Origin, "http")+"/api/remote.mux", http.Header{"Origin": {w.Origin}, "Cookie": {w.Cookie}})
+	socket, err := w.dialMux(ctx)
 	if err != nil {
 		return false, err
 	}

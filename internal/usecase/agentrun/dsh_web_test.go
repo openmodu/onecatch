@@ -22,6 +22,10 @@ func TestDshWebLoginAndRouting(t *testing.T) {
 	var requestID string
 	var reject atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/remote.mux" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		if r.URL.Path == "/" {
 			if r.URL.Query().Get("token") != "launch-secret" {
 				t.Error("missing token")

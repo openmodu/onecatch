@@ -215,8 +215,11 @@ OneCatch checks for authorized Web access once more, only after an explicit
 busy response to `session/resume` and before any prompt. Once Web responds, authentication failures, busy sessions, mismatched
 working directories and ambiguous delivery errors stop the turn without
 replay. New sessions use the project's workspace ID. Both paths resume
-the stored Dsh session ID. Web output follows recorded events for the
-submitted request, at message granularity. OneCatch shows tool approvals in the conversation.
+the stored Dsh session ID. Before submitting a prompt, OneCatch opens
+`session/follow` with `assistantStream` enabled. Text deltas start after
+the matching user receipt. The committed assistant message replaces the
+live text under the same stream ID. If the socket closes or misses an event,
+OneCatch reads from the last committed cursor without resending the prompt. OneCatch shows tool approvals in the conversation.
 It matches the Web event to the current session and tool call, then sends
 only a one-time approval or denial. Answering in Web dismisses the local
 card. Other input prompts and unavailable event streams still require Web.

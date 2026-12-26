@@ -322,6 +322,13 @@ func (w *dshWeb) run(ctx context.Context, req Request, sink Sink) (result Result
 	}
 	sink(Event{Kind: KindStarted, Text: id, At: time.Now()})
 	requestID := uuid.NewString()
+	// Subscribe before prompting so even the first delta belongs to the live stream.
+	live := w.follow(ctx, id, state.Cursor)
+	if live != nil {
+		// Permission and model changes may have committed records since session/state.
+		state.Cursor = live.cursor
+		defer live.close()
+	}
 	var receipt struct{ Accepted bool }
 	if err = w.call(ctx, "session/prompt", dshArgs{"sessionId": id, "requestId": requestID, "mode": "queue", "content": []dshArgs{{"type": "text", "text": req.Prompt}}}, &receipt); err != nil {
 		return result, err
@@ -342,11 +349,49 @@ func (w *dshWeb) run(ctx context.Context, req Request, sink Sink) (result Result
 			Reason string
 			State  webSessionState
 		}
+		if live != nil {
+			live.idle.Reset(2 * time.Second)
+			select {
+			case <-ctx.Done():
+				return result, ctx.Err()
+			case item, ok := <-live.items:
+				if ok && item.Type == "assistant-stream" {
+					turn.delta(item.Frame, sink)
+					continue
+				}
+				if ok && item.Type == "event" && item.Event.Seq == turn.cursor+1 {
+					if err = turn.consume(item.webRecord, &result, sink); err != nil || result.Succeeded {
+						return result, err
+					}
+					if item.Event.Type != "approval/asked" {
+						continue
+					}
+				} else {
+					// Resume from the last durable event. Never resend the prompt.
+					live.close()
+					live = nil
+				}
+			case <-live.idle.C:
+				// Detect pending input and idle sessions without racing the
+				// ordered WebSocket frames during normal generation.
+				var status webSessionState
+				if err = w.call(ctx, "session/state", target, &status); err != nil {
+					return result, err
+				}
+				if status.Running && status.Cursor == turn.cursor && len(status.PendingInput) == 0 {
+					continue
+				}
+			}
+		}
 		err = w.call(ctx, "session/wait", dshArgs{"sessionId": id, "afterSeq": turn.cursor, "timeoutMs": 1000, "maxMessages": 1}, &wait)
 		if err != nil {
 			return result, err
 		}
 		if wait.State.Cursor > turn.cursor {
+			if live != nil {
+				live.close()
+				live = nil
+			}
 			if err = turn.read(ctx, w, &result, sink, wait.State.Cursor); err != nil {
 				return result, err
 			}
@@ -392,6 +437,8 @@ type webTurn struct {
 	cursor          int
 	owned, notified bool
 	calls           map[string]webToolCall
+	attempt, stream string
+	nextChunk       int
 }
 type webRecord struct {
 	Event struct {
@@ -433,76 +480,89 @@ func (t *webTurn) read(ctx context.Context, w *dshWeb, result *Result, sink Sink
 			if e.Seq <= t.cursor || e.Seq > cut {
 				continue
 			}
-			t.cursor = e.Seq
-			var data struct {
-				Name, CallID string
-				Arguments    json.RawMessage
-				Source       struct{ RPCID string }
-				Message      struct{ Content []struct{ Type, Text string } }
-				Reason       struct {
-					Kind    string
-					Message string
-				}
-				Usage struct{ InputTokens, OutputTokens, CacheReadTokens, CacheWriteTokens int }
-			}
-			switch e.Type {
-			case "user/message", "assistant/message", "turn/end", "tool/call", "tool/result":
-			default:
-				continue
-			}
-			if err := json.Unmarshal(e.Data, &data); err != nil {
+			if err := t.consume(record, result, sink); err != nil || result.Succeeded {
 				return err
 			}
-			if e.Type == "user/message" && data.Source.RPCID == t.requestID {
-				t.owned = true
+		}
+	}
+	return nil
+}
+
+func (t *webTurn) consume(record webRecord, result *Result, sink Sink) error {
+	e := record.Event
+	t.cursor = e.Seq
+	var data struct {
+		Name, CallID string
+		Arguments    json.RawMessage
+		Source       struct{ RPCID string }
+		Message      struct{ Content []struct{ Type, Text string } }
+		Reason       struct {
+			Kind    string
+			Message string
+		}
+		Usage struct{ InputTokens, OutputTokens, CacheReadTokens, CacheWriteTokens int }
+	}
+	switch e.Type {
+	case "user/message", "assistant/message", "turn/end", "tool/call", "tool/result":
+	default:
+		return nil
+	}
+	if err := json.Unmarshal(e.Data, &data); err != nil {
+		return err
+	}
+	if e.Type == "user/message" && data.Source.RPCID == t.requestID {
+		t.owned = true
+	}
+	if !t.owned {
+		return nil
+	}
+	emit := func(kind EventKind, text string) { sink(Event{Kind: kind, Text: text, At: time.Now()}) }
+	switch e.Type {
+	case "tool/call":
+		if data.CallID != "" {
+			if t.calls == nil {
+				t.calls = make(map[string]webToolCall)
 			}
-			if !t.owned {
-				continue
-			}
-			emit := func(kind EventKind, text string) { sink(Event{Kind: kind, Text: text, At: time.Now()}) }
-			switch e.Type {
-			case "tool/call":
-				if data.CallID != "" {
-					if t.calls == nil {
-						t.calls = make(map[string]webToolCall)
-					}
-					t.calls[data.CallID] = webToolCall{data.Name, data.Arguments}
-					t.notified = false
-				}
-				emit(KindToolUse, data.Name+" "+string(data.Arguments))
-			case "assistant/message", "tool/result":
-				var b strings.Builder
-				for _, part := range data.Message.Content {
-					if part.Type == "text" {
-						b.WriteString(part.Text)
-					}
-				}
-				if e.Type == "tool/result" {
-					delete(t.calls, data.CallID)
-					emit(KindToolResult, b.String())
-					continue
-				}
-				if b.Len() > 0 {
-					result.FinalMessage = b.String()
-					emit(KindMessage, b.String())
-				}
-				u := data.Usage
-				result.Usage.InputTokens += u.InputTokens + u.CacheReadTokens + u.CacheWriteTokens
-				result.Usage.CachedInputTokens += u.CacheReadTokens
-				result.Usage.CacheCreationInputTokens += u.CacheWriteTokens
-				result.Usage.OutputTokens += u.OutputTokens
-				usage := result.Usage
-				sink(Event{Kind: KindUsage, Usage: &usage, At: time.Now()})
-			case "turn/end":
-				t.owned = false
-				if data.Reason.Kind != "completed" {
-					return fmt.Errorf("DSH Web 本轮未完成 (%s) %s", data.Reason.Kind, data.Reason.Message)
-				}
-				result.Succeeded = true
-				emit(KindResult, result.FinalMessage)
-				return nil
+			t.calls[data.CallID] = webToolCall{data.Name, data.Arguments}
+			t.notified = false
+		}
+		emit(KindToolUse, data.Name+" "+string(data.Arguments))
+	case "assistant/message", "tool/result":
+		var b strings.Builder
+		for _, part := range data.Message.Content {
+			if part.Type == "text" {
+				b.WriteString(part.Text)
 			}
 		}
+		if e.Type == "tool/result" {
+			delete(t.calls, data.CallID)
+			emit(KindToolResult, b.String())
+			return nil
+		}
+		if b.Len() > 0 {
+			result.FinalMessage = b.String()
+			if t.stream != "" {
+				sink(Event{Kind: KindMessage, StreamID: t.stream, Phase: StreamEnd, Text: result.FinalMessage, At: time.Now()})
+			} else {
+				emit(KindMessage, result.FinalMessage)
+			}
+		}
+		t.stream, t.attempt = "", ""
+		u := data.Usage
+		result.Usage.InputTokens += u.InputTokens + u.CacheReadTokens + u.CacheWriteTokens
+		result.Usage.CachedInputTokens += u.CacheReadTokens
+		result.Usage.CacheCreationInputTokens += u.CacheWriteTokens
+		result.Usage.OutputTokens += u.OutputTokens
+		usage := result.Usage
+		sink(Event{Kind: KindUsage, Usage: &usage, At: time.Now()})
+	case "turn/end":
+		t.owned = false
+		if data.Reason.Kind != "completed" {
+			return fmt.Errorf("DSH Web 本轮未完成 (%s) %s", data.Reason.Kind, data.Reason.Message)
+		}
+		result.Succeeded = true
+		emit(KindResult, result.FinalMessage)
+		return nil
 	}
 	return nil
 }
