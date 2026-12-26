@@ -216,9 +216,10 @@ busy response to `session/resume` and before any prompt. Once Web responds, auth
 working directories and ambiguous delivery errors stop the turn without
 replay. New sessions use the project's workspace ID. Both paths resume
 the stored Dsh session ID. Before submitting a prompt, OneCatch opens
-`session/follow` with `assistantStream` enabled. Text deltas start after
-the matching user receipt. The committed assistant message replaces the
-live text under the same stream ID. If the socket closes or misses an event,
+`session/follow` with `assistantStream` enabled. Text and reasoning deltas start
+after the matching user receipt, with a separate stream ID for each.
+The committed message replaces each live block. Successful tool results
+supply file cards from `meta.diffs`, even after a commit clears the Git diff. If the socket closes or misses an event,
 OneCatch reads from the last committed cursor without resending the prompt. OneCatch shows tool approvals in the conversation.
 It matches the Web event to the current session and tool call, then sends
 only a one-time approval or denial. Answering in Web dismisses the local
@@ -249,6 +250,15 @@ Direct Dsh tasks send one user message per ACP prompt. Queued instructions
 run in order, each on the same session. A failed turn pauses instead of
 automatically replaying a potentially recorded action. A new follow-up
 does not prepend the original task even if launch failed before session creation.
+
+The status panel for direct Dsh tasks counts OneCatch turns in the current
+session. Input includes cache reads and writes. Reasoning is part of output
+and shows a dash when no separate count is available. To restore older
+turns, the desktop service reads local Dsh v4 compressed logs under
+`DSH_HOME/sessions` (default `~/.dsh/sessions`). A completed turn must match
+the session ID and fit inside the execution interval. This only enriches the
+display, leaving both stores unchanged. Missing logs fall back to recorded
+OneCatch events.
 
 Dsh now owns session persistence. Old headless logs remain on disk and are
 not imported into ACP.

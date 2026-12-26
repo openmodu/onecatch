@@ -1489,6 +1489,7 @@ func (a *Service) GetRunDetail(ctx context.Context, runID string) (RunDetail, er
 	for _, event := range events {
 		detail.Events = append(detail.Events, WorkflowEventView{RunID: event.RunID, Seq: event.Seq, Type: event.Type, StepID: event.StepID, Payload: string(event.Payload), At: event.At.Format(time.RFC3339Nano)})
 	}
+	dshHistory := make(dshHistoryCache)
 	traeTools := map[string]map[string]string{}
 	codexTools := map[string][]agentrun.CodexToolHistory{}
 	for stepIndex, stepRun := range stepRuns {
@@ -1500,6 +1501,7 @@ func (a *Service) GetRunDetail(ctx context.Context, runID string) (RunDetail, er
 		restoreTraeToolArguments(views, traeTools)
 		restoreCodexToolCalls(views, codexTools)
 		applyUsageBackfill(&detail.StepRuns[stepIndex], usage)
+		views = dshHistory.restore(&detail.StepRuns[stepIndex], views)
 		detail.RuntimeEvents = append(detail.RuntimeEvents, views...)
 	}
 	detail.RuntimeEventsTotal = len(detail.RuntimeEvents)
@@ -1521,6 +1523,7 @@ func (a *Service) GetRunTranscript(ctx context.Context, runID string) ([]Runtime
 		return nil, err
 	}
 	out := []RuntimeEventView{}
+	dshHistory := make(dshHistoryCache)
 	traeTools := map[string]map[string]string{}
 	codexTools := map[string][]agentrun.CodexToolHistory{}
 	for _, stepRun := range stepRuns {
@@ -1531,6 +1534,7 @@ func (a *Service) GetRunTranscript(ctx context.Context, runID string) ([]Runtime
 		views, _ := foldRuntimeEventViews(stepRun.ID, items, false)
 		restoreTraeToolArguments(views, traeTools)
 		restoreCodexToolCalls(views, codexTools)
+		views = dshHistory.restore(&stepRun, views)
 		out = append(out, views...)
 	}
 	return out, nil

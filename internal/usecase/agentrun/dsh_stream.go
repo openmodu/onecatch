@@ -103,12 +103,20 @@ func (t *webTurn) delta(frame webAssistantFrame, sink Sink) {
 			return
 		}
 		t.nextChunk++
-		if frame.Chunk.Type != "text-delta" || frame.Chunk.Text == "" {
+		if frame.Chunk.Text == "" {
 			return
 		}
-		if t.stream == "" {
-			t.stream = "dsh-" + t.requestID + "-" + frame.AttemptID
+		kind, stream := KindMessage, &t.stream
+		switch frame.Chunk.Type {
+		case "reasoning-delta":
+			kind, stream = KindReasoning, &t.thought
+		case "text-delta":
+		default:
+			return
 		}
-		sink(Event{Kind: KindMessage, Phase: StreamDelta, StreamID: t.stream, Text: frame.Chunk.Text, At: time.Now()})
+		if *stream == "" {
+			*stream = "dsh-" + t.requestID + "-" + frame.AttemptID + "-" + string(kind)
+		}
+		sink(Event{Kind: kind, Phase: StreamDelta, StreamID: *stream, Text: frame.Chunk.Text, At: time.Now()})
 	}
 }

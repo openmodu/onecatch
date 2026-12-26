@@ -494,6 +494,7 @@ var englishUI = map[string]string{
 	"策略":   "Policy",
 	"粘贴":   "Paste",
 	"粘贴包含 faasInstanceName 和 Authorization 的完整 URL，无需配对码。": "Paste the complete URL containing faasInstanceName and Authorization. No pairing code is needed.",
+	"当前会话 Token":  "Current session tokens",
 	"累计 Token":    "Total tokens",
 	"终端":          "Terminal",
 	"终端主题":        "Terminal theme",

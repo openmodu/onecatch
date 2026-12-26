@@ -643,20 +643,19 @@ func (a *app) statusInspector(cx *el.Context) el.Element {
 	if d.Run.ID != "" && d.Workflow.ID != "" && d.Workflow.ID != "single_agent" {
 		column.Child(a.sessionWorkflowConfig(cx))
 	}
-	var input, output, cached, created, reasoning int
+	input, output, cached, created, reasoning, session := inspectorTokens(d)
 	duration := sessionDuration(d, time.Now())
-	for _, step := range d.StepRuns {
-		input += normalizedSessionInput(step.InputTokens, step.CachedInputTokens, step.CacheCreationInputTokens)
-		created += step.CacheCreationInputTokens
-		output += step.OutputTokens
-		cached += step.CachedInputTokens
-		reasoning += step.ReasoningOutputTokens
-
+	label, reasoningValue := "累计 Token", sessionNumber(reasoning)
+	if session != "" {
+		label = "当前会话 Token"
+		if reasoning == 0 {
+			reasoningValue = "—"
+		}
 	}
 	metric := func(label, value string) el.Element {
 		return el.Div().Row().Items(el.Center).Gap(8).Child(el.Text(label).TextSize(11).TextColor(theme.Muted).Grow(), el.Text(value).TextSize(12).Medium())
 	}
-	column.Child(el.Div().Row().Items(el.Center).Child(el.Text("累计 Token").TextSize(11).TextColor(theme.Muted), el.Div().Grow(), el.Text(sessionNumber(input+output)).TextSize(15).Medium()))
+	column.Child(el.Div().Row().Items(el.Center).Child(el.Text(label).TextSize(11).TextColor(theme.Muted), el.Div().Grow(), el.Text(sessionNumber(input+output)).TextSize(15).Medium()))
 	summaryCard := cardRing(cardBorderColor, 10, el.Div().Bg(theme.Bg).P(12).Gap(10).Child(
 		el.Div().Row().Gap(12).Child(
 			el.Div().Grow().W(el.Dp(0)).Gap(3).Child(el.Text("输入 Token").TextSize(11).TextColor(theme.Muted), el.Text(sessionNumber(input)).TextSize(18).Medium()),
@@ -666,7 +665,7 @@ func (a *app) statusInspector(cx *el.Context) el.Element {
 		el.Div().H(el.Dp(1)).WFull().Bg(seamColor),
 		metric("缓存命中率", sessionCacheRate(input, cached)),
 		metric("缓存读取 / 写入", sessionNumber(cached)+" / "+sessionNumber(created)),
-		metric("推理输出", sessionNumber(reasoning)),
+		metric("推理输出", reasoningValue),
 		el.Div().H(el.Dp(1)).WFull().Bg(seamColor),
 		metric("已记录耗时", sessionElapsed(duration)),
 		metric("执行次数", fmt.Sprint(len(d.StepRuns))),

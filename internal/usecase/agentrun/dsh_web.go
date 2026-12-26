@@ -433,12 +433,12 @@ func (w *dshWeb) run(ctx context.Context, req Request, sink Sink) (result Result
 }
 
 type webTurn struct {
-	requestID       string
-	cursor          int
-	owned, notified bool
-	calls           map[string]webToolCall
-	attempt, stream string
-	nextChunk       int
+	requestID                string
+	cursor                   int
+	owned, notified          bool
+	calls                    map[string]webToolCall
+	attempt, stream, thought string
+	nextChunk                int
 }
 type webRecord struct {
 	Event struct {
@@ -491,17 +491,7 @@ func (t *webTurn) read(ctx context.Context, w *dshWeb, result *Result, sink Sink
 func (t *webTurn) consume(record webRecord, result *Result, sink Sink) error {
 	e := record.Event
 	t.cursor = e.Seq
-	var data struct {
-		Name, CallID string
-		Arguments    json.RawMessage
-		Source       struct{ RPCID string }
-		Message      struct{ Content []struct{ Type, Text string } }
-		Reason       struct {
-			Kind    string
-			Message string
-		}
-		Usage struct{ InputTokens, OutputTokens, CacheReadTokens, CacheWriteTokens int }
-	}
+	var data dshEventData
 	switch e.Type {
 	case "user/message", "assistant/message", "turn/end", "tool/call", "tool/result":
 	default:
@@ -528,31 +518,31 @@ func (t *webTurn) consume(record webRecord, result *Result, sink Sink) error {
 		}
 		emit(KindToolUse, data.Name+" "+string(data.Arguments))
 	case "assistant/message", "tool/result":
-		var b strings.Builder
-		for _, part := range data.Message.Content {
-			if part.Type == "text" {
-				b.WriteString(part.Text)
-			}
-		}
 		if e.Type == "tool/result" {
 			delete(t.calls, data.CallID)
-			emit(KindToolResult, b.String())
+			delete(t.calls, data.Message.ToolCallID)
+			emit(KindToolResult, data.content("text"))
+			if change, ok := data.fileEvent(); ok {
+				change.At = time.Now()
+				sink(change)
+			}
 			return nil
 		}
-		if b.Len() > 0 {
-			result.FinalMessage = b.String()
-			if t.stream != "" {
-				sink(Event{Kind: KindMessage, StreamID: t.stream, Phase: StreamEnd, Text: result.FinalMessage, At: time.Now()})
-			} else {
-				emit(KindMessage, result.FinalMessage)
+		finish := func(kind EventKind, stream, text string) {
+			if stream != "" {
+				sink(Event{Kind: kind, StreamID: stream, Phase: StreamEnd, Text: text, At: time.Now()})
+			} else if text != "" {
+				emit(kind, text)
 			}
 		}
-		t.stream, t.attempt = "", ""
-		u := data.Usage
-		result.Usage.InputTokens += u.InputTokens + u.CacheReadTokens + u.CacheWriteTokens
-		result.Usage.CachedInputTokens += u.CacheReadTokens
-		result.Usage.CacheCreationInputTokens += u.CacheWriteTokens
-		result.Usage.OutputTokens += u.OutputTokens
+		finish(KindReasoning, t.thought, data.content("reasoning"))
+		text := data.content("text")
+		if text != "" {
+			result.FinalMessage = text
+		}
+		finish(KindMessage, t.stream, text)
+		t.stream, t.thought, t.attempt = "", "", ""
+		data.addUsage(&result.Usage)
 		usage := result.Usage
 		sink(Event{Kind: KindUsage, Usage: &usage, At: time.Now()})
 	case "turn/end":
@@ -565,4 +555,54 @@ func (t *webTurn) consume(record webRecord, result *Result, sink Sink) error {
 		return nil
 	}
 	return nil
+}
+
+type dshEventData struct {
+	Name, CallID string
+	Arguments    json.RawMessage
+	Source       struct{ RPCID string }
+	Meta         struct {
+		Diffs []struct{ Path, OldText, NewText string }
+	}
+	Message struct {
+		ToolCallID string
+		IsError    bool
+		Content    []struct{ Type, Text string }
+	}
+	Reason struct {
+		Kind    string
+		Message string
+	}
+	Usage struct{ InputTokens, OutputTokens, CacheReadTokens, CacheWriteTokens, ReasoningTokens, ReasoningOutputTokens int }
+}
+
+func (d dshEventData) content(kind string) string {
+	var b strings.Builder
+	for _, part := range d.Message.Content {
+		if part.Type == kind {
+			b.WriteString(part.Text)
+		}
+	}
+	return b.String()
+}
+
+func (d dshEventData) addUsage(total *Usage) {
+	u := d.Usage
+	total.InputTokens += u.InputTokens + u.CacheReadTokens + u.CacheWriteTokens
+	total.CachedInputTokens += u.CacheReadTokens
+	total.CacheCreationInputTokens += u.CacheWriteTokens
+	total.OutputTokens += u.OutputTokens
+	total.ReasoningOutputTokens += max(u.ReasoningTokens, u.ReasoningOutputTokens)
+}
+
+func (d dshEventData) fileEvent() (Event, bool) {
+	var changes []FileChange
+	if !d.Message.IsError {
+		for _, diff := range d.Meta.Diffs {
+			if diff.Path != "" && diff.OldText != diff.NewText {
+				changes = append(changes, NewFileChange(diff.Path, "update", "", replacementHunk(diff.OldText, diff.NewText)))
+			}
+		}
+	}
+	return Event{Kind: KindFileChange, Text: FileChangePaths(changes), FileChanges: changes}, len(changes) > 0
 }

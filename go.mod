@@ -12,6 +12,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.3
 	github.com/kballard/go-shellquote v0.0.0-20180428030007-95032a82bc51
+	github.com/klauspost/compress v1.20.3
 	github.com/libp2p/zeroconf/v2 v2.2.0
 	github.com/mattn/go-runewidth v0.0.23
 	github.com/openmodu/modu v0.0.9-0.20260918064809-0f6a71287626

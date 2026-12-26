@@ -147,3 +147,20 @@ func TestSessionDurationDoesNotTickAfterCompletion(t *testing.T) {
 		t.Fatal("metric formatting")
 	}
 }
+
+func TestDshInspectorCurrentSession(t *testing.T) {
+	d := desktop.RunDetail{StepRuns: []workflows.StepRun{
+		{Runtime: "dsh", SessionIDAfter: "old", OutputTokens: 999},
+		{Runtime: "dsh", SessionIDAfter: "current", InputTokens: 12, CachedInputTokens: 7, OutputTokens: 3},
+		{Runtime: "dsh", SessionIDBefore: "current", OutputTokens: 5},
+	}}
+	d.Run.WorkflowID = "single_agent"
+	in, out, read, _, _, id := inspectorTokens(&d)
+	if id != "current" || in != 12 || out != 8 || read != 7 {
+		t.Fatal(in, out, read, id)
+	}
+	d.Run.WorkflowID = "workflow"
+	if _, out, _, _, _, id := inspectorTokens(&d); out != 1007 || id != "" {
+		t.Fatal(out, id)
+	}
+}
