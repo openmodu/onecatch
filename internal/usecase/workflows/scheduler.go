@@ -263,11 +263,7 @@ func (s *Usecase) deliverInstructions(ctx context.Context, definition domainwork
 	}
 	ids := make([]string, 0, len(items))
 	for _, item := range items {
-		text := item.Content
-		if len(item.Attachments) > 0 {
-			text += "\nAttachments:\n- " + strings.Join(item.Attachments, "\n- ")
-		}
-		message := domainworkflows.Message{From: domainworkflows.MessageFromHuman, Text: text, At: item.CreatedAt}
+		message := domainworkflows.Message{From: domainworkflows.MessageFromHuman, Text: item.Content, Attachments: item.Attachments, At: item.CreatedAt}
 		if _, ok := domainworkflows.FindStep(definition, item.StepID); ok {
 			*run = domainworkflows.Deliver(*run, item.StepID, message)
 		} else {
@@ -477,7 +473,8 @@ func (s *Usecase) executeStep(ctx context.Context, task domaintasks.Task, worksp
 		if isTeam && sandbox != agentrun.SandboxReadOnly {
 			disallowed = domainteam.DisallowedTools(run.GateOverride, run.ExtraGates)
 		}
-		request := agentrun.Request{TeamProfile: isTeam, RunID: run.ID, StepRunID: stepRun.ID, Runtime: agentrun.Runtime(step.Runtime), Workspace: workspace.Path, Prompt: composeStepPrompt(task, definition, step, run, delivered), ThreadTitle: formatWorkflowThreadTitle(task, definition, step), Model: step.Model, ReasoningEffort: effort, ServiceTier: resolvedServiceTier(run, step.Runtime), MaxContextWindow: resolvedMaxContextWindow(run, step.Runtime), Provider: resolvedRuntimeProvider(run, step.Runtime), Sandbox: sandbox, DisallowedTools: disallowed, ResumeSessionID: resumeSessionID, EnvironmentAllowlist: resolvedEnvironmentAllowlist(run, step.Runtime), InterruptGrace: time.Duration(run.InterruptGraceSeconds) * time.Second, RuntimeDefaultsResolved: true, Remote: workspaceRemoteTarget(workspace)}
+		prompt, images := composeStepInput(task, definition, step, run, delivered)
+		request := agentrun.Request{TeamProfile: isTeam, RunID: run.ID, StepRunID: stepRun.ID, Runtime: agentrun.Runtime(step.Runtime), Workspace: workspace.Path, Prompt: prompt, LocalImages: images, ThreadTitle: formatWorkflowThreadTitle(task, definition, step), Model: step.Model, ReasoningEffort: effort, ServiceTier: resolvedServiceTier(run, step.Runtime), MaxContextWindow: resolvedMaxContextWindow(run, step.Runtime), Provider: resolvedRuntimeProvider(run, step.Runtime), Sandbox: sandbox, DisallowedTools: disallowed, ResumeSessionID: resumeSessionID, EnvironmentAllowlist: resolvedEnvironmentAllowlist(run, step.Runtime), InterruptGrace: time.Duration(run.InterruptGraceSeconds) * time.Second, RuntimeDefaultsResolved: true, Remote: workspaceRemoteTarget(workspace)}
 		result, err = s.dispatchStep(ctx, definition, step, workspace.ID, request, collector.Sink())
 	}
 	if streamErr := collector.Close(); streamErr != nil && err == nil {

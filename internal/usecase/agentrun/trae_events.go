@@ -172,6 +172,12 @@ func (s *traeTurnState) update(f traeFrame, turnID string, sink Sink) (bool, err
 			sink(Event{Kind: KindFileChange, Text: FileChangePaths(changes), FileChanges: changes, Failed: failed, Raw: string(raw), At: time.Now()})
 		case "mcpToolCall", "dynamicToolCall":
 			text := string(n.Item.Result)
+			if emitImageBlocks(n.Item.Result, time.Now(), sink) {
+				raw = nil
+				var result struct{ Content json.RawMessage }
+				_ = json.Unmarshal(n.Item.Result, &result)
+				text = traeContentText(result.Content)
+			}
 			if text == "" || text == "null" {
 				text = string(n.Item.Error)
 			}

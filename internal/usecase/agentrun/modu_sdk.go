@@ -126,7 +126,20 @@ func (r *ModuSDKRunner) Run(ctx context.Context, req Request, sink Sink) (result
 	// receive a read-only tool catalog above, so an approval callback is not
 	// needed in either mode.
 	sink(Event{Kind: KindStarted, Text: session.GetSessionID(), At: adapter.timestamp()})
-	if err := session.Prompt(ctx, prompt); err != nil {
+	var images []types.ImageContent
+	for _, path := range req.LocalImages {
+		img, readErr := readPromptImage(path)
+		if readErr != nil {
+			return Result{}, readErr
+		}
+		images = append(images, types.ImageContent{Type: "image", Data: img.data, MimeType: img.mime})
+	}
+	if len(images) > 0 {
+		err = session.PromptWithImages(ctx, prompt, images)
+	} else {
+		err = session.Prompt(ctx, prompt)
+	}
+	if err != nil {
 		if ctx.Err() != nil {
 			session.Abort()
 			return adapter.result(session.GetSessionID(), false), ctx.Err()
@@ -338,6 +351,12 @@ func (a *moduSDKEventAdapter) handle(event types.Event) {
 		if !ok {
 			return
 		}
+		for _, block := range message.Content {
+			if img, ok := block.(*types.ImageContent); ok && img != nil {
+				emitInlineImage(img.Data, a.timestamp(), a.sink)
+				raw = ""
+			}
+		}
 		text, thinking := moduSDKMessageContent(message)
 		if strings.TrimSpace(thinking) != "" {
 			a.emit(KindReasoning, a.reasonStreamID, StreamEnd, thinking, raw, false)
@@ -373,6 +392,9 @@ func (a *moduSDKEventAdapter) handle(event types.Event) {
 			a.emit(KindToolResult, event.ToolCallID, StreamDelta, text, raw, event.IsError)
 		}
 	case types.EventTypeToolExecutionEnd:
+		if data, err := json.Marshal(event.Result); err == nil && emitImageBlocks(data, a.timestamp(), a.sink) {
+			raw = ""
+		}
 		a.emit(KindToolResult, event.ToolCallID, StreamEnd, moduSDKToolResultText(event.Result), raw, event.IsError)
 	case types.EventTypeInterrupt:
 		a.failed = true

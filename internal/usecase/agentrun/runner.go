@@ -57,6 +57,8 @@ type Request struct {
 	Remote *seam.Target
 	// Prompt is the task description handed to the agent.
 	Prompt string
+	// LocalImages contains managed image files attached to this turn only.
+	LocalImages []string
 	// ThreadTitle optionally names a newly started Codex thread so native Codex
 	// clients display the human task title instead of a raw prompt wrapper.
 	ThreadTitle string

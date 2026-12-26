@@ -178,6 +178,16 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 		defer remote.Close()
 	}
 
+	if launch.runtime == RuntimeDsh && len(req.LocalImages) > 0 {
+		patch, err := dshImagePatch(command.options)
+		if err != nil {
+			return Result{}, err
+		}
+		if patch != "" {
+			defer os.Remove(patch)
+			command.args = append(command.args, "--patch", patch)
+		}
+	}
 	cmd := processexec.CommandContext(ctx, launch.binary, command.args...)
 	cmd.Dir = req.Workspace
 	cmd.Env = req.Environment
@@ -240,6 +250,9 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 	}
 
 	sessionOpened := false
+	var initCaps struct {
+		AgentCapabilities struct{ PromptCapabilities struct{ Image bool } }
+	}
 	// Apply options serially. Changing the model can replace the effort menu.
 	nextOption := 0
 	advance := func() error {
@@ -254,18 +267,33 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 		}
 		sessionOpened = true
 		prompt := req.Prompt
+		paths := req.LocalImages
+		if len(paths) > 0 && !initCaps.AgentCapabilities.PromptCapabilities.Image {
+			if remote != nil {
+				return fmt.Errorf("%s 未启用原生图片输入，远程工作区不能读取本地图片", launch.displayName)
+			}
+			prompt = imagePathPrompt(prompt, paths)
+			paths = nil
+			sink(Event{Kind: KindMessage, Text: launch.displayName + " 未启用 ACP 图片输入，已改为提供附件路径。模型可能无法查看图片。", At: now()})
+		}
 		if remote != nil {
 			prompt = remote.prompt(prompt)
+		}
+		blocks, err := imagePromptBlocks(prompt, paths, "mimeType")
+		if err != nil {
+			return err
 		}
 		return client.send(map[string]any{
 			"jsonrpc": "2.0", "id": acpIDPrompt, "method": "session/prompt",
 			"params": map[string]any{
 				"sessionId": client.sessionID,
-				"prompt":    []map[string]string{{"type": "text", "text": prompt}},
+				"prompt":    blocks,
 			},
 		})
 	}
 	scanner := newJSONLineScanner(stdout)
+	// ACP can carry a full base64 image in a single notification.
+	scanner.Buffer(make([]byte, 0, 64<<10), 32<<20)
 	for scanner.Scan() {
 		line := scanner.Text()
 		if strings.TrimSpace(line) == "" {
@@ -310,6 +338,7 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 		}
 		switch id {
 		case acpIDInitialize:
+			_ = json.Unmarshal(envelope.Result, &initCaps)
 			if len(envelope.Error) > 0 {
 				return Result{}, fmt.Errorf("initialize %s: %s", launch.displayName, envelope.Error)
 			}
@@ -443,6 +472,12 @@ func (c *acpClient) handleNotification(envelope acpEnvelope, line string, sink S
 	}
 	update := params.Update
 	at := c.now()
+	switch update.SessionUpdate {
+	case "agent_message_chunk", "tool_call", "tool_call_update":
+		if emitImageBlocks(update.Content, at, sink) {
+			line = ""
+		}
+	}
 	switch update.SessionUpdate {
 	case "agent_message_chunk":
 		text := acpContentText(update)

@@ -1049,3 +1049,48 @@ func TestDshFollowUpAfterFailedLaunchDoesNotReplayTask(t *testing.T) {
 		t.Fatalf("follow-up: %v calls=%+v", err, engine.calls)
 	}
 }
+
+func TestCodexTurnAttachments(t *testing.T) {
+	step := domainworkflows.Step{ID: "execute", Runtime: "codex"}
+	def := domainworkflows.Definition{ID: "single_agent", Steps: []domainworkflows.Step{step}}
+	first := filepath.Join(t.TempDir(), "one.png")
+	second := filepath.Join(t.TempDir(), "two.JPG")
+	task := domaintasks.Task{Prompt: "review", Attachments: []domaintasks.Attachment{{StoredPath: first, Name: "one.png"}, {StoredPath: "spec.txt", Name: "spec.txt"}}}
+	run := domainworkflows.Run{}
+	prompt, images := composeStepInput(task, def, step, run, nil)
+	if !reflect.DeepEqual(images, []string{first}) || strings.Contains(prompt, first) || !strings.Contains(prompt, "spec.txt") {
+		t.Fatalf("first %q %v", prompt, images)
+	}
+	run.Sessions = map[string]string{"execute": "session"}
+	run.Nodes = map[string]domainworkflows.NodeState{"execute": {Inbox: []domainworkflows.Message{{From: domainworkflows.MessageFromHuman, Text: "again", Attachments: []string{second, "notes.txt"}}}}}
+	prompt, images = composeStepInput(task, def, step, run, nil)
+	if !reflect.DeepEqual(images, []string{second}) || prompt != "again\nAttachments:\n- notes.txt" {
+		t.Fatalf("resume %q %v", prompt, images)
+	}
+	step.Runtime = "trae"
+	prompt, images = composeStepInput(task, def, step, run, nil)
+	if len(images) != 0 || prompt != "again\nAttachments:\n- "+second+"\n- notes.txt" {
+		t.Fatalf("fallback %q %v", prompt, images)
+	}
+}
+
+func TestDshImageQueueMatchesOneTurn(t *testing.T) {
+	step := domainworkflows.Step{ID: "execute", Runtime: "dsh"}
+	def := domainworkflows.Definition{ID: "single_agent", Steps: []domainworkflows.Step{step}}
+	dir := t.TempDir()
+	initial, one, two := filepath.Join(dir, "initial.png"), filepath.Join(dir, "one.png"), filepath.Join(dir, "two.png")
+	task := domaintasks.Task{Prompt: "start", Attachments: []domaintasks.Attachment{{StoredPath: initial}}}
+	node := domainworkflows.NodeState{Attempt: 1, Inbox: []domainworkflows.Message{
+		{From: domainworkflows.MessageFromHuman, Text: "first", Attachments: []string{one}},
+		{From: domainworkflows.MessageFromHuman, Text: "second", Attachments: []string{two}},
+	}}
+	for _, want := range []struct{ text, path string }{{"start", initial}, {"first", one}, {"second", two}} {
+		run := domainworkflows.Run{Nodes: map[string]domainworkflows.NodeState{"execute": node}}
+		prompt, images := composeStepInput(task, def, step, run, nil)
+		if prompt != want.text || !reflect.DeepEqual(images, []string{want.path}) {
+			t.Fatalf("%q %v, want %+v", prompt, images, want)
+		}
+		_, node.Inbox = dshTurn(node)
+		node.Attempt++
+	}
+}

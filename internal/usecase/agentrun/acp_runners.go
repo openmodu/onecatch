@@ -2,8 +2,10 @@ package agentrun
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 )
@@ -127,4 +129,34 @@ func agyCommand(req Request) (acpCommand, error) {
 	cmd.setOption("model", req.Model)
 	cmd.setOption("thought_level", req.ReasoningEffort)
 	return cmd, nil
+}
+
+// DSH freezes promptCapabilities.image during initialize, before the usual
+// session/set_config_option call. Apply only the requested route at boot.
+// Its normal capability and per-session model checks still decide admission.
+func dshImagePatch(options []acpOption) (string, error) {
+	for _, opt := range options {
+		if opt.id != "model" {
+			continue
+		}
+		var pair []string
+		if json.Unmarshal([]byte(opt.value), &pair) != nil || len(pair) != 2 {
+			return "", fmt.Errorf("invalid DSH image model")
+		}
+		file, err := os.CreateTemp("", "onecatch-dsh-image-*.yml")
+		if err != nil {
+			return "", err
+		}
+		patch := []map[string]any{{"id": "acp", "config": map[string]string{"provider": pair[0], "model": pair[1]}}}
+		err = json.NewEncoder(file).Encode(patch)
+		if closeErr := file.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			os.Remove(file.Name())
+			return "", err
+		}
+		return file.Name(), nil
+	}
+	return "", nil
 }

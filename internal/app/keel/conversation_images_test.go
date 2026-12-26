@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -23,7 +24,7 @@ import (
 func TestConversationMarkdownImageClickPreviewsLoadedPixels(t *testing.T) {
 	locale.Apply(locale.Chinese())
 	for _, scale := range []int{1, 2} {
-		for _, kind := range []string{"local", "http", "data", "empty-alt"} {
+		for _, kind := range []string{"local", "http", "data", "empty-alt", "codex-file"} {
 			t.Run(fmt.Sprintf("%s/%dx", kind, scale), func(t *testing.T) {
 				a, path, _ := conversationImageFixture(t)
 				data, err := os.ReadFile(path)
@@ -33,6 +34,8 @@ func TestConversationMarkdownImageClickPreviewsLoadedPixels(t *testing.T) {
 				source := path
 				var requests atomic.Int32
 				switch kind {
+				case "codex-file":
+					source = (&url.URL{Scheme: "file", Path: filepath.ToSlash(path)}).String()
 				case "http":
 					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 						requests.Add(1)

@@ -362,3 +362,11 @@ go vet ./internal/repo/workflows ./internal/usecase/workflows ./internal/service
 后续用户在加载上述改动后仍报告底部消息框 Ctrl+V 无效。Linux Wayland 下现优先用 `wl-paste` 异步读取纯文本，保留原始换行和空格。缺少命令、超时、读取失败或同时提供图片和文件格式时，回到 Keel 的富剪贴板读取。文本由 Keel 原有输入文档处理，沿用其选区和版本检查。
 
 `TestWaylandPasteTextAndRichFallback` 用模拟命令验证文本保真和附件分流。在隔离的 Sway 原生窗口中，使用 OneCatch 的 `a.composer` 和暂停会话数据连续三次 Ctrl+V，每次追加一份中英文文本，另测 PNG 成功暂存一个附件。模拟键盘立即退出时曾漏掉按键，保持设备连接后空输入框也能接收粘贴。此现象不足以判定用户 Hyprland 环境的故障原因，仍未在该窗口实测。
+
+## Codex app-server 图片输入与回复预览
+
+本机 Codex CLI 0.180.0 的 `app-server generate-ts` 中，`v2/UserInput` 支持 `localImage`。首轮从任务已保存的附件取图，后续从本轮人工消息的附件取图。`composeStepInput` 将图片路径独立传给 `sendCodexTurnStart`，避免把用户正文中看起来像路径的文字误当成图片。普通文件仍保留文字说明。
+
+原先 `item/completed` 未处理 `imageGeneration` 和 `imageView`，工具结果也只提取文本。现在将本地图片转为独立的 Markdown 图片消息，复用异步加载和点击预览。内嵌图片保存到用户缓存目录下的 `onecatch/agent-images`。清理缓存或移动原文件后，相应历史预览可能失效。只有 fileId 且没有本地路径或图片字节时，显示无法预览的提示。
+
+验证覆盖 `TestCodexTurnAttachments`、`TestCodexNativeImageTurn`、`TestCodexImageNotifications`、`TestCodexInlineImages`，以及 `TestConversationMarkdownImageClickPreviewsLoadedPixels` 的 codex-file 分支。协议样例与离屏预览测试不代表已在安装客户端调用真实模型验证。

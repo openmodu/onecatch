@@ -329,14 +329,23 @@ func (w *dshWeb) run(ctx context.Context, req Request, sink Sink) (result Result
 		state.Cursor = live.cursor
 		defer live.close()
 	}
+	content, err := imagePromptBlocks(req.Prompt, req.LocalImages, "mediaType")
+	if err != nil {
+		return result, err
+	}
 	var receipt struct{ Accepted bool }
-	if err = w.call(ctx, "session/prompt", dshArgs{"sessionId": id, "requestId": requestID, "mode": "queue", "content": []dshArgs{{"type": "text", "text": req.Prompt}}}, &receipt); err != nil {
+	if err = w.call(ctx, "session/prompt", dshArgs{"sessionId": id, "requestId": requestID, "mode": "queue", "content": content}, &receipt); err != nil {
 		return result, err
 	}
 	if !receipt.Accepted {
 		return result, errors.New("DSH Web 未确认接收消息")
 	}
 	turn := webTurn{requestID: requestID, cursor: state.Cursor}
+	turn.readImage = func(ref json.RawMessage) (string, error) {
+		var image struct{ Data string }
+		err := w.call(ctx, "session/attachment", dshArgs{"sessionId": id, "attachment": ref}, &image)
+		return image.Data, err
+	}
 	defer func() {
 		if ctx.Err() != nil && turn.owned && !result.Succeeded {
 			cancelCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -433,6 +442,7 @@ func (w *dshWeb) run(ctx context.Context, req Request, sink Sink) (result Result
 }
 
 type webTurn struct {
+	readImage                func(json.RawMessage) (string, error)
 	requestID                string
 	cursor                   int
 	owned, notified          bool
@@ -518,6 +528,23 @@ func (t *webTurn) consume(record webRecord, result *Result, sink Sink) error {
 		}
 		emit(KindToolUse, data.Name+" "+string(data.Arguments))
 	case "assistant/message", "tool/result":
+		for _, part := range data.Message.Content {
+			if part.Type != "image" {
+				continue
+			}
+			encoded := part.Data
+			if encoded == "" && len(part.Attachment) > 0 && t.readImage != nil {
+				var err error
+				encoded, err = t.readImage(part.Attachment)
+				if err != nil {
+					emit(KindToolResult, "DSH 图片读取失败："+err.Error())
+					continue
+				}
+			}
+			if encoded != "" {
+				emitInlineImage(encoded, time.Now(), sink)
+			}
+		}
 		if e.Type == "tool/result" {
 			delete(t.calls, data.CallID)
 			delete(t.calls, data.Message.ToolCallID)
@@ -567,7 +594,10 @@ type dshEventData struct {
 	Message struct {
 		ToolCallID string
 		IsError    bool
-		Content    []struct{ Type, Text string }
+		Content    []struct {
+			Type, Text, Data string
+			Attachment       json.RawMessage
+		}
 	}
 	Reason struct {
 		Kind    string

@@ -240,6 +240,25 @@ value. With no selected model, an explicit `acp` route in the user's
 `profiles/acp/cordis.patch.yml` takes precedence over `agent-default-model`.
 With neither override, the server chooses its own default.
 
+For image turns Dsh 0.3.0-rc.4 decides `promptCapabilities.image` at
+initialization. A later model selection alone cannot enable image input.
+OneCatch supplies the selected provider/model to the ACP plugin through a
+temporary `--patch` file and removes it when the process exits. The regular
+session option checks still apply. A direct Dsh turn consumes only the
+attachments of its selected inbox message, even after a failed launch.
+
+Agy, Dsh and Grok use ACP image blocks with `mimeType` and base64 `data`
+when advertised. Local text-only routes get a visible notice and managed
+attachment paths. Dsh Web uses `mediaType` on `session/prompt` and reads
+returned attachment references through `session/attachment` for the same
+session. A Web rejection never triggers an automatic second submission.
+
+The desktop loads returned image blocks from private files under
+`onecatch/agent-images` in the user cache. Removing the files removes
+those previews. Codex uses `localImage`, Claude uses stream-json image
+sources, Pi uses positional `@file` arguments and Modu SDK uses
+`PromptWithImages`. TRAE and the standalone Modu CLI retain path inputs.
+
 Keel remembers explicit dsh thinking choices per worker and provider/model
 in `keel-ui.json`, including an explicit `off`. Opening a conversation restores
 its run profile first. Dsh model and effort changes keep the session. Reapplying

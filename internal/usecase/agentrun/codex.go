@@ -515,6 +515,10 @@ type codexAppTurn struct {
 }
 
 type codexAppItem struct {
+	Path      string `json:"path"`
+	SavedPath string `json:"savedPath"`
+	FileID    string `json:"fileId"`
+
 	ID               string                `json:"id"`
 	Type             string                `json:"type"`
 	Delivery         string                `json:"delivery"`
@@ -558,6 +562,8 @@ func appServerFileChanges(changes []appServerFileChange) []FileChange {
 }
 
 type codexAppState struct {
+	workspace     string
+	remote        bool
 	final         string
 	sessionID     string
 	usage         Usage
@@ -694,6 +700,7 @@ func (r *CodexRunner) runCodexTurn(ctx context.Context, process *codexAppProcess
 	defer close(done)
 
 	state := newCodexAppState()
+	state.workspace, state.remote = req.Workspace, req.Remote != nil
 	initialized := warm
 	threadStarted := warm
 	turnStarted := false
@@ -959,6 +966,9 @@ func sendCodexThreadNameSet(encoder *json.Encoder, threadID, title string) error
 
 func sendCodexTurnStart(encoder *json.Encoder, req Request, threadID string, skills []Skill) error {
 	input := []map[string]string{{"type": "text", "text": req.Prompt}}
+	for _, path := range req.LocalImages {
+		input = append(input, map[string]string{"type": "localImage", "path": path})
+	}
 	for _, skill := range referencedSkills(req.Prompt, skills) {
 		input = append(input, map[string]string{"type": "skill", "name": skill.Name, "path": skill.Path})
 	}
@@ -1277,6 +1287,8 @@ func (s *codexAppState) handleItemStarted(item codexAppItem, line string, at tim
 
 func (s *codexAppState) handleItemCompleted(item codexAppItem, line string, at time.Time, sink Sink) {
 	switch item.Type {
+	case "imageGeneration", "imageView":
+		s.emitCodexImage(item, at, sink)
 	case "agentMessage":
 		s.final = item.Text
 		if s.messageOpen[item.ID] {
@@ -1315,10 +1327,17 @@ func (s *codexAppState) handleItemCompleted(item codexAppItem, line string, at t
 	case "contextCompaction":
 		sink(Event{Kind: KindContextCompaction, Raw: line, At: at})
 	case "mcpToolCall", "dynamicToolCall":
+		text, images := codexToolImages(item)
+		if len(images) > 0 {
+			// Do not persist a second copy of base64 data in raw tool events.
+			line = ""
+		}
 		if len(item.Arguments) > 0 || s.toolCalls[item.ID] == "" {
 			s.emitToolCall(item, codexAppToolText(item), line, at, sink)
 		}
-		text := codexToolResultText(item.Result)
+		if text == "" {
+			text = codexToolResultText(item.Result)
+		}
 		if text == "" {
 			text = traeContentText(item.ContentItems)
 		}
@@ -1327,6 +1346,14 @@ func (s *codexAppState) handleItemCompleted(item codexAppItem, line string, at t
 		}
 		failed := item.Status == "failed" || item.Status == "declined" || (item.Success != nil && !*item.Success)
 		sink(Event{Kind: KindToolResult, StreamID: codexToolID(item.ID), Text: text, Failed: failed, Raw: line, At: at})
+		for _, image := range images {
+			path, err := cacheAgentImage(image)
+			if err != nil {
+				sink(Event{Kind: KindToolResult, Failed: true, Text: err.Error(), At: at})
+				continue
+			}
+			emitAgentImagePath(path, "工具返回的图片", at, sink)
+		}
 	}
 }
 

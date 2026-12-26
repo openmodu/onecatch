@@ -75,7 +75,7 @@ func moduCommandArgs(req Request) []string {
 	if strings.TrimSpace(req.ResumeSessionID) != "" {
 		args = append(args, "--resume", strings.TrimSpace(req.ResumeSessionID))
 	}
-	args = append(args, "-p", req.Prompt, "-json")
+	args = append(args, "-p", imagePathPrompt(req.Prompt, req.LocalImages), "-json")
 	if req.Sandbox != SandboxReadOnly {
 		// Writable OneCatch runs are already authorized and cannot stop for an
 		// interactive approval prompt in print mode.
@@ -170,6 +170,9 @@ func (p *moduParser) parse(line string, at time.Time, sink Sink) {
 		// completed; the terminal result arrives in tool_execution_end.
 		sink(Event{Kind: KindReasoning, Text: moduResultText(env.Result), Raw: line, At: at})
 	case "tool_execution_end":
+		if emitImageBlocks(env.Result, at, sink) {
+			line = ""
+		}
 		sink(Event{Kind: KindToolResult, StreamID: env.ToolCallID, Text: moduResultText(env.Result), Raw: line, Failed: env.IsError, At: at})
 	case "interrupt":
 		// Modu also uses this lifecycle event for approval gates. The print
@@ -252,6 +255,9 @@ func (p *moduParser) handleMessage(raw json.RawMessage, line string, at time.Tim
 	p.usage.CachedInputTokens += message.Usage.CacheRead
 	p.usage.CacheCreationInputTokens += message.Usage.CacheWrite
 	p.usage.OutputTokens += message.Usage.Output
+	if emitImageBlocks(raw, at, sink) {
+		line = ""
+	}
 	var text, thinking strings.Builder
 	for _, content := range message.Content {
 		switch content.Type {
@@ -316,7 +322,7 @@ func moduResultText(raw json.RawMessage) string {
 				text.WriteString(content.Text)
 			}
 		}
-		if text.Len() > 0 {
+		if text.Len() > 0 || len(result.Content) > 0 && result.Content[0].Type == "image" {
 			return text.String()
 		}
 	}

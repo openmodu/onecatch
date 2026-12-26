@@ -44,7 +44,8 @@ func TestDshWebLoginAndRouting(t *testing.T) {
 				Args struct {
 					Request struct {
 						SessionID, WorkspaceID, Path, RequestID, Preset string
-						Content                                         []struct{ Text string }
+						Content                                         []struct{ Text, Type, MediaType, Data string }
+						Attachment                                      struct{ ID string }
 					}
 				}
 			}
@@ -81,8 +82,13 @@ func TestDshWebLoginAndRouting(t *testing.T) {
 				t.Error("wrong permission")
 			}
 			value = dshArgs{"currentValue": in.Preset}
+		case "session/attachment":
+			if in.Attachment.ID != "picture" {
+				t.Error("wrong attachment reference")
+			}
+			value = dshArgs{"data": testAgentPNG}
 		case "session/prompt":
-			if in.RequestID == "" || len(in.Content) != 1 || in.Content[0].Text != "only this turn" {
+			if in.RequestID == "" || len(in.Content) != 2 || in.Content[0].Text != "only this turn" || in.Content[1].Type != "image" || in.Content[1].MediaType != "image/png" || in.Content[1].Data != testAgentPNG {
 				t.Error("bad prompt")
 			}
 			if prompts.Add(1) > 1 {
@@ -98,7 +104,7 @@ func TestDshWebLoginAndRouting(t *testing.T) {
 			if err := json.Unmarshal([]byte(`{"records":[
     {"event":{"seq":11,"type":"assistant/message","data":{"message":{"content":[{"type":"text","text":"foreign"}]}}}},
     {"event":{"seq":12,"type":"user/message","data":{"source":{"rpcId":"`+requestID+`"}}}},
-    {"event":{"seq":13,"type":"assistant/message","data":{"message":{"content":[{"type":"text","text":"OK"}]},"usage":{"inputTokens":5,"cacheReadTokens":9,"outputTokens":1}}}},
+    {"event":{"seq":13,"type":"assistant/message","data":{"message":{"content":[{"type":"text","text":"OK"},{"type":"image","attachment":{"id":"picture"}}]},"usage":{"inputTokens":5,"cacheReadTokens":9,"outputTokens":1}}}},
     {"event":{"seq":14,"type":"turn/end","data":{"reason":{"kind":"completed"}}}}
    ]}`), &events); err != nil {
 				t.Error(err)
@@ -137,14 +143,19 @@ done
 		t.Fatal(err)
 	}
 	engine := NewEngine(Config{Binaries: map[string]string{"dsh": stub}})
-	req := Request{Runtime: RuntimeDsh, Workspace: ws, Environment: []string{"HOME=" + home}, Sandbox: SandboxReadOnly, Prompt: "only this turn"}
+	req := Request{Runtime: RuntimeDsh, Workspace: ws, Environment: []string{"HOME=" + home}, Sandbox: SandboxReadOnly, Prompt: "only this turn", LocalImages: []string{testAgentImage(t)}}
 	var text string
+	var received bool
 	result, err := engine.Run(ctx, req, func(e Event) {
 		if e.Kind == KindMessage {
-			text += e.Text
+			if strings.HasPrefix(e.Text, "![") {
+				received = true
+			} else {
+				text += e.Text
+			}
 		}
 	})
-	if err != nil || !result.Succeeded || result.SessionID != "same" || text != "OK" || result.Usage.InputTokens != 14 {
+	if err != nil || !result.Succeeded || result.SessionID != "same" || !received || text != "OK" || result.Usage.InputTokens != 14 {
 		t.Fatalf("%+v %q %v", result, text, err)
 	}
 	req.ResumeSessionID = result.SessionID
