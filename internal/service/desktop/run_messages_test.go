@@ -2,12 +2,15 @@ package desktop
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	workflows "github.com/openmodu/onecatch/internal/domain/workflows"
+	"github.com/openmodu/onecatch/internal/repo/workspacelock"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
+	"github.com/openmodu/onecatch/pkg/localfile"
 )
 
 func TestEarliestAddressedStep(t *testing.T) {
@@ -149,4 +152,75 @@ func TestFollowUpsRunOneMessagePerTurn(t *testing.T) {
 		}
 	}
 	engine.release <- struct{}{}
+}
+
+func TestSubmitRunMessageAfterDesktopCrash(t *testing.T) {
+	ctx := t.Context()
+	a, store := newLocalTestApp(t, completingEngine{})
+	ws, err := a.AddWorkspace(ctx, AddWorkspaceInput{Path: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := a.CreateTask(ctx, CreateTaskInput{WorkspaceID: ws.ID, WorkflowID: "single_agent", Title: "recover", Prompt: "start", Harness: "codex", WorktreeMode: "project"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := a.orchestrator.StartTask(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound, err := a.resolveTaskWorkspace(ctx, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := RunMessageInput{Resume: ResumeRunInput{Instruction: "continue once"}}
+	reject := func() {
+		t.Helper()
+		if saved, err := a.SubmitRunMessage(ctx, run.ID, msg); saved || err == nil {
+			t.Fatalf("unsafe send: %v %v", saved, err)
+		}
+		d, err := a.GetRunDetail(ctx, run.ID)
+		if err != nil || d.Run.Status != workflows.RunRunning || len(d.Instructions) != 0 {
+			t.Fatalf("changed running task: %v", err)
+		}
+	}
+	reject()
+	release, err := workspacelock.New(store.Data.Paths.Locks).Acquire(ctx, bound.LockID, bound.Path, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reject()
+	if _, err := a.orchestrator.RecoverRun(ctx, run.ID); err == nil {
+		t.Fatal("recovered a live owner")
+	}
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(store.Data.Paths.Locks, bound.LockID+".lock")
+	lock := workspacelock.Metadata{WorkspaceID: bound.LockID, WorkspacePath: bound.Path, RunID: "other", PID: 2147483647}
+	if err := localfile.WriteJSONAtomic(path, lock); err != nil {
+		t.Fatal(err)
+	}
+	reject()
+	lock.RunID = run.ID
+	if err := localfile.WriteJSONAtomic(path, lock); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := a.SubmitRunMessage(ctx, run.ID, msg); !saved || err != nil {
+		t.Fatalf("recovery: %v %v", saved, err)
+	}
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+		d, err := a.GetRunDetail(ctx, run.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !d.Active {
+			if d.Run.Status != workflows.RunCompleted || len(d.Instructions) != 1 || d.Instructions[0].Content != "continue once" {
+				t.Fatalf("status=%s instructions=%v", d.Run.Status, d.Instructions)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("recovered turn did not finish")
 }

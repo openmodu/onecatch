@@ -299,6 +299,15 @@ func (s *Usecase) RecoverRun(ctx context.Context, runID string) (domainworkflows
 	if err != nil {
 		return run, err
 	}
+	workspace, err := s.taskWorkspace(ctx, task)
+	if err != nil {
+		return run, err
+	}
+	release, err := s.locker.Acquire(ctx, workspaceLockID(workspace), workspace.Path, run.ID)
+	if err != nil {
+		return run, err
+	}
+	defer release()
 	message := "desktop exited before the run completed"
 	if stepRuns, err := s.workflows.ListStepRuns(ctx, runID); err == nil {
 		recovered := make(map[string]domainworkflows.StepRun)

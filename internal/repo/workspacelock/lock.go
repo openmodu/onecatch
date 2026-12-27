@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"syscall"
 	"time"
@@ -46,6 +47,17 @@ type Manager struct {
 
 func New(root string) *Manager {
 	return &Manager{root: root, now: time.Now, pid: os.Getpid(), alive: processAlive}
+}
+
+// Abandoned reports positive evidence of an interrupted writer. Missing
+// locks are inconclusive: read-only steps can run without a workspace lock.
+func (m *Manager) Abandoned(workspaceID, runID string) bool {
+	if !localfile.ValidID(workspaceID) || !localfile.ValidID(runID) {
+		return false
+	}
+	var owner Metadata
+	return localfile.ReadJSON(filepath.Join(m.root, workspaceID+".lock"), &owner) == nil &&
+		owner.WorkspaceID == workspaceID && owner.RunID == runID && owner.PID > 0 && !m.alive(owner.PID)
 }
 
 // Acquire returns an idempotent release function. A stale lock whose process
@@ -112,8 +124,13 @@ func processAlive(pid int) bool {
 	}
 	process, err := os.FindProcess(pid)
 	if err != nil {
-		return false
+		return errors.Is(err, os.ErrPermission)
+	}
+	defer process.Release()
+	// Windows opens a process handle in FindProcess but does not support signal 0.
+	if runtime.GOOS == "windows" {
+		return true
 	}
 	err = process.Signal(syscall.Signal(0))
-	return err == nil || errors.Is(err, os.ErrPermission)
+	return !errors.Is(err, os.ErrProcessDone) && !errors.Is(err, syscall.ESRCH)
 }

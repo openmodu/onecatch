@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
+	"github.com/openmodu/onecatch/internal/repo/workspacelock"
 )
 
 // RunMessageInput expresses intent; the service reads current execution state
@@ -26,6 +27,11 @@ func (a *Service) SubmitRunMessage(ctx context.Context, runID string, input RunM
 	active := a.isActive(runID)
 	if len(input.StepIDs) == 0 {
 		return a.submitContinuation(ctx, runID, input.Resume, input.AttachmentPaths, input.Steer)
+	}
+	if !active {
+		if err := a.recoverBeforeSend(ctx, runID); err != nil {
+			return false, err
+		}
 	}
 	definition, err := a.store.Repos.Workflows.GetRunDefinition(ctx, runID)
 	if err != nil {
@@ -49,6 +55,9 @@ func (a *Service) submitContinuation(ctx context.Context, runID string, input Re
 		return instruction.ID != "", err
 	}
 	defer a.followUpMu.Unlock()
+	if err := a.recoverBeforeSend(ctx, runID); err != nil {
+		return false, err
+	}
 	if strings.TrimSpace(input.Instruction) != "" || len(paths) > 0 {
 		instruction, enqueueErr := a.enqueueInstruction(ctx, runID, InstructionInput{Content: input.Instruction, AttachmentPaths: paths}, false, false, domainworkflows.InstructionReady)
 		if enqueueErr != nil {
@@ -59,6 +68,31 @@ func (a *Service) submitContinuation(ctx context.Context, runID string, input Re
 	}
 	_, err = a.ResumeRunConfigured(ctx, runID, input)
 	return persisted || err == nil, err
+}
+
+// Only an explicit send may recover a detached run. Verify ownership before
+// persisting a draft, then RecoverRun reacquires the physical checkout lock.
+func (a *Service) recoverBeforeSend(ctx context.Context, runID string) error {
+	run, err := a.store.Repos.Workflows.GetRun(ctx, runID)
+	if err != nil {
+		return mapError(err)
+	}
+	if run.Status != domainworkflows.RunRunning {
+		return nil
+	}
+	task, err := a.store.Repos.Tasks.GetTask(ctx, run.TaskID)
+	if err != nil {
+		return mapError(err)
+	}
+	workspace, err := a.resolveTaskWorkspace(ctx, task)
+	if err != nil {
+		return mapError(err)
+	}
+	if a.isActive(runID) || !workspacelock.New(a.store.Data.Paths.Locks).Abandoned(workspace.LockID, runID) {
+		return coded("run_invalid_state", "无法确认原执行进程已退出，请检查其他客户端是否仍在运行此任务。草稿已保留。")
+	}
+	_, err = a.orchestrator.RecoverRun(ctx, runID)
+	return mapError(err)
 }
 
 // earliestStep picks the addressed step that none of the others precede, so a

@@ -791,7 +791,7 @@ func (a *app) sendWithMode(steer bool) {
 			}
 		}
 		active := a.detail != nil && a.detail.Active
-		if a.detail != nil && !active && a.detail.Run.Status != domainworkflows.RunPaused && a.detail.Run.Status != domainworkflows.RunCompleted {
+		if a.detail != nil && !active && a.detail.Run.Status != domainworkflows.RunRunning && a.detail.Run.Status != domainworkflows.RunPaused && a.detail.Run.Status != domainworkflows.RunCompleted {
 			a.busy = false
 			a.errorText = "此执行已结束，暂不支持继续。请新建任务。"
 			return
