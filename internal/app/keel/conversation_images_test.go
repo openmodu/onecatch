@@ -87,6 +87,7 @@ func TestConversationMarkdownImageClickPreviewsLoadedPixels(t *testing.T) {
 				if !ok || preview.Bounds.Empty() {
 					t.Fatal("preview was not painted")
 				}
+				checkPreviewZoom(t, router, frame, click, state.preview, preview.Bounds, scale)
 				if kind == "http" && requests.Load() != 1 {
 					t.Fatalf("preview reloaded the image: %d requests", requests.Load())
 				}

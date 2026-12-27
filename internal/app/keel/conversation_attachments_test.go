@@ -10,8 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dyike/keel/gio/f32"
 	"github.com/dyike/keel/gio/io/input"
 	"github.com/dyike/keel/gio/io/key"
+	"github.com/dyike/keel/gio/io/pointer"
 	"github.com/dyike/keel/ui/core"
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/locale"
@@ -202,6 +204,9 @@ func TestAttachmentImagePreviewFitsContent(t *testing.T) {
 			a, path, root := conversationImageFixture(t)
 			img := image.NewNRGBA(image.Rectangle{Max: tc.size})
 			draw.Draw(img, img.Bounds(), image.NewUniform(color.NRGBA{R: 220, G: 40, B: 80, A: 255}), image.Point{}, draw.Src)
+			if tc.name == "landscape" {
+				draw.Draw(img, image.Rect(0, tc.size.Y/4, tc.size.X/12, tc.size.Y*3/4), image.NewUniform(color.NRGBA{B: 255, A: 255}), image.Point{}, draw.Src)
+			}
 			file, err := os.Create(path)
 			if err != nil {
 				t.Fatal(err)
@@ -227,7 +232,11 @@ func TestAttachmentImagePreviewFitsContent(t *testing.T) {
 			if !ok {
 				t.Fatal("preview image is missing")
 			}
-			if !photo.Bounds.In(panel) || panel.Dy()-photo.Bounds.Dy() > 100*tc.scale {
+			controls, ok := alignmentNode(router.AppendSemantics(nil), "放大", true)
+			if !ok || !controls.Bounds.In(panel) || controls.Bounds.Min.Y < photo.Bounds.Max.Y {
+				t.Fatalf("zoom controls missing or overlapping: %v, photo %v", controls.Bounds, photo.Bounds)
+			}
+			if !photo.Bounds.In(panel) || panel.Dy()-photo.Bounds.Dy()-controls.Bounds.Dy() > 100*tc.scale {
 				t.Fatalf("preview has excessive blank height: panel=%v image=%v", panel, photo.Bounds)
 			}
 			if abs(photo.Bounds.Dx()*tc.size.Y-photo.Bounds.Dy()*tc.size.X) > tc.size.X+tc.size.Y {
@@ -251,6 +260,33 @@ func TestAttachmentImagePreviewFitsContent(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			for _, p := range a.conversation.imagePreviews {
+				if p.dialog.Value() {
+					checkPreviewZoom(t, router, frame, click, p, photo.Bounds, tc.scale)
+				}
+			}
+			if tc.name == "landscape" {
+				// The blue strip on the left should leave the viewport at 125%.
+				x, y := photo.Bounds.Min.X+20, photo.Bounds.Min.Y+photo.Bounds.Dy()/2
+				plus, _ := alignmentNode(router.AppendSemantics(nil), "放大", true)
+				click(plus.Bounds)
+				zoomed := interactionPixelsScaled(t, root, router, tc.width, tc.height, 1)
+				if pixels.RGBAAt(x, y).B < 200 || zoomed.RGBAAt(x, y).R < 180 {
+					t.Fatal("zoom did not crop the image around its center")
+				}
+				pos := f32.Pt(400, 350)
+				router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Position: pos, Buttons: pointer.ButtonPrimary})
+				frame()
+				pos.X += 180
+				router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: pos, Buttons: pointer.ButtonPrimary})
+				frame()
+				router.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, Position: pos})
+				frame()
+				panned := interactionPixelsScaled(t, root, router, tc.width, tc.height, 1)
+				if panned.RGBAAt(x, y).B < 200 {
+					t.Fatal("drag did not reveal the left edge")
+				}
+			}
 			close, ok := alignmentNode(router.AppendSemantics(nil), locale.Current().Close, true)
 			if !ok {
 				t.Fatal("preview has no close button")
@@ -264,5 +300,29 @@ func TestAttachmentImagePreviewFitsContent(t *testing.T) {
 				t.Fatal("preview changed the thumbnail")
 			}
 		})
+	}
+}
+
+func checkPreviewZoom(t *testing.T, router *input.Router, frame func(), click func(image.Rectangle), p *attachmentImagePreview, bounds image.Rectangle, scale int) {
+	t.Helper()
+	center := bounds.Min.Add(bounds.Size().Div(2))
+	for _, step := range []struct {
+		label        string
+		scroll, want int
+	}{{"放大", 0, 1}, {"缩小", 0, 0}, {"", -60, 1}, {"", 60, 0}} {
+		if step.label != "" {
+			btn, ok := alignmentNode(router.AppendSemantics(nil), step.label, true)
+			if !ok {
+				t.Fatalf("missing %s", step.label)
+			}
+			click(btn.Bounds)
+		} else {
+			router.Queue(pointer.Event{Kind: pointer.Scroll, Source: pointer.Mouse, Position: f32.Pt(float32(center.X), float32(center.Y)), Scroll: f32.Pt(0, float32(step.scroll*scale))})
+			frame()
+			frame()
+		}
+		if p.zoomSteps != float32(step.want) || !p.dialog.Value() {
+			t.Fatalf("zoom after %+v = %v, open=%v", step, p.zoomSteps, p.dialog.Value())
+		}
 	}
 }

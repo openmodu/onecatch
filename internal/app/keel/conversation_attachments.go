@@ -4,10 +4,15 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/dyike/keel/gio/f32"
+	"github.com/dyike/keel/gio/op"
+	"github.com/dyike/keel/gio/op/clip"
+	"github.com/dyike/keel/ui/core"
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/theme"
@@ -159,10 +164,12 @@ func (a *app) pendingInlineAttachments(cx *el.Context, items []conversationAttac
 }
 
 type attachmentImagePreview struct {
-	dialog  *kit.DialogView
-	image   *kit.ImageView
-	natural image.Point
-	name    string
+	dialog         *kit.DialogView
+	image          *kit.ImageView
+	natural        image.Point
+	zoomSteps      float32
+	pan, dragStart f32.Point
+	name           string
 }
 
 func newAttachmentImagePreview(view *kit.ImageView, path, name string) *attachmentImagePreview {
@@ -179,6 +186,7 @@ func newAttachmentImagePreview(view *kit.ImageView, path, name string) *attachme
 				p.natural = image.Pt(config.Width, config.Height)
 			}
 		}
+		p.zoomSteps, p.pan = 0, f32.Point{}
 		p.dialog.SetValue(true)
 	})
 	return p
@@ -189,17 +197,50 @@ func (p *attachmentImagePreview) render(cx *el.Context) el.Element {
 		return p.dialog.Render(cx)
 	}
 	w, h := cx.ViewportSize()
-	maxW, maxH := min(float32(960), max(float32(1), w-80)), max(float32(1), h-160)
+	maxW, maxH := min(float32(960), max(float32(1), w-80)), max(float32(1), h-192)
 	scale := min(float32(1), maxW/float32(p.natural.X), maxH/float32(p.natural.Y))
 	width, height := max(float32(1), float32(p.natural.X)*scale), max(float32(1), float32(p.natural.Y)*scale)
-	// Include the dialog padding and its native scroll containers' tracks so
-	// they do not steal width from the image and introduce letterboxing.
-	p.dialog.Width(max(float32(280), width+44)).Body(el.ViewFunc(func(cx *el.Context) el.Element {
+	zoom := float32(math.Pow(1.25, float64(p.zoomSteps)))
+	viewW, viewH := min(maxW, width*max(1, zoom)), min(maxH, height*max(1, zoom))
+	limitX, limitY := max(0, (width*zoom-viewW)/2), max(0, (height*zoom-viewH)/2)
+	p.pan = f32.Pt(min(limitX, max(-limitX, p.pan.X)), min(limitY, max(-limitY, p.pan.Y)))
+	p.dialog.Width(max(float32(280), viewW+44)).Body(el.ViewFunc(func(cx *el.Context) el.Element {
 		content := p.image.Size(width, height).Rounded(0).Render(cx)
 		if box, ok := content.(*el.DivEl); ok {
 			box.Name("预览图片：" + p.name)
 		}
-		return el.Div().WFull().Items(el.Center).Child(content)
+		// Scale only the decoded image, keeping the clip and input area fixed.
+		photo := el.Div().W(el.Dp(width)).H(el.Dp(height)).Child(content).Decorate(func(gtx core.C, draw func()) {
+			size := gtx.Constraints.Max
+			center := f32.Pt(float32(size.X)/2, float32(size.Y)/2)
+			transform := f32.Affine2D{}.Scale(center, f32.Pt(zoom, zoom)).Offset(p.pan.Mul(gtx.Metric.PxPerDp))
+			defer op.Affine(transform).Push(gtx.Ops).Pop()
+			draw()
+		})
+		view := el.Div().W(el.Dp(viewW)).H(el.Dp(viewH)).Center().Child(photo).
+			Decorate(func(gtx core.C, draw func()) {
+				defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
+				draw()
+			}).OnScroll(el.ScrollRange{}, el.ScrollRange{Min: -1e6, Max: 1e6}, func(e el.ScrollEvent) {
+			p.zoomBy(min(1, max(-1, -e.Y/40)))
+		}).OnDrag(func(e el.DragEvent) {
+			pos := f32.Pt(e.X, e.Y)
+			switch e.Kind {
+			case el.DragStart:
+				p.dragStart = pos.Sub(p.pan)
+			case el.DragMove:
+				p.pan = pos.Sub(p.dragStart)
+			}
+		})
+		controls := el.Div().Row().Gap(8).Child(
+			action(cx, "preview-zoom-out", "缩小", kit.IconMinus, func() { p.zoomBy(-1) }),
+			action(cx, "preview-zoom-in", "放大", kit.IconPlus, func() { p.zoomBy(1) }),
+		)
+		return el.Div().WFull().Items(el.Center).Gap(4).Child(view, controls)
 	}))
 	return p.dialog.Render(cx)
+}
+
+func (p *attachmentImagePreview) zoomBy(steps float32) {
+	p.zoomSteps = min(12, max(-6, p.zoomSteps+steps))
 }
