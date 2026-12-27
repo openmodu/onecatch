@@ -311,10 +311,11 @@ func (a *app) sidebarTask(t domaintasks.Task) kit.SidebarItem {
 			room -= 14
 		}
 		typeWidth, _ := cx.MeasureText(category, theme.TextControl, font.Bold)
-		size, gap := float32(16), float32(6)
-		if room-typeWidth < 76 {
-			size, gap = 13, 3
-		}
+		// Expand the compact layout gradually so widening the sidebar never
+		// costs the title a whole character at a breakpoint.
+		available := room - typeWidth
+		compact := min(1, max(0, (76-available)/48))
+		size, gap := 16-3*compact, 6-3*compact
 		icon := el.Div().Size(el.Dp(size)).NoShrink().Center()
 		if t.WorkflowID == "single_agent" || t.WorkflowID == "" && t.Harness != "" {
 			icon.Role("image").Name("Agent 图标：" + t.Harness).Child(runtimeMark(cx, t.Harness, size))
@@ -327,12 +328,14 @@ func (a *app) sidebarTask(t domaintasks.Task) kit.SidebarItem {
 		}
 		// On narrow sidebars use the padding on either side of the tag
 		// before truncating text. The action retains its full hit target.
-		var inset, end float32
-		if room-typeWidth < 56 {
-			inset, end = 3, 9
-			title.TextSize(11)
-		}
-		return el.Div().Row().Ml(-inset).Mr(-end).W(el.Dp(max(size+2*gap+1, room-typeWidth+inset+end))).Items(el.Center).Gap(gap).Child(
+		inset, end := 3*compact, 9*compact
+		title.TextSize(theme.TextControl - (theme.TextControl-11)*compact)
+		// Keel rounds each gutter, icon and gap separately to device pixels.
+		// Let the tag extend into the row's trailing padding to absorb those
+		// rounding errors instead of truncating the type by a single pixel.
+		const roundingRoom = 4
+		tagWidth := max(size+2*gap+1, available+inset+end)
+		return el.Div().Row().Ml(-inset).Mr(-end-roundingRoom).W(el.Dp(tagWidth)).Items(el.Center).Gap(gap).Child(
 			el.Div().NoShrink().W(el.Dp(1)).H(el.Dp(13)).Bg(seamColor), icon, title)
 	})
 	item.IconView = el.ViewFunc(func(cx *el.Context) el.Element {

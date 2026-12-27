@@ -787,3 +787,36 @@ func checkPreviewSelection(t *testing.T, router *input.Router, frame func(), now
 		t.Fatalf("drag copy got %q, want just Say", data)
 	}
 }
+
+func TestSidebarCategoryStableDuringFractionalResize(t *testing.T) {
+	for _, scale := range []float32{1.25, 1.5, 1.6, 1.75} {
+		a := conversationFixture(t)
+		task := &a.tasks["modu"][0]
+		task.Title = "优化用量页面刷新及项目和会话排序测试"
+		task.Category = "fix"
+		root := el.Root(a)
+		var router input.Router
+		var ops op.Ops
+		var initial image.Rectangle
+		for _, width := range []float32{380, 381, 382, 383, 384, 383, 382, 381, 380, 244, 211, 180} {
+			a.ui.Preferences.SidebarWidth = width
+			ops.Reset()
+			root.Layout(layout.Context{Ops: &ops, Now: time.Now(), Source: router.Source(), Constraints: layout.Exact(image.Pt(int(1120*scale), int(800*scale))), Metric: unit.Metric{PxPerDp: scale, PxPerSp: scale}})
+			router.Frame(&ops)
+			nodes := router.AppendSemantics(nil)
+			kind, ok := alignmentNode(nodes, uiText("修复"), false)
+			if !ok {
+				t.Fatal("missing category")
+			}
+			if initial.Empty() {
+				initial = kind.Bounds
+			}
+			if kind.Bounds != initial {
+				t.Fatalf("scale %v width %v: category changed from %v to %v", scale, width, initial, kind.Bounds)
+			}
+			if title, ok := alignmentTextAtRow(nodes, task.Title, kind.Bounds); !ok || title.Dx() < int(20*scale) {
+				t.Fatalf("scale %v width %v: title %v", scale, width, title)
+			}
+		}
+	}
+}
