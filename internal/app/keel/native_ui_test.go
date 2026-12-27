@@ -30,7 +30,7 @@ func TestSidebarResizePointerAndKeyboard(t *testing.T) {
 	defer b.close()
 	a := &app{backend: b, ui: uiState{Preferences: defaultUIPreferences()}}
 	root := el.Root(el.ViewFunc(func(cx *el.Context) el.Element {
-		return el.Div().Row().WFull().HFull().Child(el.Div().W(el.Dp(a.ui.Preferences.SidebarWidth)).HFull(), a.sidebarSeam(cx), el.Div().Grow().W(el.Dp(0)).HFull())
+		return el.Div().Row().WFull().HFull().Child(el.Div().W(el.Dp(a.sidebarWidth(cx))).HFull(), a.sidebarSeam(cx), el.Div().Grow().W(el.Dp(0)).HFull())
 	}))
 	var router input.Router
 	var ops op.Ops
@@ -44,8 +44,16 @@ func TestSidebarResizePointerAndKeyboard(t *testing.T) {
 	// region must accept the press and keep the drag outside its old bounds.
 	router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: f32.Pt(241, 400)})
 	frame()
-	router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: f32.Pt(301, 400)})
-	frame()
+	// Cover several moves in one frame, a stationary pointer and a reversal.
+	for _, positions := range [][]float32{{251}, {261, 271, 281}, {281}, {271}, {301}} {
+		for _, x := range positions {
+			router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: f32.Pt(x, 400)})
+		}
+		frame()
+		if want := positions[len(positions)-1] + 3; a.ui.Preferences.SidebarWidth != want {
+			t.Errorf("moves %v: width %v, want %v", positions, a.ui.Preferences.SidebarWidth, want)
+		}
+	}
 	router.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, Position: f32.Pt(301, 400)})
 	frame()
 	if a.ui.Preferences.SidebarWidth != 304 {
@@ -59,6 +67,18 @@ func TestSidebarResizePointerAndKeyboard(t *testing.T) {
 	frame()
 	if a.ui.Preferences.SidebarWidth != 316 {
 		t.Fatalf("keyboard width: %v", a.ui.Preferences.SidebarWidth)
+	}
+
+	// The viewport caps a saved width of 480 at 439. Dragging left should
+	// move the visible seam immediately, even before crossing that difference.
+	a.ui.Preferences.SidebarWidth = 480
+	frame()
+	router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: f32.Pt(439, 400)})
+	frame()
+	router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: f32.Pt(429, 400)})
+	frame()
+	if got := a.ui.Preferences.SidebarWidth; got != 429 {
+		t.Fatalf("drag from constrained width: got %v, want 429", got)
 	}
 }
 

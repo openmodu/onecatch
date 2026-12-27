@@ -397,13 +397,15 @@ func (a *app) toggleSidebar() {
 	a.saveUIPreferences()
 }
 func (a *app) sidebarSeam(cx *el.Context) el.Element {
+	// All moves in this frame are relative to the same rendered seam.
+	renderedWidth := a.sidebarWidth(cx)
 	// Keep one visible pixel; a wider overlapping hit area makes it draggable.
 	return el.Div().W(el.Dp(1)).HFull().Bg(seamColor).NoShrink().Child(el.Div().Absolute().Left(-4).Top(0).Bottom(0).W(el.Dp(9)).ID("sidebar-resize").Name("调整侧栏宽度").Role("separator").Focusable(true).Cursor(pointer.CursorColResize).OnDrag(func(e el.DragEvent) {
 		switch e.Kind {
 		case el.DragStart:
 			a.ui.SidebarDragOffset = e.X
 		case el.DragMove:
-			a.ui.Preferences.SidebarWidth = max(180, min(480, a.ui.Preferences.SidebarWidth+e.X-a.ui.SidebarDragOffset))
+			a.ui.Preferences.SidebarWidth = max(180, min(480, renderedWidth+e.X-a.ui.SidebarDragOffset))
 		case el.DragEnd:
 			a.saveUIPreferences()
 		}
