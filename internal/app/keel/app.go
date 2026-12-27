@@ -184,7 +184,7 @@ func newApp(b *backend) *app {
 					if a.team.form {
 						a.syncTeamPickers()
 					}
-					if a.page == "usage" && len(a.library.Usage) == 0 {
+					if a.page == "usage" {
 						a.loadUsage(false)
 					}
 				}
@@ -237,11 +237,18 @@ func (a *app) refresh() {
 	go func() {
 		workspaces, err := a.backend.service.ListWorkspaces(a.ctx)
 		tasks := make(map[string][]domaintasks.Task, len(workspaces))
-		for _, w := range workspaces {
-			if err != nil {
-				break
+		if err == nil && len(workspaces) > 0 {
+			// ListTasks scans the entire task directory even for one project.
+			var all []domaintasks.Task
+			all, err = a.backend.service.ListTasks(a.ctx, "")
+			for _, w := range workspaces {
+				tasks[w.ID] = nil
 			}
-			tasks[w.ID], err = a.backend.service.ListTasks(a.ctx, w.ID)
+			for _, task := range all {
+				if _, ok := tasks[task.WorkspaceID]; ok {
+					tasks[task.WorkspaceID] = append(tasks[task.WorkspaceID], task)
+				}
+			}
 		}
 		definitions, defsErr := a.backend.service.ListDefinitions(a.ctx)
 		settings, settingsErr := a.backend.service.GetSettings(a.ctx)
@@ -259,6 +266,9 @@ func (a *app) refresh() {
 				a.workers = workers
 			}
 			a.workspaces, a.tasks, a.runtimes, a.definitions, a.settings = workspaces, tasks, runtimes, definitions, settings
+			if a.page == "usage" {
+				a.loadUsage(false)
+			}
 			if a.workspaceID == "" && len(workspaces) > 0 {
 				a.workspaceID = workspaces[0].ID
 				a.ui.Expanded[a.workspaceID] = true

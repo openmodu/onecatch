@@ -72,7 +72,7 @@ func (a *app) sidebarPanel(cx *el.Context, height float32, peek bool) el.Element
 	links = append(links, kit.SidebarItem{ID: "more", Label: uiText("更多"), Icon: moreIcon, ContextMenu: a.ui.More})
 	sections = append(sections, section{items: links})
 	var pinned, projects []kit.SidebarItem
-	activeProjects := map[string]time.Time{}
+	projectActivity := map[string]time.Time{}
 	var iconModel strings.Builder
 	query := strings.ToLower(strings.TrimSpace(a.query))
 	for _, w := range a.workspaces {
@@ -94,11 +94,9 @@ func (a *app) sidebarPanel(cx *el.Context, height float32, peek bool) el.Element
 		var tasks []domaintasks.Task
 		for _, task := range a.tasks[w.ID] {
 			fmt.Fprintf(&iconModel, "%q/%q/%q;", task.ID, task.Harness, task.WorkflowID)
-			if task.Status == domaintasks.StatusRunning {
-				activity := sidebarTaskActivity(task)
-				if previous, ok := activeProjects[project.ID]; !ok || activity.After(previous) {
-					activeProjects[project.ID] = activity
-				}
+			// Count all sessions, including pins and those hidden by a filter.
+			if activity := sidebarTaskActivity(task); activity.After(projectActivity[project.ID]) {
+				projectActivity[project.ID] = activity
 			}
 			if task.Pinned {
 				pinned = append(pinned, a.sidebarTask(task))
@@ -112,12 +110,6 @@ func (a *app) sidebarPanel(cx *el.Context, height float32, peek bool) el.Element
 		// Sort before limiting the collapsed project to eight tasks. Pinned
 		// tasks stay in their separate section, preserving their order.
 		slices.SortStableFunc(tasks, func(a, b domaintasks.Task) int {
-			if runningA, runningB := a.Status == domaintasks.StatusRunning, b.Status == domaintasks.StatusRunning; runningA != runningB {
-				if runningA {
-					return -1
-				}
-				return 1
-			}
 			return sidebarTaskActivity(b).Compare(sidebarTaskActivity(a))
 		})
 		visible := len(tasks)
@@ -136,21 +128,8 @@ func (a *app) sidebarPanel(cx *el.Context, height float32, peek bool) el.Element
 		}
 		projects = append(projects, project)
 	}
-	// Promote projects with running sessions as well, so an active session
-	// cannot stay buried underneath several inactive project groups.
 	slices.SortStableFunc(projects, func(a, b kit.SidebarItem) int {
-		activityA, runningA := activeProjects[a.ID]
-		activityB, runningB := activeProjects[b.ID]
-		if runningA != runningB {
-			if runningA {
-				return -1
-			}
-			return 1
-		}
-		if runningA {
-			return activityB.Compare(activityA)
-		}
-		return 0
+		return projectActivity[b.ID].Compare(projectActivity[a.ID])
 	})
 	if len(pinned) > 0 {
 		sections = append(sections, section{title: "置顶", items: pinned})

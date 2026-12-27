@@ -76,7 +76,7 @@ func TestKeelSidebarRecentActivityPreservesPinsAndUpdatesRunningLight(t *testing
 	}
 }
 
-func TestKeelSidebarPromotesRunningSessionsAndProjectsWithoutTimestampChanges(t *testing.T) {
+func TestKeelSidebarOrdersSessionsAndProjectsByLastActivity(t *testing.T) {
 	a := conversationFixture(t)
 	base := time.Now()
 	a.workspaces = append(a.workspaces,
@@ -117,6 +117,9 @@ func TestKeelSidebarPromotesRunningSessionsAndProjectsWithoutTimestampChanges(t 
 	assertOrder("pin-first", "pin-second", "recent", "old-new", "old-middle", "old-older", "old-4", "old-5", "old-6", "old-7", "old-8", "new-new", "new-running")
 	a.tasks["older"][9].Status = domaintasks.StatusRunning
 	a.tasks["newer"][1].Status = domaintasks.StatusRunning
+	assertOrder("pin-first", "pin-second", "recent", "old-new", "old-middle", "old-older", "old-4", "old-5", "old-6", "old-7", "old-8", "new-new", "new-running")
+	a.tasks["older"][9].CreatedAt = base.Add(time.Minute)
+	a.tasks["newer"][1].UpdatedAt = base.Add(2 * time.Minute)
 	assertOrder("pin-first", "pin-second", "new-running", "new-new", "old-running", "old-new", "old-middle", "old-older", "old-4", "old-5", "old-6", "old-7", "recent")
 	if dir := os.Getenv("ONECATCH_KEEL_PREVIEWS"); dir != "" {
 		if err := os.MkdirAll(dir, 0755); err != nil {
@@ -137,11 +140,11 @@ func TestKeelSidebarPromotesRunningSessionsAndProjectsWithoutTimestampChanges(t 
 	if !a.ui.SidebarNav.Expanded("project/older") || !a.ui.SidebarNav.Expanded("project/newer") || a.workspaces[0].ID != "modu" || a.tasks["older"][9].ID != "old-running" {
 		t.Fatal("sorting changed stored order or expansion")
 	}
-	// Another status update reorders automatically, without UpdatedAt moving.
 	a.tasks["newer"][1].Status = domaintasks.StatusCompleted
-	assertOrder("pin-first", "pin-second", "old-running", "old-new", "old-middle", "old-older", "old-4", "old-5", "old-6", "old-7", "recent", "new-new", "new-running")
 	a.tasks["older"][9].Status = domaintasks.StatusPaused
-	assertOrder("pin-first", "pin-second", "recent", "old-new", "old-middle", "old-older", "old-4", "old-5", "old-6", "old-7", "old-8", "new-new", "new-running")
+	assertOrder("pin-first", "pin-second", "new-running", "new-new", "old-running", "old-new", "old-middle", "old-older", "old-4", "old-5", "old-6", "old-7", "recent")
+	a.tasks["modu"][0].UpdatedAt = base.Add(3 * time.Minute)
+	assertOrder("pin-first", "pin-second", "recent", "new-running", "new-new", "old-running", "old-new", "old-middle", "old-older", "old-4", "old-5", "old-6", "old-7")
 }
 
 func TestKeelSidebarNativeProjectActionsAndExpansion(t *testing.T) {
