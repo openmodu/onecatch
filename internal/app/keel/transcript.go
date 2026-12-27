@@ -31,6 +31,8 @@ type entry struct {
 	answer         *agentrun.UserInputResponse
 	changes        []agentrun.FileChange
 	process        []*entry
+	steps          []stepChecklistItem
+	stepsEndAt     time.Time
 	details        []*entry
 	settled        bool
 	transition     *workflowTransition
@@ -42,6 +44,10 @@ type entry struct {
 	stack       []*entry
 	stepLabel   string
 	stepContext string
+}
+
+func (e *entry) isProcessGroup() bool {
+	return len(e.process) > 0 || len(e.steps) > 0
 }
 
 // kindTransition is a workflow event shown in the conversation: a step

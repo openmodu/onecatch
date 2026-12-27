@@ -656,12 +656,18 @@ func rowSignature(e *entry, active, last bool) uint64 {
 		for _, p := range e.process {
 			write(p)
 		}
+		num(uint64(len(e.steps)))
+		for _, step := range e.steps {
+			str(step.Status)
+			str(step.Title)
+		}
+		num(uint64(e.stepsEndAt.UnixNano()))
 	}
 	write(e)
 	// Run activity only changes a process group's label and a streaming
 	// message's caret; re-estimating every row when a run ends lost the
 	// view's place at the bottom.
-	if len(e.process) > 0 || e.streaming || len(e.columns) > 0 {
+	if e.isProcessGroup() || e.streaming || len(e.columns) > 0 {
 		flag(active)
 		flag(last)
 	}

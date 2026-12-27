@@ -73,6 +73,8 @@ func (c *entryCopies) record(original *entry) *entry {
 	clear(details)
 	*e = *original
 	e.details = details[:0]
+	e.steps = nil
+	e.stepsEndAt = time.Time{}
 	c.next[original] = e
 	return e
 }
@@ -90,6 +92,21 @@ func (c *entryCopies) group(first *entry) *entry {
 	process := g.process
 	clear(process)
 	*g = entry{key: g.key, step: first.step, at: first.at, process: append(process[:0], first)}
+	c.nextG[first] = g
+	return g
+}
+
+func (c *entryCopies) groupSteps(first *entry, steps []stepChecklistItem) *entry {
+	if c == nil {
+		return &entry{key: "process/" + first.key, step: first.step, at: first.at, steps: steps, stepsEndAt: first.at}
+	}
+	g := c.groups[first]
+	if g == nil {
+		g = &entry{key: "process/" + first.key}
+	}
+	process := g.process
+	clear(process)
+	*g = entry{key: g.key, step: first.step, at: first.at, process: process[:0], steps: steps, stepsEndAt: first.at}
 	c.nextG[first] = g
 	return g
 }
@@ -187,12 +204,24 @@ func buildConversationEntriesWith(raw []*entry, copies *entryCopies) []*entry {
 			out = append(out, e)
 			continue
 		}
+		if steps, ok := parseStepChecklist(e); ok {
+			if len(out) > 0 && out[len(out)-1].isProcessGroup() && out[len(out)-1].step == e.step {
+				previous := out[len(out)-1]
+				previous.steps = steps
+				if e.at.After(previous.stepsEndAt) {
+					previous.stepsEndAt = e.at
+				}
+				continue
+			}
+			out = append(out, copies.groupSteps(e, steps))
+			continue
+		}
 		if len(out) > 0 {
 			previous := out[len(out)-1]
-			// Thoughts read as prose between tool runs, not as rows of the
-			// tool card: a group holds either reasoning or tools, never both.
-			thinking := e.kind == agentrun.KindReasoning
-			if len(previous.process) > 0 && previous.step == e.step && (previous.process[0].kind == agentrun.KindReasoning) == thinking {
+			// Keep a step's alternating thoughts and tool calls in one
+			// unified working-process timeline rather than emitting a stack
+			// of separate collapsed rows before the final reply.
+			if previous.isProcessGroup() && previous.step == e.step {
 				previous.process = append(previous.process, e)
 				continue
 			}
@@ -261,60 +290,172 @@ func (a *app) toggleConversation(key string, active bool) {
 	a.invalidateConversationEntry(key)
 }
 
-// processState is what a process group's header draws from: whether the
-// group is the step's live one, and how many tools and thoughts it holds.
-func (a *app) processState(e *entry) (active bool, count, thoughts int) {
+type processSummary struct {
+	active       bool
+	liveThinking bool
+	tools        int
+	thoughts     int
+	failed       int
+	stepsDone    int
+	stepsTotal   int
+	currentStep  string
+	duration     string
+}
+
+// processDuration measures a finished working group purely from recorded event
+// timestamps. Running groups omit elapsed time so idle frames never tick.
+func processDuration(e *entry) string {
+	var start, end time.Time
+	record := func(at time.Time) {
+		if at.IsZero() {
+			return
+		}
+		if start.IsZero() || at.Before(start) {
+			start = at
+		}
+		if end.IsZero() || at.After(end) {
+			end = at
+		}
+	}
+	record(e.at)
+	record(e.stepsEndAt)
+	for _, item := range e.process {
+		record(item.at)
+		for _, detail := range item.details {
+			record(detail.at)
+		}
+	}
+	if start.IsZero() || !end.After(start) {
+		return ""
+	}
+	d := end.Sub(start)
+	if d < time.Second {
+		return ""
+	}
+	if d < time.Minute {
+		return fmt.Sprintf("%ds", int(d.Round(time.Second).Seconds()))
+	}
+	s := int(d.Round(time.Second).Seconds())
+	return fmt.Sprintf("%dm %ds", s/60, s%60)
+}
+
+// processState summarizes what a working-process group draws in its header:
+// whether it is the step's live working group, how many tools, thoughts, steps
+// and failures it holds, and its finished duration.
+func (a *app) processState(e *entry) processSummary {
+	var s processSummary
 	if a.detail != nil && a.detail.Active {
 		for i := len(a.entries) - 1; i >= 0; i-- {
 			item := a.entries[i]
 			if item.step != e.step || item.kind == agentrun.KindQueueStatus {
 				continue
 			}
-			active = item.key == e.key
+			s.active = item.key == e.key
 			break
 		}
 		for _, run := range a.detail.StepRuns {
 			if run.ID == e.step && run.Status != "running" {
-				active = false
+				s.active = false
 			}
 		}
 	}
 	urgent := false
 	for _, item := range e.process {
-		if item.kind == agentrun.KindToolUse {
-			count++
+		switch item.kind {
+		case agentrun.KindToolUse:
+			s.tools++
+		case agentrun.KindReasoning:
+			s.thoughts++
 		}
-		if item.kind == agentrun.KindReasoning {
-			thoughts++
+		if item.failed {
+			s.failed++
 		}
 		urgent = urgent || item.permission != nil || item.question != nil
 	}
-	return active || urgent, count, thoughts
+	if len(e.steps) > 0 {
+		s.stepsDone, s.stepsTotal, s.currentStep, _ = stepChecklistProgress(e.steps)
+	}
+	s.active = s.active || urgent
+	if s.active && len(e.process) > 0 && e.process[len(e.process)-1].kind == agentrun.KindReasoning {
+		s.liveThinking = true
+	}
+	if !s.active {
+		s.duration = processDuration(e)
+	}
+	return s
+}
+
+func processHeaderLabel(s processSummary) string {
+	switch {
+	case s.active && s.liveThinking && s.tools > 0:
+		return fmt.Sprintf("思考中 · 已运行 %d 个工具", s.tools)
+	case s.active && s.liveThinking:
+		return "思考中…"
+	case s.active && s.tools > 0:
+		return fmt.Sprintf("处理中 · %d 个工具", s.tools)
+	case s.active && s.stepsTotal > 0:
+		return fmt.Sprintf("执行中 · %d/%d 步骤", s.stepsDone, s.stepsTotal)
+	case s.active:
+		return "处理中…"
+	case s.tools > 0 && (s.thoughts > 0 || s.stepsTotal > 0):
+		return fmt.Sprintf("工作过程 · 运行了 %d 个工具", s.tools)
+	case s.tools > 0:
+		return fmt.Sprintf("运行了 %d 个工具", s.tools)
+	case s.stepsTotal > 0:
+		return fmt.Sprintf("执行步骤 · %d/%d", s.stepsDone, s.stepsTotal)
+	case s.thoughts > 0:
+		return "思考过程"
+	default:
+		return "已处理"
+	}
+}
+
+func (a *app) processToolCard(cx *el.Context, items []*entry, active, isTail bool) el.Element {
+	card := el.Div().WFull().Bg(theme.Surface).Border(1, seamColor).Rounded(11).
+		Decorate(func(gtx core.C, draw func()) {
+			defer clip.UniformRRect(image.Rectangle{Max: gtx.Constraints.Max}, gtx.Dp(11)).Push(gtx.Ops).Pop()
+			draw()
+		})
+	for i, item := range items {
+		if i > 0 {
+			card.Child(el.Div().H(el.Dp(1)).WFull().Bg(seamColor))
+		}
+		running := active && isTail && i == len(items)-1 && item.kind == agentrun.KindToolUse && !item.settled && !item.failed
+		stalled := !item.settled && !running && !active
+		card.Child(a.processItem(cx, item, running, stalled))
+	}
+	return card
 }
 
 func (a *app) processGroup(cx *el.Context, e *entry) el.Element {
-	active, count, thoughts := a.processState(e)
-	thinking := thoughts == len(e.process)
-	label := "已处理"
-	switch {
-	case thinking && active:
-		label = "思考中…"
-	case thinking:
-		label = "思考过程"
-	case active:
-		label = "处理中…"
-	case count > 0:
-		label = fmt.Sprintf("运行了 %d 个工具", count)
-	}
-	open := a.conversationOpen(e.key, active)
+	s := a.processState(e)
+	label := processHeaderLabel(s)
+	open := a.conversationOpen(e.key, s.active)
 	caret := "chevron-right"
 	if open {
 		caret = "chevron-down"
 	}
-	row := el.Div().ID(e.key).Name(label).Role("button").Focusable(true).CursorPointer().Row().Items(el.Center).Gap(6).MinH(el.Dp(32)).Pt(2).Pb(6).Px(2).OnClick(func() { a.toggleConversation(e.key, active) }).FocusStyle(neutralFocus).Child(el.Text(label).TextSize(13).TextColor(theme.Muted), uiassets.Lucide(cx, caret, 14, mixColor(theme.Muted, theme.Bg, .72)))
-	header := el.Div().Row().Items(el.Center).Gap(8).Child(row)
-	if open && !thinking && count > 1 {
-		label := "复制本组命令"
+	muted := theme.Muted
+	metaColor := mixColor(muted, theme.Bg, .72)
+	row := el.Div().ID(e.key).Name(label).Role("button").Focusable(true).CursorPointer().Row().Items(el.Center).Gap(6).MinH(el.Dp(30)).Py(4).Px(2).NoShrink().
+		OnClick(func() { a.toggleConversation(e.key, s.active) }).FocusStyle(neutralFocus)
+	if s.active {
+		row.Child(uiassets.Lucide(cx, "loader-circle", 13, theme.Info))
+	}
+	row.Child(el.Text(label).TextSize(13).TextColor(muted).MaxLines(1))
+	if s.stepsTotal > 0 && s.tools > 0 {
+		row.Child(el.Text("·").TextSize(12).TextColor(metaColor), el.Text(fmt.Sprintf("%d/%d 步骤", s.stepsDone, s.stepsTotal)).TextSize(12).TextColor(metaColor).MaxLines(1))
+	}
+	if !s.active && s.duration != "" {
+		row.Child(el.Text("·").TextSize(12).TextColor(metaColor), el.Text(s.duration).TextSize(12).TextColor(metaColor).MaxLines(1))
+	}
+	if s.failed > 0 {
+		row.Child(el.Text("·").TextSize(12).TextColor(metaColor), el.Text(fmt.Sprintf("%d 失败", s.failed)).TextSize(12).Medium().TextColor(theme.Danger).MaxLines(1))
+	}
+	row.Child(uiassets.Lucide(cx, caret, 14, metaColor))
+	header := el.Div().WFull().Row().Items(el.Center).Gap(10).Pb(2).Child(row)
+	if open && s.tools > 1 {
+		copyLabel := "复制本组命令"
 		calls := 0
 		for _, item := range e.process {
 			if item.kind != agentrun.KindToolUse {
@@ -325,41 +466,83 @@ func (a *app) processGroup(cx *el.Context, e *entry) el.Element {
 				continue
 			}
 			if kind != "复制命令" {
-				label = "复制本组调用"
+				copyLabel = "复制本组调用"
 			}
 			calls++
 		}
 		if calls > 1 {
-			header.Child(a.conversation.toolCopies.render(cx, "group/"+e.key, label, func() string { return a.groupCopyText(e) }, true))
+			header.Child(a.conversation.toolCopies.render(cx, "group/"+e.key, copyLabel, func() string { return a.groupCopyText(e) }, true))
 		}
 	}
+	// A subtle horizontal rule frames the collapsed working trace against the
+	// final conclusion below, matching Codex / AGY's process-vs-answer rhythm.
+	header.Child(el.Div().Grow().W(el.Dp(0)).H(el.Dp(1)).Bg(mixColor(seamColor, theme.Bg, .65)))
 	group := el.Div().WFull().Child(header)
-	if open && thinking {
-		// A thought group opens straight into its prose, one click deep.
-		body := el.Div().WFull().Gap(10).Px(2).Pb(6)
-		for _, item := range e.process {
-			if text := strings.TrimSpace(item.text); text != "" {
-				body.Child(el.Text(text).TextSize(13).Italic().LineHeight(1.6).TextColor(theme.Muted))
-			}
-		}
-		group.Child(body)
-	} else if open {
-		// As in the Wails client: one bordered card, rows divided by hairlines.
-		body := el.Div().WFull().Bg(theme.Surface).Border(1, seamColor).Rounded(11).
-			Decorate(func(gtx core.C, draw func()) {
-				defer clip.UniformRRect(image.Rectangle{Max: gtx.Constraints.Max}, gtx.Dp(11)).Push(gtx.Ops).Pop()
-				draw()
-			})
-		for i, item := range e.process {
-			if i > 0 {
-				body.Child(el.Div().H(el.Dp(1)).WFull().Bg(seamColor))
-			}
-			running := active && i == len(e.process)-1 && item.kind == agentrun.KindToolUse && !item.settled && !item.failed
-			stalled := !item.settled && !running && !active
-			body.Child(a.processItem(cx, item, running, stalled))
-		}
-		group.Child(body)
+	if !open {
+		return group
 	}
+	showInlineSteps := len(e.steps) > 0 && !a.isLiveStepsDocked(e.key)
+	// Pure steps group without extra reasoning/tools renders the checklist directly
+	// once settled (while active, the pinned live steps dock above the composer owns it).
+	if len(e.process) == 0 && len(e.steps) > 0 {
+		if showInlineSteps {
+			group.Child(el.Div().WFull().Pt(2).Pb(4).Child(a.stepChecklistCard(cx, e.key+"/steps", e.steps)))
+		}
+		return group
+	}
+	// Pure tool groups render directly as a single bordered card without extra
+	// left indentation.
+	if s.thoughts == 0 && !showInlineSteps {
+		group.Child(a.processToolCard(cx, e.process, s.active, true))
+		return group
+	}
+	// Unified chronological timeline: step checklist (when settled/expanded),
+	// quiet reasoning prose, and bordered tool cards along a subtle vertical rail.
+	railColor := mixColor(seamColor, theme.Bg, .75)
+	timeline := el.Div().WFull().Gap(8).Pl(14).Pt(2).Pb(6).
+		Decorate(func(gtx core.C, draw func()) {
+			draw()
+			x := gtx.Dp(5)
+			w := max(1, gtx.Dp(1))
+			top := gtx.Dp(4)
+			bottom := gtx.Constraints.Max.Y - gtx.Dp(6)
+			if bottom > top {
+				paint.FillShape(gtx.Ops, railColor, clip.Rect(image.Rect(x, top, x+w, bottom)).Op())
+			}
+		})
+	if showInlineSteps {
+		timeline.Child(a.stepChecklistCard(cx, e.key+"/steps", e.steps))
+	}
+	for i := 0; i < len(e.process); {
+		item := e.process[i]
+		if item.kind == agentrun.KindReasoning {
+			prose := el.Div().WFull().Gap(6).Px(2).Py(2)
+			for i < len(e.process) && e.process[i].kind == agentrun.KindReasoning {
+				if text := strings.TrimSpace(e.process[i].text); text != "" {
+					prose.Child(el.Text(text).TextSize(13).LineHeight(1.6).TextColor(muted))
+				}
+				i++
+			}
+			timeline.Child(prose)
+			continue
+		}
+		if item.permission != nil || item.question != nil {
+			card := el.Div().WFull().Bg(theme.Surface).Border(1, seamColor).Rounded(11).
+				Decorate(func(gtx core.C, draw func()) {
+					defer clip.UniformRRect(image.Rectangle{Max: gtx.Constraints.Max}, gtx.Dp(11)).Push(gtx.Ops).Pop()
+					draw()
+				}).Child(a.requestMessage(cx, item))
+			timeline.Child(card)
+			i++
+			continue
+		}
+		start := i
+		for i < len(e.process) && e.process[i].kind != agentrun.KindReasoning && e.process[i].permission == nil && e.process[i].question == nil {
+			i++
+		}
+		timeline.Child(a.processToolCard(cx, e.process[start:i], s.active, i == len(e.process)))
+	}
+	group.Child(timeline)
 	return group
 }
 

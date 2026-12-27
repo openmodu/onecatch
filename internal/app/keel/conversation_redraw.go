@@ -24,13 +24,24 @@ func (a *app) visibleConversationSignature() uint64 {
 			writeSignatureNumber(&h, a.visibleRowSignature(e, active, i == len(rows)-1))
 		}
 	}
+	if key, items := a.activeRunSteps(); len(items) > 0 {
+		h.WriteString(key)
+		h.WriteByte(0)
+		writeSignatureNumber(&h, uint64(len(items)))
+		for _, step := range items {
+			h.WriteString(step.Status)
+			h.WriteByte(0)
+			h.WriteString(step.Title)
+			h.WriteByte(0)
+		}
+	}
 	return h.Sum64()
 }
 
 // visibleRowSignature is rowSignature without the content a folded process
 // group or tool hides. Anything else falls back to the full row signature.
 func (a *app) visibleRowSignature(e *entry, active, last bool) uint64 {
-	if len(e.process) == 0 || len(e.columns) > 0 || len(e.stack) > 0 {
+	if !e.isProcessGroup() || len(e.columns) > 0 || len(e.stack) > 0 {
 		return rowSignature(e, active, last)
 	}
 	var h maphash.Hash
@@ -47,17 +58,28 @@ func (a *app) visibleRowSignature(e *entry, active, last bool) uint64 {
 			num(0)
 		}
 	}
-	groupActive, count, thoughts := a.processState(e)
-	open := a.conversationOpen(e.key, groupActive)
+	s := a.processState(e)
+	open := a.conversationOpen(e.key, s.active)
 	str(e.key)
 	str(e.stepLabel)
 	str(e.stepContext)
-	flag(groupActive)
-	num(uint64(count))
-	num(uint64(thoughts))
+	flag(s.active)
+	flag(s.liveThinking)
+	num(uint64(s.tools))
+	num(uint64(s.thoughts))
+	num(uint64(s.failed))
+	num(uint64(s.stepsDone))
+	num(uint64(s.stepsTotal))
+	str(s.currentStep)
+	str(s.duration)
 	flag(open)
 	if !open {
 		return h.Sum64()
+	}
+	num(uint64(len(e.steps)))
+	for _, step := range e.steps {
+		str(step.Status)
+		str(step.Title)
 	}
 	num(uint64(len(e.process)))
 	for _, item := range e.process {

@@ -444,7 +444,7 @@ func (a *app) content(cx *el.Context) el.Element {
 			}
 			draw()
 		}).
-		Child(el.Div().WFull().MaxW(el.Dp(860)).Gap(10).Child(a.errorBanner(cx), a.composerContext(cx), a.composer(cx)))
+		Child(el.Div().WFull().MaxW(el.Dp(860)).Gap(10).Child(a.errorBanner(cx), a.composerContext(cx), a.liveStepsDock(cx), a.composer(cx)))
 	column.Child(a.conversationScroll(cx), composerDock)
 	return column
 }
@@ -674,7 +674,7 @@ func (a *app) messageEntry(cx *el.Context, e *entry, index int) el.Element {
 		content.Px(14).Child(a.queueStatus(cx, e))
 	} else if e.kind == agentrun.KindFileChange {
 		content.Px(14).Child(a.fileChangeCards(cx, e))
-	} else if len(e.process) > 0 {
+	} else if e.isProcessGroup() {
 		content.Px(14)
 		if index > 0 && rows[index-1].user {
 			content.Pt(26)

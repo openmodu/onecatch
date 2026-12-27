@@ -72,6 +72,9 @@ func (a *app) teamConversation(cx *el.Context) el.Element {
 			return root
 		}
 		root.Child(el.Text(log.title+" · "+teamStatus(team.Job{Status: log.status})).Medium().MaxLines(1).Px(24).Py(8), c.errorBanner(cx), c.conversationScroll(cx))
+		if _, items := c.activeRunSteps(); len(items) > 0 {
+			root.Child(el.Div().WFull().Center().Px(24).Pt(6).Child(el.Div().WFull().MaxW(el.Dp(860)).Child(c.liveStepsDock(cx))))
+		}
 		if log.status == "failed" {
 			root.Child(el.Text(log.summary).MaxLines(4).TextColor(accessWarningColor()).Px(24))
 		}

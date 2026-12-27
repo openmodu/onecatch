@@ -10,6 +10,7 @@ import (
 	"github.com/dyike/keel/ui/core"
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/locale"
+	"github.com/dyike/keel/ui/theme"
 	"github.com/dyike/keel/ui/window"
 	tasks "github.com/openmodu/onecatch/internal/domain/tasks"
 	workflows "github.com/openmodu/onecatch/internal/domain/workflows"
@@ -285,39 +286,44 @@ func TestCodexParallelCommandOutputsShowParametersOnTheirCalls(t *testing.T) {
 	}
 }
 
-// Thoughts between tool calls read as their own disclosure, not as rows of
-// the tool card.
-func TestReasoningSeparatesFromToolGroups(t *testing.T) {
+// Alternating thoughts and tool calls in one step collapse into a single
+// working-process timeline above the final reply, while keeping thoughts as
+// quiet prose instead of tool-card rows when expanded.
+func TestUnifiedWorkingProcessMergesReasoningAndTools(t *testing.T) {
 	at := time.Unix(100, 0)
 	rows := buildConversationEntries([]*entry{
 		{key: "t1", step: "s", kind: agentrun.KindReasoning, text: "**Planning** read the diff first", at: at},
-		{key: "a", step: "s", kind: agentrun.KindToolUse, stream: "a", text: "git diff", at: at},
-		{key: "ra", step: "s", kind: agentrun.KindToolResult, stream: "a", text: "diff", at: at},
-		{key: "b", step: "s", kind: agentrun.KindToolUse, stream: "b", text: "sed -n 1,20p a.go", at: at},
-		{key: "t2", step: "s", kind: agentrun.KindReasoning, text: "**Identifying issues** nil input", at: at},
-		{key: "t3", step: "s", kind: agentrun.KindReasoning, text: "**Checking** the provider", at: at},
-		{key: "c", step: "s", kind: agentrun.KindToolUse, stream: "c", text: "rg -n foo", at: at},
+		{key: "a", step: "s", kind: agentrun.KindToolUse, stream: "a", text: "git diff", at: at.Add(2 * time.Second)},
+		{key: "ra", step: "s", kind: agentrun.KindToolResult, stream: "a", text: "diff", at: at.Add(5 * time.Second)},
+		{key: "b", step: "s", kind: agentrun.KindToolUse, stream: "b", text: "sed -n 1,20p a.go", at: at.Add(6 * time.Second)},
+		{key: "rb", step: "s", kind: agentrun.KindToolResult, stream: "b", text: "line 1", at: at.Add(8 * time.Second)},
+		{key: "t2", step: "s", kind: agentrun.KindReasoning, text: "**Identifying issues** nil input", at: at.Add(10 * time.Second)},
+		{key: "t3", step: "s", kind: agentrun.KindReasoning, text: "**Checking** the provider", at: at.Add(12 * time.Second)},
+		{key: "c", step: "s", kind: agentrun.KindToolUse, stream: "c", text: "rg -n foo", at: at.Add(14 * time.Second)},
+		{key: "rc", step: "s", kind: agentrun.KindToolResult, stream: "c", text: "foo.go:1", at: at.Add(18 * time.Second)},
+		{key: "final", step: "s", kind: agentrun.KindMessage, text: "已定位问题并完成修复。", at: at.Add(20 * time.Second)},
 	})
-	var shape []string
-	for _, row := range rows {
-		var kinds []string
-		for _, p := range row.process {
-			kinds = append(kinds, string(p.kind))
-		}
-		shape = append(shape, strings.Join(kinds, ","))
+	if len(rows) != 2 {
+		t.Fatalf("expected 1 unified working group + 1 final conclusion, got %d rows", len(rows))
 	}
-	if got := strings.Join(shape, " | "); got != "reasoning | tool_use,tool_use | reasoning,reasoning | tool_use" {
-		t.Fatalf("process grouping: %s", got)
+	group := rows[0]
+	var kinds []string
+	for _, p := range group.process {
+		kinds = append(kinds, string(p.kind))
+	}
+	if got := strings.Join(kinds, ","); got != "reasoning,tool_use,tool_use,reasoning,reasoning,tool_use" {
+		t.Fatalf("process chronological order: %s", got)
+	}
+	if rows[1].kind != agentrun.KindMessage {
+		t.Fatalf("expected final message second, got %s", rows[1].kind)
 	}
 
 	a := conversationFixture(t)
 	a.entries = rows
 	a.detail.Active = false
 	root := el.Root(el.ViewFunc(func(cx *el.Context) el.Element {
-		column := el.Div().WFull().P(20)
-		for _, row := range rows {
-			column.Child(a.processGroup(cx, row))
-		}
+		column := el.Div().WFull().P(20).Bg(theme.Bg)
+		column.Child(a.processGroup(cx, group))
 		return column
 	}))
 	var router input.Router
@@ -330,23 +336,30 @@ func TestReasoningSeparatesFromToolGroups(t *testing.T) {
 	frame()
 	frame()
 	nodes := router.AppendSemantics(nil)
-	for _, label := range []string{"思考过程", "运行了 2 个工具", "运行了 1 个工具"} {
-		if _, ok := findSkillControl(nodes, label); !ok {
-			t.Fatalf("missing %q header", label)
-		}
+	if _, ok := findSkillControl(nodes, "工作过程 · 运行了 3 个工具"); !ok {
+		t.Fatal("missing unified working process header")
 	}
-	if _, ok := findSkillControl(nodes, "运行了 3 个工具"); ok {
-		t.Fatal("tools across a thought were merged into one card")
+	if _, ok := alignmentNode(nodes, "18s", false); !ok {
+		t.Fatal("missing working process duration")
+	}
+	// Collapsed by default once finished: neither thoughts nor tools clutter the view.
+	if _, ok := findSkillControl(nodes, "执行命令 · git diff"); ok {
+		t.Fatal("finished working process should be collapsed by default")
 	}
 
-	// Opening a thought group shows its prose directly, without tool rows.
-	a.toggleConversation(rows[2].key, false)
-	a.toggleConversation(rows[1].key, false)
+	// Opening the single working-process disclosure reveals chronological
+	// reasoning prose and bordered tool cards, plus group copy.
+	a.toggleConversation(group.key, false)
 	frame()
 	frame()
 	nodes = router.AppendSemantics(nil)
-	if _, ok := findSkillControl(nodes, "执行命令 · git diff"); !ok {
-		t.Fatal("tool card did not open")
+	for _, label := range []string{"执行命令 · git diff", "执行命令 · sed -n 1,20p a.go", "执行命令 · rg -n foo", "复制本组命令"} {
+		if _, ok := findSkillControl(nodes, label); !ok {
+			t.Fatalf("missing %q after expanding working process", label)
+		}
+	}
+	if _, ok := alignmentNode(nodes, "**Planning** read the diff first", false); !ok {
+		t.Fatal("missing reasoning prose in expanded timeline")
 	}
 	var labels []string
 	var walk func([]input.SemanticNode)
@@ -370,16 +383,110 @@ func TestReasoningSeparatesFromToolGroups(t *testing.T) {
 	}
 }
 
-func TestLiveReasoningGroupLabel(t *testing.T) {
+func TestLiveWorkingProcessAutoCollapsesOnFinalReply(t *testing.T) {
 	a := conversationFixture(t)
 	a.detail.Active = true
-	tool := &entry{key: "process/a", step: "s", process: []*entry{{key: "a", step: "s", kind: agentrun.KindToolUse, text: "ls", settled: true}}}
-	thought := &entry{key: "process/t", step: "s", process: []*entry{{key: "t", step: "s", kind: agentrun.KindReasoning, text: "next", streaming: true}}}
-	a.entries = []*entry{tool, thought}
-	if active, _, _ := a.processState(thought); !active {
-		t.Fatal("latest thought group should be live")
+	at := time.Unix(200, 0)
+	group := &entry{
+		key: "process/a", step: "s",
+		process: []*entry{
+			{key: "a", step: "s", kind: agentrun.KindToolUse, text: "ls", at: at, settled: true, failed: true, details: []*entry{{at: at.Add(3 * time.Second)}}},
+			{key: "t", step: "s", kind: agentrun.KindReasoning, text: "next", at: at.Add(4 * time.Second), streaming: true},
+		},
 	}
-	if active, _, _ := a.processState(tool); active {
-		t.Fatal("earlier tool group stays live after a thought follows")
+	a.entries = []*entry{group}
+	live := a.processState(group)
+	if !live.active || !live.liveThinking || live.tools != 1 || live.thoughts != 1 || live.failed != 1 {
+		t.Fatalf("unexpected live summary: %+v", live)
+	}
+	if got := processHeaderLabel(live); got != "思考中 · 已运行 1 个工具" {
+		t.Fatalf("live label = %q", got)
+	}
+	if live.duration != "" {
+		t.Fatalf("running process must not compute ticking duration: %q", live.duration)
+	}
+	if !a.conversationOpen(group.key, live.active) {
+		t.Fatal("live working process should default to open")
+	}
+
+	// Once the final reply arrives in the same step, the working group stops
+	// being active and collapses automatically unless overridden.
+	a.entries = []*entry{group, {key: "final", step: "s", kind: agentrun.KindMessage, text: "完成", at: at.Add(5 * time.Second)}}
+	settled := a.processState(group)
+	if settled.active {
+		t.Fatal("working group stayed active after final reply arrived")
+	}
+	if settled.duration != "4s" {
+		t.Fatalf("settled duration = %q, want 4s", settled.duration)
+	}
+	if a.conversationOpen(group.key, settled.active) {
+		t.Fatal("working group did not auto-collapse on final reply")
+	}
+}
+
+func TestRenderUnifiedWorkingProcess(t *testing.T) {
+	dir := os.Getenv("ONECATCH_KEEL_PREVIEWS")
+	if dir == "" {
+		t.Skip("set ONECATCH_KEEL_PREVIEWS")
+	}
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	defer applyPalette(false)
+	buildApp := func(dark, expanded bool) *app {
+		applyPalette(dark)
+		a := conversationFixture(t)
+		a.dark = dark
+		a.ui.Preferences.Collapsed = true
+		a.transcript = newTranscript()
+		at := time.Date(2026, 12, 27, 14, 25, 0, 0, time.Local)
+		items := []entry{
+			{key: "prompt", user: true, text: "帮我提交一下代码", at: at},
+			{key: "t1", step: "commit", seq: 1, kind: agentrun.KindReasoning, text: "先检查工作区状态和未提交改动，确认不需要暂存临时文件。", at: at.Add(2 * time.Second)},
+			{key: "c1", step: "commit", stream: "c1", seq: 2, kind: agentrun.KindToolUse, text: `Bash {"command":"git status --short --branch","description":"查看工作区变更"}`, at: at.Add(4 * time.Second)},
+			{key: "r1", step: "commit", stream: "c1", seq: 3, kind: agentrun.KindToolResult, text: "## main...origin/main [ahead 1]\n M internal/app/keel/conversation.go", at: at.Add(6 * time.Second)},
+			{key: "t2", step: "commit", seq: 4, kind: agentrun.KindReasoning, text: "核对 diff 统计与测试结果，准备整理清晰的提交说明。", at: at.Add(10 * time.Second)},
+			{key: "c2", step: "commit", stream: "c2", seq: 5, kind: agentrun.KindToolUse, text: `Bash {"command":"git diff --stat","description":"统计代码改动范围"}`, at: at.Add(12 * time.Second)},
+			{key: "r2", step: "commit", stream: "c2", seq: 6, kind: agentrun.KindToolResult, text: "73 files changed, 7313 insertions(+), 786 deletions(-)", at: at.Add(15 * time.Second)},
+			{key: "c3", step: "commit", stream: "c3", seq: 7, kind: agentrun.KindToolUse, text: `Bash {"command":"go test ./internal/app/keel -count=1","description":"运行界面包回归测试"}`, at: at.Add(16 * time.Second)},
+			{key: "r3", step: "commit", stream: "c3", seq: 8, kind: agentrun.KindToolResult, text: "ok  github.com/openmodu/onecatch/internal/app/keel  2.14s", at: at.Add(24 * time.Second)},
+			{key: "t3", step: "commit", seq: 9, kind: agentrun.KindReasoning, text: "测试通过，暂存全部改动并提交到本地 main 分支。", at: at.Add(28 * time.Second)},
+			{key: "c4", step: "commit", stream: "c4", seq: 10, kind: agentrun.KindToolUse, text: `Bash {"command":"git add -A && git commit -m \"feat: add teamrun and noop routines\"","description":"提交本地改动"}`, at: at.Add(30 * time.Second)},
+			{key: "r4", step: "commit", stream: "c4", seq: 11, kind: agentrun.KindToolResult, text: "[main b9c423b] feat: add teamrun and noop routines\n 73 files changed, 7313 insertions(+), 786 deletions(-)", at: at.Add(36 * time.Second)},
+			{key: "t4", step: "commit", seq: 12, kind: agentrun.KindReasoning, text: "确认提交号和领先远端的提交数，整理最终回复。", at: at.Add(38 * time.Second)},
+			{key: "final", step: "commit", seq: 13, kind: agentrun.KindMessage, text: "已提交到本地 `main`，提交号 `b9c423b`；尚未 push。当前 `main` 比 `origin/main` 领先 2 个提交，其中另一个是 `55b7d7d`。\n\n**提交内容**（73 个文件，+7313/-786）：\n\n- **独立团队执行层**：新增 `internal/service/teamrun`，由它管理持久化队列、会话、事件日志和进程锁，使团队执行不再依赖工作台任务和工作流。\n- **Noop 例行任务**：把固定版本的 Noop 模板和调度脚本嵌入 `internal/service/nooproutines`，在 OneCatch 数据目录中独立运行，不修改 `~/.noop`。", at: at.Add(40 * time.Second)},
+		}
+		for i := range items {
+			e := items[i]
+			a.transcript.items[e.key] = &e
+		}
+		a.syncMessages()
+		if expanded {
+			for _, row := range a.entries {
+				if len(row.process) > 0 {
+					a.toggleConversation(row.key, false)
+				}
+			}
+		}
+		return a
+	}
+	locale.Apply(locale.Chinese())
+	for _, spec := range []struct {
+		name           string
+		dark, expanded bool
+	}{
+		{"working-process-collapsed-light", false, false},
+		{"working-process-expanded-light", false, true},
+		{"working-process-collapsed-dark", true, false},
+		{"working-process-expanded-dark", true, true},
+	} {
+		a := buildApp(spec.dark, spec.expanded)
+		h := 760
+		if spec.expanded {
+			h = 980
+		}
+		if err := window.ScreenshotAtScale(el.Root(a), 1100, h, 2, filepath.Join(dir, spec.name+".png")); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
