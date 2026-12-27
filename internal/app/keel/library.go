@@ -2,6 +2,8 @@ package keeldesktop
 
 import (
 	"context"
+	"reflect"
+	"slices"
 	"time"
 
 	"github.com/dyike/keel/ui/core"
@@ -20,6 +22,9 @@ type libraryState struct {
 	SkillVersion      uint64
 	Usage             []agentrun.AccountUsage
 	UsageLoading      bool
+	usageIDs          []string
+	usageRetryAfter   time.Time
+	usageRequest      uint64
 	UsageFilter       string
 	UsageChart        *kit.ChartView
 	UsageHeatmapReady string
@@ -32,47 +37,79 @@ func (a *app) initLibrary() {
 	a.library.UsageErrors = map[string]string{}
 }
 
-func (a *app) loadUsage(refresh bool) {
-	if a.library.UsageLoading {
-		return
+func (l *libraryState) setUsage(items []agentrun.AccountUsage) {
+	if !reflect.DeepEqual(l.Usage, items) {
+		l.Usage = items
+		l.UsageVersion++
 	}
-	ids := []string{}
+	if !slices.ContainsFunc(items, func(item agentrun.AccountUsage) bool {
+		return string(item.Runtime) == l.UsageFilter
+	}) {
+		l.UsageFilter = ""
+	}
+}
+
+func (a *app) loadUsage(refresh bool) {
+	var ids []string
 	for _, r := range a.runtimes {
 		if r.Enabled && r.Available {
 			ids = append(ids, r.ID)
 		}
 	}
-	if len(ids) == 0 {
+	l := &a.library
+	if !slices.Equal(ids, l.usageIDs) {
+		l.usageIDs = ids
+		l.usageRequest++
+		l.UsageLoading = false
+		l.UsageErrors = nil
+		l.usageRetryAfter = time.Time{}
+	}
+	if l.UsageLoading {
 		return
 	}
-	a.library.UsageLoading = true
-	a.library.UsageVersion++
-	version := a.library.UsageVersion
+	service := a.backend.service
+	items, pending := service.CachedAccountUsage(ids)
+	l.setUsage(items)
+	if refresh {
+		pending = ids
+	} else if time.Now().Before(l.usageRetryAfter) {
+		return
+	}
+	if len(pending) == 0 {
+		l.UsageErrors = nil
+		return
+	}
+	l.UsageLoading = true
+	request := l.usageRequest
 	go func() {
-		items := []agentrun.AccountUsage{}
 		failures := map[string]string{}
-		for _, id := range ids {
+		for _, id := range pending {
 			ctx, cancel := context.WithTimeout(a.ctx, 30*time.Second)
-			var item agentrun.AccountUsage
 			var err error
 			if refresh {
-				item, err = a.backend.service.SyncAccountUsage(ctx, id)
+				_, err = service.SyncAccountUsage(ctx, id)
 			} else {
-				item, err = a.backend.service.GetAccountUsage(ctx, id)
+				_, err = service.GetAccountUsage(ctx, id)
 			}
 			cancel()
 			if err != nil {
 				failures[id] = err.Error()
-			} else {
-				items = append(items, item)
 			}
 		}
-		core.Update(func() {
-			if a.closed || version != a.library.UsageVersion {
-				return
+		core.UpdateIf(func() bool {
+			if a.closed || request != l.usageRequest {
+				return false
 			}
-			a.library.UsageLoading = false
-			a.library.Usage, a.library.UsageErrors = items, failures
+			l.UsageLoading = false
+			l.UsageErrors = failures
+			items, stale := service.CachedAccountUsage(ids)
+			l.setUsage(items)
+			// Avoid repeatedly probing unavailable providers on quick page switches.
+			l.usageRetryAfter = time.Time{}
+			if len(stale) > 0 {
+				l.usageRetryAfter = time.Now().Add(time.Minute)
+			}
+			return a.page == "usage"
 		})
 	}()
 }

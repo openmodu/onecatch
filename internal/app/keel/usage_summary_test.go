@@ -1,12 +1,17 @@
 package keeldesktop
 
 import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/kit"
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
+	desktopservice "github.com/openmodu/onecatch/internal/service/desktop"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
 
@@ -67,5 +72,36 @@ func TestUsageChartSurvivesLayoutAndRefresh(t *testing.T) {
 		if chart == a.library.UsageChart {
 			t.Fatal("chart did not update on refresh")
 		}
+	}
+}
+
+func TestUsageNavigationReusesPersistedSnapshot(t *testing.T) {
+	root := t.TempDir()
+	data := fmt.Sprintf(`{"version":3,"entries":{"codex":{"syncedAt":%q,"usage":{"runtime":"codex"}}}}`, time.Now().UTC().Format(time.RFC3339Nano))
+	if err := os.WriteFile(filepath.Join(root, "account-usage-cache.json"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	b, err := openBackendWithEngine(context.Background(), root, testEngine{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := newApp(b)
+	t.Cleanup(a.close)
+	a.runtimes = []desktopservice.RuntimeInfo{{ID: "codex", Enabled: true, Available: true}}
+	a.goPage("usage")
+	if a.library.UsageLoading || len(a.library.Usage) != 1 || a.library.Usage[0].Runtime != "codex" {
+		t.Fatal("fresh snapshot should be visible immediately without starting a load")
+	}
+	version := a.library.UsageVersion
+	a.library.UsageFilter = "codex"
+	a.goPage("")
+	a.goPage("usage")
+	if a.library.UsageLoading || a.library.UsageVersion != version || a.library.UsageFilter != "codex" {
+		t.Fatal("reopening usage discarded the filter or reloaded fresh data")
+	}
+	a.runtimes[0].Enabled = false
+	a.loadUsage(false)
+	if len(a.library.Usage) != 0 || a.library.UsageFilter != "" {
+		t.Fatal("disabled runtime retained its snapshot or filter")
 	}
 }

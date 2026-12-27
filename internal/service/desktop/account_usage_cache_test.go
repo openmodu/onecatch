@@ -32,7 +32,17 @@ func TestAccountUsageCachePersistsAndExpiresAfterThirtyMinutes(t *testing.T) {
 	if !ok || !fresh || len(got.DailyUsage) != 1 || got.DailyUsage[0].Tokens != 42 {
 		t.Fatalf("restarted cache = %+v, ok=%v fresh=%v", got, ok, fresh)
 	}
+	service := &Service{accountUsageCache: restarted}
+	ids := []string{"codex", "claude"}
+	items, pending := service.CachedAccountUsage(ids)
+	if len(items) != 1 || len(pending) != 1 || pending[0] != "claude" {
+		t.Fatalf("fresh cache: items=%v pending=%v", items, pending)
+	}
 	restarted.now = func() time.Time { return now.Add(30 * time.Minute) }
+	items, pending = service.CachedAccountUsage(ids)
+	if len(items) != 1 || items[0].DailyUsage[0].Tokens != 42 || len(pending) != 2 || pending[0] != "codex" {
+		t.Fatalf("stale cache: items=%v pending=%v", items, pending)
+	}
 	if _, ok, fresh := restarted.get(agentrun.RuntimeCodex, accountUsageSyncInterval); !ok || fresh {
 		t.Fatalf("30-minute entry should remain available but stale: ok=%v fresh=%v", ok, fresh)
 	}

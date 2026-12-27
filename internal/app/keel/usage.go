@@ -175,7 +175,7 @@ func (a *app) usagePage(cx *el.Context) el.Element {
 		root.Child(el.Div().Py(32).Child(el.Text(message).TextSize(13).TextColor(theme.Muted)))
 	}
 	if len(aggregate.Daily) > 0 {
-		key := fmt.Sprintf("%d/%s/%s/%t", a.library.UsageVersion, a.library.UsageFilter, now.Format("2006-01-02"), a.library.UsageLoading)
+		key := fmt.Sprintf("%d/%s/%s", a.library.UsageVersion, a.library.UsageFilter, now.Format("2006-01-02"))
 		if a.library.UsageChart == nil || a.library.UsageChartKey != key {
 			labels := make([]string, 30)
 			values := make([]float64, 30)

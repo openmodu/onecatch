@@ -75,18 +75,37 @@ func (c *accountUsageCache) get(runtime agentrun.Runtime, maxAge time.Duration) 
 	return entry.Usage, true, fresh
 }
 
+// CachedAccountUsage returns read-only snapshots for the enabled, available
+// runtimes selected by the desktop. Missing or stale entries need a page read.
+func (a *Service) CachedAccountUsage(ids []string) (items []agentrun.AccountUsage, pending []string) {
+	for _, id := range ids {
+		item, ok, fresh := a.accountUsageCache.get(agentrun.Runtime(id), accountUsageSyncInterval)
+		if ok {
+			items = append(items, item)
+		}
+		if !fresh {
+			pending = append(pending, id)
+		}
+	}
+	return items, pending
+}
+
+// Service.accountUsageSync serializes writers. Keep disk I/O outside the
+// snapshot lock so page navigation never waits for an atomic file write.
 func (c *accountUsageCache) put(runtime agentrun.Runtime, usage agentrun.AccountUsage) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.mu.RLock()
 	entries := make(map[string]accountUsageCacheEntry, len(c.entries)+1)
 	for id, entry := range c.entries {
 		entries[id] = entry
 	}
 	entries[string(runtime)] = accountUsageCacheEntry{SyncedAt: c.now(), Usage: usage}
+	c.mu.RUnlock()
 	if err := localfile.WriteJSONAtomic(c.path, accountUsageCacheSnapshot{Version: accountUsageCacheVersion, Entries: entries}); err != nil {
 		return err
 	}
+	c.mu.Lock()
 	c.entries = entries
+	c.mu.Unlock()
 	return nil
 }
 
