@@ -20,45 +20,106 @@ var (
 	}
 )
 
-type hyprlandClient struct {
-	Address string `json:"address"`
-	PID     int    `json:"pid"`
-	Title   string `json:"title"`
+type hyprlandWorkspace struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
 }
 
-// selectHyprlandAddress picks this process's main window address from
-// `hyprctl -j clients`, preferring exact title match ("OneCatch") when helper
-// windows such as Settings or Detached Workbench are also open.
-func selectHyprlandAddress(raw []byte, pid int, title string) string {
+type hyprlandClient struct {
+	Address   string            `json:"address"`
+	PID       int               `json:"pid"`
+	Title     string            `json:"title"`
+	Floating  bool              `json:"floating"`
+	Workspace hyprlandWorkspace `json:"workspace"`
+}
+
+func isValidHyprlandAddress(addr string) bool {
+	if !strings.HasPrefix(addr, "0x") || len(addr) <= 2 {
+		return false
+	}
+	for _, r := range addr[2:] {
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+// selectHyprlandClient picks this process's main window from `hyprctl -j
+// clients`, preferring exact title match ("OneCatch") when helper windows such
+// as Settings or Detached Workbench are also open.
+func selectHyprlandClient(raw []byte, pid int, title string) (hyprlandClient, bool) {
 	var clients []hyprlandClient
 	if json.Unmarshal(raw, &clients) != nil {
-		return ""
+		return hyprlandClient{}, false
 	}
-	fallback := ""
+	var fallback hyprlandClient
+	hasFallback := false
 	for _, c := range clients {
-		if c.PID != pid || strings.TrimSpace(c.Address) == "" {
+		if c.PID != pid || !isValidHyprlandAddress(strings.TrimSpace(c.Address)) {
 			continue
 		}
+		c.Address = strings.TrimSpace(c.Address)
 		if c.Title == title {
-			return c.Address
+			return c, true
 		}
-		if fallback == "" {
-			fallback = c.Address
+		if !hasFallback {
+			fallback, hasFallback = c, true
 		}
 	}
-	return fallback
+	return fallback, hasFallback
+}
+
+func activeHyprlandWorkspaceID(ctx context.Context) int {
+	out, err := runCompositorCmd(ctx, "hyprctl", "-j", "activeworkspace")
+	if err != nil {
+		return 0
+	}
+	var ws hyprlandWorkspace
+	if json.Unmarshal(out, &ws) != nil || ws.ID < 1 {
+		return 0
+	}
+	return ws.ID
+}
+
+func hyprlandFocusLua(target string, moveToWorkspace int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, `function() local w = hl.get_window("%s"); if not w then return end; `, target)
+	if moveToWorkspace >= 1 {
+		fmt.Fprintf(&b, `hl.dispatch(hl.dsp.window.move({ workspace = "%d", window = w })); `, moveToWorkspace)
+	}
+	b.WriteString(`hl.dispatch(hl.dsp.focus({ window = w })); if w.floating then hl.dispatch(hl.dsp.window.alter_zorder({ mode = "top", window = w })) end end`)
+	return b.String()
 }
 
 func focusHyprlandWindow(pid int, title string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	target := fmt.Sprintf("pid:%d", pid)
+	floating := false
+	moveToWorkspace := 0
 	if out, err := runCompositorCmd(ctx, "hyprctl", "-j", "clients"); err == nil {
-		if addr := selectHyprlandAddress(out, pid, title); addr != "" {
-			target = "address:" + addr
+		if client, ok := selectHyprlandClient(out, pid, title); ok {
+			target = "address:" + client.Address
+			floating = client.Floating
+			if client.Workspace.ID < 0 || strings.HasPrefix(client.Workspace.Name, "special:") {
+				moveToWorkspace = activeHyprlandWorkspaceID(ctx)
+			}
 		}
 	}
+	// Hyprland 0.57+ uses Lua dispatchers (`hl.dsp.*`) and requires explicit
+	// `alter_zorder({ mode = "top" })` to raise floating windows above peers.
+	if out, err := runCompositorCmd(ctx, "hyprctl", "dispatch", hyprlandFocusLua(target, moveToWorkspace)); err == nil && strings.TrimSpace(string(out)) == "ok" {
+		return
+	}
+	// Fallback for classic Hyprland (< 0.57) string dispatchers.
+	if moveToWorkspace >= 1 {
+		_, _ = runCompositorCmd(ctx, "hyprctl", "dispatch", "movetoworkspace", fmt.Sprintf("%d,%s", moveToWorkspace, target))
+	}
 	_, _ = runCompositorCmd(ctx, "hyprctl", "dispatch", "focuswindow", target)
+	if floating {
+		_, _ = runCompositorCmd(ctx, "hyprctl", "dispatch", "alterzorder", "top,"+target)
+	}
 }
 
 func focusSwayWindow(pid int) {

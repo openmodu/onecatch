@@ -71,20 +71,22 @@ func TestSingleInstanceHandoffAndReacquire(t *testing.T) {
 	_ = reacquired.Close()
 }
 
-func TestSelectHyprlandAddressPrefersMainWindow(t *testing.T) {
+func TestSelectHyprlandClientPrefersMainWindow(t *testing.T) {
 	raw := []byte(`[
-		{"address":"0x111","pid":999,"title":"OneCatch"},
-		{"address":"0x222","pid":4242,"title":"设置"},
-		{"address":"0x333","pid":4242,"title":"OneCatch"}
+		{"address":"0x111","pid":999,"title":"OneCatch","floating":true},
+		{"address":"0x222","pid":4242,"title":"设置","floating":true},
+		{"address":"0x333","pid":4242,"title":"OneCatch","floating":true,"workspace":{"id":31,"name":"31"}}
 	]`)
-	if got := selectHyprlandAddress(raw, 4242, "OneCatch"); got != "0x333" {
-		t.Fatalf("address = %q, want 0x333", got)
+	client, ok := selectHyprlandClient(raw, 4242, "OneCatch")
+	if !ok || client.Address != "0x333" || !client.Floating || client.Workspace.ID != 31 {
+		t.Fatalf("client = %+v ok=%v, want 0x333 floating ws=31", client, ok)
 	}
-	if got := selectHyprlandAddress(raw, 4242, "Other"); got != "0x222" {
-		t.Fatalf("fallback address = %q, want 0x222", got)
+	fallback, ok := selectHyprlandClient(raw, 4242, "Other")
+	if !ok || fallback.Address != "0x222" {
+		t.Fatalf("fallback = %+v ok=%v, want 0x222", fallback, ok)
 	}
-	if got := selectHyprlandAddress(raw, 1234, "OneCatch"); got != "" {
-		t.Fatalf("unexpected address for missing pid: %q", got)
+	if _, ok := selectHyprlandClient(raw, 1234, "OneCatch"); ok {
+		t.Fatal("unexpected match for missing pid")
 	}
 }
 
@@ -92,30 +94,55 @@ func TestFocusHyprlandAndSwayCommands(t *testing.T) {
 	origCmd := runCompositorCmd
 	defer func() { runCompositorCmd = origCmd }()
 
+	// Hyprland 0.57+ Lua path (including minimized special workspace restore + floating z-order raise).
 	var calls [][]string
 	runCompositorCmd = func(_ context.Context, name string, args ...string) ([]byte, error) {
 		calls = append(calls, append([]string{name}, args...))
 		if name == "hyprctl" && len(args) == 2 && args[0] == "-j" && args[1] == "clients" {
-			return []byte(`[{"address":"0xabc","pid":777,"title":"OneCatch"}]`), nil
+			return []byte(`[{"address":"0xabc","pid":777,"title":"OneCatch","floating":true,"workspace":{"id":-98,"name":"special:minimized"}}]`), nil
 		}
-		return nil, nil
+		if name == "hyprctl" && len(args) == 2 && args[0] == "-j" && args[1] == "activeworkspace" {
+			return []byte(`{"id":31,"name":"31"}`), nil
+		}
+		return []byte("ok\n"), nil
 	}
 	focusHyprlandWindow(777, "OneCatch")
-	if len(calls) != 2 || !slices.Equal(calls[1], []string{"hyprctl", "dispatch", "focuswindow", "address:0xabc"}) {
-		t.Fatalf("hyprland calls = %#v", calls)
+	wantLua := hyprlandFocusLua("address:0xabc", 31)
+	if len(calls) != 3 || !slices.Equal(calls[2], []string{"hyprctl", "dispatch", wantLua}) {
+		t.Fatalf("hyprland lua calls = %#v", calls)
 	}
 
+	// Classic Hyprland (< 0.57) fallback when Lua dispatcher is rejected.
+	calls = nil
+	runCompositorCmd = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		calls = append(calls, append([]string{name}, args...))
+		if name == "hyprctl" && len(args) == 2 && args[0] == "-j" && args[1] == "clients" {
+			return []byte(`[{"address":"0xdef","pid":777,"title":"OneCatch","floating":true,"workspace":{"id":31,"name":"31"}}]`), nil
+		}
+		if name == "hyprctl" && len(args) == 2 && args[0] == "dispatch" {
+			return []byte("Invalid dispatcher\n"), nil
+		}
+		return []byte("ok\n"), nil
+	}
+	focusHyprlandWindow(777, "OneCatch")
+	if len(calls) != 4 ||
+		!slices.Equal(calls[2], []string{"hyprctl", "dispatch", "focuswindow", "address:0xdef"}) ||
+		!slices.Equal(calls[3], []string{"hyprctl", "dispatch", "alterzorder", "top,address:0xdef"}) {
+		t.Fatalf("hyprland classic fallback calls = %#v", calls)
+	}
+
+	// Clients query failure falls back to pid target.
 	calls = nil
 	runCompositorCmd = func(_ context.Context, name string, args ...string) ([]byte, error) {
 		calls = append(calls, append([]string{name}, args...))
 		if name == "hyprctl" && len(args) == 2 && args[0] == "-j" {
 			return nil, errors.New("clients unavailable")
 		}
-		return nil, nil
+		return []byte("ok\n"), nil
 	}
 	focusHyprlandWindow(777, "OneCatch")
-	if len(calls) != 2 || !slices.Equal(calls[1], []string{"hyprctl", "dispatch", "focuswindow", "pid:777"}) {
-		t.Fatalf("hyprland fallback calls = %#v", calls)
+	if len(calls) != 2 || !slices.Equal(calls[1], []string{"hyprctl", "dispatch", hyprlandFocusLua("pid:777", 0)}) {
+		t.Fatalf("hyprland pid fallback calls = %#v", calls)
 	}
 
 	calls = nil
