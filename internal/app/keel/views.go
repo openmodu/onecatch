@@ -316,6 +316,9 @@ func (a *app) headerForPlatform(cx *el.Context, platform string) el.Element {
 			bar.Pl(macSidebarToggleLeft)
 		}
 		bar.Child(iconAction(cx, "show-sidebar", "展开侧栏", "panel-left", a.toggleSidebar, false))
+		if a.ui.Preferences.Mode != "team" {
+			bar.Child(a.sidebarSearch(cx, platform, false))
+		}
 	}
 	if usesDesktopHeader(platform) {
 		bar.Px(0).Gap(0).NoShrink()
@@ -328,6 +331,9 @@ func (a *app) headerForPlatform(cx *el.Context, platform string) el.Element {
 		}
 		leading.Child(a.windowsApplicationMenu(cx))
 		leading.Child(iconAction(cx, id, label, "panel-left", a.toggleSidebar, false))
+		if a.ui.Preferences.Mode != "team" {
+			leading.Child(a.sidebarSearch(cx, platform, false))
+		}
 		bar.Child(leading)
 		if !a.sidebarCollapsed(cx) {
 			bar.Child(el.Div().ID("windows-sidebar-header-seam").W(el.Dp(1)).HFull().Bg(seamColor).NoShrink())
@@ -390,6 +396,12 @@ func (a *app) headerForPlatform(cx *el.Context, platform string) el.Element {
 	return bar
 }
 
+const (
+	conversationMaxWidth  = 860
+	conversationGutter    = 24
+	conversationScrollbar = 14
+)
+
 func (a *app) content(cx *el.Context) el.Element {
 	if a.teamHome() {
 		return a.teamPage(cx)
@@ -415,7 +427,7 @@ func (a *app) content(cx *el.Context) el.Element {
 			))
 			return el.Div().Grow().Center().Px(24).Pb(46).Child(el.Div().WFull().MaxW(el.Dp(560)).Gap(16).Child(onboarding, a.errorBanner(cx)))
 		}
-		return el.Div().Grow().Center().Px(24).Pb(46).Child(el.Div().WFull().MaxW(el.Dp(860)).Gap(20).Child(
+		return el.Div().Grow().Center().Px(conversationGutter).Pb(46).Child(el.Div().WFull().MaxW(el.Dp(conversationMaxWidth)).Gap(20).Child(
 			el.Div().WFull().Items(el.Center).Gap(8).Child(el.Text(uiText("你想推进什么？")).TextSize(28).Bold(), el.Text(uiText("描述目标和约束，任务标题会由 AI 自动生成。")).TextSize(13).TextColor(theme.Muted)),
 			a.composer(cx), a.errorBanner(cx),
 		))
@@ -429,9 +441,9 @@ func (a *app) content(cx *el.Context) el.Element {
 
 	// Keep the conversation scroller full-height down to the bottom edge so the
 	// scrollbar track is never clipped or shifted when the composer grows.
-	// Right(14) leaves the rightmost scrollbar track unobstructed all the way down.
-	composerDock := el.Div().ID("composer-dock").Absolute().Left(0).Right(14).Bottom(0).
-		Bg(theme.Bg).Center().Px(24).Pt(10).Pb(14).
+	// Count the exposed scrollbar track as part of the right gutter so the column stays centered.
+	composerDock := el.Div().ID("composer-dock").Absolute().Left(0).Right(conversationScrollbar).Bottom(0).
+		Bg(theme.Bg).Center().Pl(conversationGutter).Pr(conversationGutter - conversationScrollbar).Pt(10).Pb(14).
 		Decorate(func(gtx core.C, draw func()) {
 			if gtx.Enabled() {
 				scale := gtx.Metric.PxPerDp
@@ -444,7 +456,7 @@ func (a *app) content(cx *el.Context) el.Element {
 			}
 			draw()
 		}).
-		Child(el.Div().WFull().MaxW(el.Dp(860)).Gap(10).Child(a.errorBanner(cx), a.composerContext(cx), a.liveStepsDock(cx), a.composer(cx)))
+		Child(el.Div().WFull().MaxW(el.Dp(conversationMaxWidth)).Gap(10).Child(a.errorBanner(cx), a.composerContext(cx), a.liveStepsDock(cx), a.composer(cx)))
 	column.Child(a.conversationScroll(cx), composerDock)
 	return column
 }
@@ -642,10 +654,13 @@ func (a *app) message(cx *el.Context, index int) el.Element {
 	if index == 0 && a.hasOmittedHistory() {
 		row = el.Div().NoShrink().WFull().Child(a.historyLoaderBanner(cx), row)
 	}
+	// Keel's MessageScroller already pads each row by 20dp on both sides.
+	const inset = conversationGutter - 20
+	frame := el.Div().NoShrink().WFull().Px(inset)
 	if index == len(rows)-1 {
-		return el.Div().NoShrink().WFull().Pb(a.conversationBottomInset()).Child(row)
+		frame.Pb(a.conversationBottomInset())
 	}
-	return row
+	return frame.Child(row)
 }
 
 func (a *app) historyLoaderBanner(cx *el.Context) el.Element {
@@ -672,7 +687,7 @@ func (a *app) messageEntry(cx *el.Context, e *entry, index int) el.Element {
 		return column
 	}
 	rows := a.displayedConversationRows()
-	content := el.Div().WFull().NoShrink().MaxW(el.Dp(920)).Py(4)
+	content := el.Div().WFull().NoShrink().MaxW(el.Dp(conversationMaxWidth)).Py(4)
 	if index == 0 {
 		content.Pt(19)
 	}
@@ -683,35 +698,25 @@ func (a *app) messageEntry(cx *el.Context, e *entry, index int) el.Element {
 		content.Child(a.workflowNodeHeading(cx, e, false))
 	}
 	if e.kind == kindTimelineHeader {
-		content.Px(14)
-		return content
+		return el.Div().NoShrink().Items(el.Center).Child(content)
 	}
 	if e.kind == kindTransition {
-		content.Px(14).Child(a.workflowTransitionCard(cx, e))
+		content.Child(a.workflowTransitionCard(cx, e))
 	} else if e.kind == agentrun.KindQueueStatus {
-		content.Px(14).Child(a.queueStatus(cx, e))
+		content.Child(a.queueStatus(cx, e))
 	} else if e.kind == agentrun.KindFileChange {
-		content.Px(14).Child(a.fileChangeCards(cx, e))
+		content.Child(a.fileChangeCards(cx, e))
 	} else if e.isProcessGroup() {
-		content.Px(14)
 		if index > 0 && rows[index-1].user {
 			content.Pt(26)
 		}
 		content.Child(a.processGroup(cx, e))
 	} else if e.user {
-		// Align the bubble with the composer's edge, clear of the scrollbar.
-		content.Px(4)
 		if index > 0 && !rows[index-1].user {
 			content.Pt(27)
 		}
-		width, _ := cx.ViewportSize()
-		if !a.sidebarCollapsed(cx) {
-			width -= a.sidebarWidth(cx) + 1
-		}
-		if a.workbench.Visible {
-			width -= a.workbench.Width + 1
-		}
-		maxWidth := min(float32(680), max(float32(160), min(float32(920), width-40)*.72))
+		width := min(float32(conversationMaxWidth), a.conversationColumnWidth(cx)-2*conversationGutter)
+		maxWidth := max(float32(160), width*.72)
 		bubble := el.Div().Role("article").Name("用户消息：" + e.text).MaxW(el.Dp(maxWidth)).Px(16).Py(11).Rounded(18).Bg(theme.Subtle)
 		if e.recipient != "" {
 			bubble.Name("发给 " + e.recipient + "：" + e.text).Gap(8).Child(
@@ -727,9 +732,8 @@ func (a *app) messageEntry(cx *el.Context, e *entry, index int) el.Element {
 		wrapper := el.Div().ID("message/"+e.key).Child(bubble, a.messageActions(cx, e, true))
 		content.Items(el.End).Child(wrapper)
 	} else if outcome, ok := a.workflowMessageOutcome(e); ok {
-		content.Px(14).Child(a.workflowOutcomeCard(cx, e, outcome))
+		content.Child(a.workflowOutcomeCard(cx, e, outcome))
 	} else if e.kind == agentrun.KindMessage || e.kind == agentrun.KindError {
-		content.Px(14)
 		if index > 0 && rows[index-1].user {
 			content.Pt(26)
 		}
@@ -895,5 +899,5 @@ func (a *app) conversationScroll(cx *el.Context) el.Element {
 	jump := el.Div().ID("jump-latest").Role("button").Name("回到最新").Focusable(true).Size(el.Dp(36)).Rounded(18).Center().
 		Bg(theme.Surface).Border(1, seamColor).Shadow(theme.ElevationSm).CursorPointer().OnClick(a.scroller.ScrollToEnd).
 		Hover(func(s *el.Style) { s.Bg(theme.Subtle) }).FocusStyle(neutralFocus).Child(uiassets.Lucide(cx, "arrow-down", 20, theme.Text))
-	return area.Child(el.Div().Absolute().Left(0).Right(14).Bottom(a.conversationBottomInset()).Row().Justify(el.Center).Child(jump))
+	return area.Child(el.Div().Absolute().Left(0).Right(0).Bottom(a.conversationBottomInset()).Row().Justify(el.Center).Child(jump))
 }

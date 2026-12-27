@@ -99,7 +99,7 @@ func TestDesktopHeaderNativeDragHitRegion(t *testing.T) {
 			if action, ok := router.ActionAt(position); !ok || action != system.ActionMove {
 				t.Fatalf("title area does not produce native move action at %v: %v %v", position, action, ok)
 			}
-			for _, label := range []string{"最小化", "最大化", "关闭", "收起侧栏"} {
+			for _, label := range []string{"最小化", "最大化", "关闭", "收起侧栏", "搜索任务"} {
 				node, ok := alignmentButton(router.AppendSemantics(nil), label)
 				if !ok {
 					t.Fatal(label)

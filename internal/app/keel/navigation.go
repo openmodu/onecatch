@@ -78,6 +78,7 @@ type uiState struct {
 	History                         navigationHistory
 	Restoring                       bool
 	SearchPalette                   *kit.CommandView
+	SearchTip, PeekSearchTip        *kit.TooltipView
 	SearchCategory                  string
 	Filter                          string
 	Expanded, ShowAll               map[string]bool

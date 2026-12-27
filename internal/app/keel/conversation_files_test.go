@@ -286,3 +286,41 @@ func TestRenderFileChangeCards(t *testing.T) {
 		}
 	}
 }
+
+func TestConversationRowsAlignWithComposer(t *testing.T) {
+	for _, width := range []int{480, 909, 1200} {
+		for _, scale := range []int{1, 2} {
+			t.Run(fmt.Sprintf("%d/%dx", width, scale), func(t *testing.T) {
+				a := conversationFixture(t)
+				change := previewFileChange()
+				a.transcript = newTranscript()
+				a.transcript.items["user"] = &entry{key: "user", user: true, text: "hello"}
+				a.detail.Active = true
+				a.transcript.items["steps"] = &entry{key: "steps", step: "s1", stream: "steps", seq: 1, kind: agentrun.KindToolUse, text: `update_plan {"plan":[{"step":"Review layout","status":"completed"},{"step":"Check alignment","status":"in_progress"}]}`, at: time.Unix(1, 0)}
+				a.transcript.items["tool"] = &entry{key: "tool", step: "s1", stream: "tool", seq: 2, kind: agentrun.KindToolUse, text: "git status", at: time.Unix(2, 0)}
+				a.transcript.items["edit"] = &entry{key: "edit", step: "s1", seq: 3, kind: agentrun.KindFileChange, text: change.Path, changes: []agentrun.FileChange{change}, at: time.Unix(3, 0)}
+				a.syncMessages()
+				root := el.Root(el.ViewFunc(func(cx *el.Context) el.Element { return el.Div().WFull().HFull().Child(a.content(cx)) }))
+				router, frame, _ := alignmentRouter(root, width, 900, scale)
+				frame()
+				nodes := router.AppendSemantics(nil)
+				bubble, b := alignmentNode(nodes, "用户消息：hello", false)
+				diff, d := alignmentNode(nodes, "文件差异："+change.Path, false)
+				composer, c := alignmentNode(nodes, "消息输入框", false)
+				steps, ok := alignmentButton(nodes, "执行步骤 1/2 · Check alignment")
+				// All three regions sit inside 1dp borders. Allow a pixel of rounding on odd widths.
+				left, right := composer.Bounds.Min.X-scale, width*scale-composer.Bounds.Max.X-scale
+				if left-right > 1 || right-left > 1 || left < 24*scale || composer.Bounds.Dx() != min(width-48, 860)*scale-2*scale {
+					t.Errorf("unexpected composer gutters: left=%d right=%d", left, right)
+				}
+				if !ok || steps.Bounds.Min.X != composer.Bounds.Min.X || steps.Bounds.Max.X != composer.Bounds.Max.X {
+					t.Errorf("misaligned steps=%v composer=%v", steps.Bounds, composer.Bounds)
+				}
+				if !b || !d || !c || bubble.Bounds.Max.X != composer.Bounds.Max.X+scale ||
+					diff.Bounds.Min.X != composer.Bounds.Min.X || diff.Bounds.Max.X != composer.Bounds.Max.X {
+					t.Fatalf("misaligned bubble=%v diff=%v composer=%v", bubble.Bounds, diff.Bounds, composer.Bounds)
+				}
+			})
+		}
+	}
+}

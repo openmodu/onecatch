@@ -135,10 +135,13 @@ func (a *app) sidebarPanel(cx *el.Context, height float32, peek bool) el.Element
 	if len(pinned) > 0 {
 		sections = append(sections, section{title: "置顶", items: pinned})
 	}
-	addProject := el.ViewFunc(func(cx *el.Context) el.Element {
-		return iconAction(cx, "add-project", "新建项目", "plus", a.newProject, false)
+	projectActions := el.ViewFunc(func(cx *el.Context) el.Element {
+		return el.Div().Row().Items(el.Center).Gap(4).Child(
+			a.ui.Filters.Render(cx),
+			iconAction(cx, "add-project", "新建项目", "plus", a.newProject, false),
+		)
 	})
-	sections = append(sections, section{title: "项目", action: addProject, items: projects})
+	sections = append(sections, section{title: "项目", action: projectActions, items: projects})
 	// Keep the component pointer stable so el retains scroll/focus identity.
 	// Rebuild its data only when destinations change; normal frames retain its
 	// selection/expansion state.
@@ -242,9 +245,17 @@ func (a *app) sidebarSelect(id string) {
 }
 
 func (a *app) sidebarPanelHeader(cx *el.Context, peek bool) el.Element {
+	header := el.Div().Gap(8)
+	if !usesDesktopHeader(runtime.GOOS) {
+		header.Child(a.sidebarTitle(cx, peek, runtime.GOOS))
+	}
+	return header.Child(a.modeSwitcher(cx))
+}
+
+func (a *app) sidebarTitle(cx *el.Context, peek bool, platform string) el.Element {
 	title := el.Div().H(el.Dp(sidebarHeaderRowHeight))
-	toolbar := el.Div().Row().Items(el.Center).H(el.Dp(sidebarHeaderRowHeight)).WFull()
-	if runtime.GOOS == "darwin" {
+	toolbar := el.Div().Row().Items(el.Center).H(el.Dp(sidebarHeaderRowHeight)).WFull().Gap(4)
+	if platform == "darwin" {
 		inset := float32(0)
 		if peek {
 			inset = sidebarPeekInset
@@ -258,36 +269,32 @@ func (a *app) sidebarPanelHeader(cx *el.Context, peek bool) el.Element {
 	if peek {
 		id, label, icon = "peek-show-sidebar", "展开侧栏", "panel-left"
 	}
-	toolbar.Child(iconAction(cx, id, label, icon, a.toggleSidebar, false), dragArea(cx, el.Div().Grow().HFull()))
-	title.Child(toolbar)
-	header := el.Div().Gap(8)
-	if !usesDesktopHeader(runtime.GOOS) {
-		header.Child(title)
+	toolbar.Child(iconAction(cx, id, label, icon, a.toggleSidebar, false))
+	if a.ui.Preferences.Mode != "team" {
+		toolbar.Child(a.sidebarSearch(cx, platform, peek))
 	}
-	header.Child(a.modeSwitcher(cx))
-	if a.ui.Preferences.Mode == "team" {
-		return header
-	}
-	// Status filtering sits beside the search it narrows.
-	search := el.Div().Row().Items(el.Center).Gap(4).Child(a.sidebarSearch(cx), a.ui.Filters.Render(cx))
-	return header.Child(search)
+	toolbar.Child(dragArea(cx, el.Div().Grow().HFull()))
+	return title.Child(toolbar)
 }
 
-// sidebarSearch opens the shared search palette without filtering the sidebar.
-func (a *app) sidebarSearch(cx *el.Context) el.Element {
+func (a *app) sidebarSearch(cx *el.Context, platform string, peek bool) el.Element {
+	tip := &a.ui.SearchTip
+	id := "task-search-box"
+	if peek {
+		tip = &a.ui.PeekSearchTip
+		id = "peek-task-search-box"
+	}
+	if *tip == nil {
+		*tip = kit.WithTooltip(el.ViewFunc(func(cx *el.Context) el.Element {
+			return iconAction(cx, id, "搜索任务", "search", a.focusTaskSearch, false)
+		}), "").Placement(el.Bottom, el.Start)
+	}
 	shortcut := "Ctrl K"
-	if runtime.GOOS == "darwin" {
+	if platform == "darwin" {
 		shortcut = "⌘K"
 	}
-	inner := el.Div().ID("task-search-box").Name("搜索任务").Role("button").Focusable(true).
-		Row().Items(el.Center).Gap(7).WFull().H(el.Dp(32)).Px(9).Bg(theme.Surface).
-		CursorPointer().OnClick(a.focusTaskSearch).Hover(func(s *el.Style) { s.Bg(theme.SubtleHover) }).FocusStyle(neutralFocus).
-		Child(
-			uiassets.Lucide(cx, "search", 14, theme.Muted),
-			el.Text(uiText("搜索")).TextSize(12.5).TextColor(theme.Muted).Grow(),
-			el.Text(shortcut).Mono().TextSize(10).TextColor(theme.Muted).Bg(theme.Subtle).Rounded(4).Px(5).Py(1),
-		)
-	return el.Div().Grow().W(el.Dp(0)).P(1).Rounded(9).Bg(cardBorderColor).Child(inner.Rounded(8))
+	(*tip).SetText(uiText("搜索任务") + "  " + shortcut)
+	return (*tip).Render(cx)
 }
 
 func (a *app) sidebarTask(t domaintasks.Task) kit.SidebarItem {

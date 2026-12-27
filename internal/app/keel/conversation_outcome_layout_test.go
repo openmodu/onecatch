@@ -46,12 +46,12 @@ func TestWorkflowOutcomeSummaryWrapsInsideCard(t *testing.T) {
 					if !ok {
 						t.Fatal("missing summary")
 					}
-					// The message has 14dp horizontal padding and the result card
+					// The fixture has 20dp horizontal padding and the result card
 					// has another 16dp. Compare to an independently constrained
 					// document: a clipped semantic label alone cannot prove wrapping.
-					contentWidth := min(width-40, 920)
-					bodyWidth := contentWidth - 2*(14+16)
-					left := (width-contentWidth)/2 + 14 + 16
+					contentWidth := min(width-40, 860)
+					bodyWidth := contentWidth - 2*16
+					left := (width-contentWidth)/2 + 16
 					bodyBox := image.Rect(left*scale, 0, (left+bodyWidth)*scale, 4000*scale)
 					if actual.Bounds.Empty() || !actual.Bounds.In(bodyBox) {
 						t.Fatalf("summary outside card content: summary=%v content=%v", actual.Bounds, bodyBox)

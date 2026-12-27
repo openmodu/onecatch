@@ -51,7 +51,7 @@ func (a *app) syncParallelLanes() {
 				lane = &conversationLane{signatures: make(map[string]uint64), rendered: make(map[string]bool)}
 				lane.scroller = kit.MessageScroller(nil, 140, func(cx *el.Context, index int) el.Element {
 					lane.rendered[lane.entries[index].key] = true
-					return a.messageEntry(cx, lane.entries[index], -1)
+					return el.Div().WFull().Px(14).Child(a.messageEntry(cx, lane.entries[index], -1))
 				})
 				lane.root = el.Embed(el.ViewFunc(func(cx *el.Context) el.Element {
 					clear(lane.rendered)
@@ -122,7 +122,7 @@ func (a *app) selectParallelPage(row *entry, page int) {
 func (a *app) parallelPages(cx *el.Context, row *entry) el.Element {
 	page := a.parallelPage(row)
 	if row.kind == kindTimelineHeader {
-		header := el.Div().WFull().MaxW(el.Dp(920)).H(el.Dp(62)).NoShrink().Gap(6).Py(4)
+		header := el.Div().WFull().MaxW(el.Dp(conversationMaxWidth)).H(el.Dp(62)).NoShrink().Gap(6).Py(4)
 		if cell := row.columns[page]; cell != nil {
 			header.Child(el.Text(cell.stepLabel).TextSize(14).Bold().MaxLines(1), el.Text(cell.stepContext).TextSize(12).TextColor(theme.Muted).MaxLines(1))
 		}
@@ -131,7 +131,7 @@ func (a *app) parallelPages(cx *el.Context, row *entry) el.Element {
 	// Pages share a vertical baseline and expose a numbered strip on either
 	// side of the selected sheet. Keep every tab above the front sheet.
 	const offset = 36
-	deck := el.Div().WFull().MaxW(el.Dp(920)).H(el.Dp(parallelLaneHeight + offset)).NoShrink()
+	deck := el.Div().WFull().MaxW(el.Dp(conversationMaxWidth)).H(el.Dp(parallelLaneHeight + offset)).NoShrink()
 	sheet := func(i int) *el.DivEl {
 		return el.Div().Absolute().Top(0).Left(float32(i*offset)).Right(float32((len(row.columns)-1-i)*offset)).Bottom(0).
 			Rounded(10).Bg(theme.Subtle).Border(1, seamColor)
