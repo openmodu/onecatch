@@ -1,0 +1,157 @@
+package mobile
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/dyike/keel/gio/f32"
+	"github.com/dyike/keel/ui/el"
+	"github.com/dyike/keel/ui/kit"
+	"github.com/dyike/keel/ui/locale"
+	"github.com/dyike/keel/ui/window"
+	"github.com/openmodu/onecatch/internal/domain/workspaces"
+	"github.com/openmodu/onecatch/internal/service/mobile"
+	"github.com/openmodu/onecatch/internal/service/worker"
+	"github.com/openmodu/onecatch/internal/usecase/agentrun"
+)
+
+func TestPreview(t *testing.T) {
+	dir := os.Getenv("ONECATCH_PREVIEW")
+	if dir == "" {
+		t.Skip("set ONECATCH_PREVIEW to render mobile screens")
+	}
+	locale.Apply(locale.Chinese())
+	applyTheme(false)
+	a := &client{}
+	shot := func(page screen, name string) {
+		a.page = page
+		if err := window.Screenshot(el.Root(a), 390, 812, filepath.Join(dir, name+".png")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shot(pairing, "pair")
+	a.device = worker.Info{ID: "mac", Name: "MacBook Pro", BaseURL: "https://192.168.1.10:9232"}
+	a.devices = []worker.Info{a.device}
+	a.host = mobile.HostSnapshot{
+		Projects: []worker.WorkspaceMapping{
+			{ID: "onecatch", Name: "OneCatch"},
+			{ID: "keel", Name: "Keel"},
+		},
+		Runtimes: map[string]bool{"codex": true, "claude": true, "agy": true},
+	}
+	for i, title := range []string{"修复切换项目后对话丢失的问题", "为 Markdown 渲染添加回归测试", "更新桌面端的安装说明", "检查工作区的未提交变更"} {
+		a.host.Runs = append(a.host.Runs, mobile.RunView{
+			Title:       title,
+			WorkspaceID: []string{"onecatch", "keel"}[i%2],
+			Runtime:     []agentrun.Runtime{"codex", "claude", "agy", "claude"}[i],
+			Status:      []string{"running", "succeeded", "succeeded", "failed"}[i],
+			StartedAt:   time.Date(2026, 12, 27, 15-i, 28, 0, 0, time.Local),
+		})
+	}
+	shot(inbox, "tasks")
+	a.openCompose("onecatch")
+	a.harness = "codex"
+	a.model = "gpt-5.4"
+	a.reasoningEffort = "high"
+	a.worktreeMode = "new"
+	a.composeOpts = worker.ComposeOptions{
+		Runtime:       "codex",
+		DefaultModel:  "gpt-5.4",
+		DefaultEffort: "medium",
+		Models: []agentrun.HarnessModel{
+			{Model: "gpt-5.4", DisplayName: "GPT-5.4", Description: "旗舰编程与推理模型", Efforts: []string{"low", "medium", "high", "xhigh", "max"}},
+			{Model: "gpt-5.4-mini", DisplayName: "GPT-5.4 Mini", Description: "高速轻量模型", Efforts: []string{"low", "medium", "high"}},
+		},
+		Efforts:       []string{"low", "medium", "high", "xhigh", "max"},
+		IsGitRepo:     true,
+		CurrentBranch: "main",
+		Worktrees: []workspaces.Worktree{
+			{ContextID: "wt1", Branch: "main", Path: "/Users/demo/onecatch", Root: "/Users/demo/onecatch", Main: true},
+			{ContextID: "wt2", Branch: "onecatch/mobile-redesign", Path: "/Users/demo/.onecatch/worktrees/onecatch/task_1", Root: "/Users/demo/.onecatch/worktrees/onecatch/task_1"},
+		},
+		Branches: []workspaces.GitBranch{
+			{Name: "main", Current: true},
+			{Name: "feat/mobile-ui"},
+		},
+	}
+	shot(compose, "compose")
+	a.composePicker = composePickerWorktree
+	shot(compose, "compose_picker")
+	a.composePicker = composePickerNone
+	a.scroll = kit.MessageScroller(nil, 96, a.row)
+	a.run = a.host.Runs[0]
+	a.run.Status = "succeeded"
+	a.run.Prompt = "切换到另一个项目再切回来，对话就消失了。请帮我找一下原因。"
+	t0 := time.Date(2026, 12, 27, 15, 28, 0, 0, time.Local)
+	a.run.Events = []agentrun.Event{
+		{Kind: agentrun.KindToolUse, StreamID: "t0", At: t0, Text: `Read {"file_path":"/Users/demo/onecatch/internal/app/keel/conversation.go"}`},
+		{Kind: agentrun.KindToolResult, StreamID: "t0", At: t0.Add(time.Second), Text: "func (a *app) selectProject(id string) {\n\ta.saveConversationState()\n}"},
+		{Kind: agentrun.KindToolUse, StreamID: "t1", At: t0.Add(2 * time.Second), Text: `Bash {"command":"go test ./internal/app/keel -run TestSwitchProject","description":"运行项目切换回归测试"}`},
+		{Kind: agentrun.KindToolResult, StreamID: "t1", At: t0.Add(4 * time.Second), Text: "ok  \tgithub.com/openmodu/onecatch/internal/app/keel\t0.412s"},
+		{Kind: agentrun.KindMessage, At: t0.Add(5 * time.Second), Text: "### 排查结果\n\n我检查了 **conversation.go** 和 [sidebar.go](file:///tmp/sidebar.go)，问题出在切换项目时提前清空了 `a.messages`：\n\n- 切出项目前未保留当前 `conversationID`\n- 刷新列表回来后命中了空快照\n\n```go\nif prev := a.activeConversation(); prev != nil {\n    a.cache[prev.ID] = prev\n}\n```"},
+	}
+	a.run.Queued = []worker.QueuedInstruction{{ID: "q1", Text: "完成后顺便检查一下暗色模式的对比度"}}
+	a.setMessages()
+	shot(conversation, "chat")
+	a.openQueuedEdit("q1", a.run.Queued[0].Text)
+	shot(conversation, "chat_queued_edit")
+	a.closeQueuedEdit()
+	a.expanded = map[string]bool{"tools-0": true}
+	a.toolRowOpen = nil
+	a.toolRowToggled = nil
+	a.setMessages()
+	shot(conversation, "chat_tools")
+	a.toolRowOpen = map[string]bool{"2": true}
+	a.toolRowToggled = map[string]bool{"2": true}
+	shot(conversation, "chat_tools_open")
+	a.expanded = nil
+	a.toolRowOpen = nil
+	a.toolRowToggled = nil
+	a.setMessages()
+	// First render ensures m.doc.RenderedText() is populated, then highlight a slice in-place.
+	shot(conversation, "chat")
+	for i := range a.messages {
+		if a.messages[i].assistant && a.messages[i].doc != nil {
+			a.beginDocSelection(a.messages[i].key, a.messages[i].doc, f32.Point{}, false)
+			a.selection.start, a.selection.end = 6, 36
+			a.selection.activeCaret = 36
+			a.selection.applyDocHighlight()
+			break
+		}
+	}
+	shot(conversation, "chat_select")
+	// Second frame renders the floating pill at the recorded selViewRect coordinates.
+	shot(conversation, "chat_select")
+	a.selection.drag = 2
+	shot(conversation, "chat_select_loupe")
+	a.selection.clear()
+	a.selection.startAtStyled("prompt", a.run.Prompt, ui.bubbleInk, ui.bubbleSelBg, ui.bubbleHandle, bodySize, f32.Point{}, false)
+	a.selection.start, a.selection.end = 3, 12
+	shot(conversation, "chat_user_select")
+	shot(conversation, "chat_user_select")
+	a.selection.clear()
+	a.openRunMenu(a.host.Runs[1], false)
+	shot(inbox, "tasks_menu")
+	a.closeRunMenu()
+	shot(pairing, "pair_connected")
+
+	applyTheme(true)
+	a.dark = true
+	shot(inbox, "tasks_dark")
+	shot(conversation, "chat_dark")
+
+	// Render live AGY steps dock in both dark and light mode.
+	a.run.Status = "running"
+	a.run.Runtime = "agy"
+	a.run.Events = append(a.run.Events,
+		agentrun.Event{Kind: agentrun.KindToolUse, StreamID: "st1", At: t0.Add(6 * time.Second), Text: `Tool {"description":"Run update_steps","steps":[{"title":"统一气泡对比度与品牌色","status":"done"},{"title":"修复 AGY 执行步骤实时卡片","status":"in_progress"},{"title":"编译 APK 并在 Pixel 8 真机核验","status":"pending"}]}`},
+		agentrun.Event{Kind: agentrun.KindToolResult, StreamID: "st1", At: t0.Add(7 * time.Second), Text: "OK"},
+	)
+	a.setMessages()
+	shot(conversation, "chat_agy_steps_dark")
+	applyTheme(false)
+	a.dark = false
+	shot(conversation, "chat_agy_steps")
+}

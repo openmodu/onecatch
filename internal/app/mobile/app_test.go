@@ -1,0 +1,331 @@
+package mobile
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dyike/keel/gio/f32"
+
+	"github.com/dyike/keel/ui/el"
+	"github.com/dyike/keel/ui/kit"
+	"github.com/dyike/keel/ui/window"
+	"github.com/dyike/keel/ui/window/windowtest"
+	"github.com/openmodu/onecatch/internal/service/mobile"
+	"github.com/openmodu/onecatch/internal/service/worker"
+	"github.com/openmodu/onecatch/internal/usecase/agentrun"
+)
+
+func TestEndpoint(t *testing.T) {
+	for raw, want := range map[string]string{" 192.168.0.7 ": "https://192.168.0.7:9232", "https://host:1234/": "https://host:1234", "[::1]": "https://[::1]:9232"} {
+		if got, err := endpoint(raw); err != nil || got != want {
+			t.Errorf("%q gave %q %v", raw, got, err)
+		}
+	}
+	for _, raw := range []string{"", "http://host", "https://a:b@host", "host:9232/path", "host?token=secret"} {
+		if _, err := endpoint(raw); err == nil {
+			t.Errorf("accepted %q", raw)
+		}
+	}
+}
+
+func TestTranscriptWindowAndApproval(t *testing.T) {
+	p := &agentrun.PermissionRequest{ID: "one", Title: "run tests"}
+	r := mobile.RunView{Status: "running", Prompt: "prompt", EventsOffset: 3, Events: []agentrun.Event{{Kind: agentrun.KindPermissionRequest, Permission: p}}}
+	rows := transcript(r)
+	if len(rows) != 2 || rows[0].key != "earlier" || rows[1].permission != "one" {
+		t.Fatal(rows)
+	}
+	r.EventsOffset = 0
+	r.Events = append(r.Events, agentrun.Event{Kind: agentrun.KindPermissionResolved, Permission: p}, agentrun.Event{Kind: agentrun.KindMessage, Text: "done"})
+	r.Result = &agentrun.Result{FinalMessage: "done"}
+	rows = transcript(r)
+	if len(rows) != 2 || rows[0].body != "prompt" || rows[1].body != "done" {
+		t.Fatal(rows)
+	}
+}
+
+func TestNarrowScreenNavigation(t *testing.T) {
+	a := &client{page: inbox, device: worker.Info{Name: "Desktop"}, host: mobile.HostSnapshot{
+		Projects: []worker.WorkspaceMapping{{ID: "first"}, {ID: "second"}},
+		Runtimes: map[string]bool{"codex": true, "claude": true, "pi": false},
+	}}
+	ui := windowtest.New(t, window.Options{Width: 340, Height: 680, Content: el.Root(a)})
+	ui.Click("新建任务")
+	ui.Click("选择项目")
+	ui.Click("second")
+	ui.Click("选择 Agent")
+	ui.WantNot("pi")
+	ui.Click("codex")
+	ui.Click("选择思考等级")
+	ui.Click("高")
+	ui.Click("选择 Worktree 与分支")
+	ui.Click("新建 Worktree")
+	if a.harness != "codex" || a.project != "second" || a.reasoningEffort != "high" || a.worktreeMode != "new" {
+		t.Fatalf("selection project=%s harness=%s effort=%s wt=%s", a.project, a.harness, a.reasoningEffort, a.worktreeMode)
+	}
+	ui.Click("开始任务")
+	ui.Want("请填写任务内容")
+	ui.Click("返回")
+	ui.Click("切换电脑")
+	ui.Click("配对并连接")
+	ui.Want("请输入电脑上的 HTTPS 地址和端口")
+}
+
+func TestConversationToolDisclosure(t *testing.T) {
+	a := &client{page: conversation, expanded: map[string]bool{}, run: mobile.RunView{
+		ID: "run", Title: "检查构建", Status: "succeeded", Runtime: "codex", Prompt: "检查一下", Events: []agentrun.Event{
+			{Kind: agentrun.KindToolUse, Text: "go test"},
+			{Kind: agentrun.KindToolResult, Text: "large output"},
+			{Kind: agentrun.KindMessage, Text: "**测试通过**"},
+		}}}
+	a.scroll = kit.MessageScroller(nil, 88, a.row)
+	a.setMessages()
+	root := &mobileRoot{a, el.Root(a)}
+	if !root.FillsWindow() {
+		t.Fatal("mobile content must occupy the viewport")
+	}
+	ui := windowtest.New(t, window.Options{Width: 360, Height: 730, Content: root})
+	ui.WantNot("large output")
+	ui.Click("运行了 1 个工具")
+	ui.Want("large output")
+	doc := a.messages[len(a.messages)-1].doc
+	if doc == nil {
+		t.Fatal("assistant document missing")
+	}
+	a.run.Events[2].Text += "，继续检查"
+	a.setMessages()
+	ui.Want("large output")
+	if got := a.messages[len(a.messages)-1].doc; got != doc || got.Source() != a.run.Events[2].Text {
+		t.Fatal("refresh replaced or lost current reply")
+	}
+	ui.Click("运行了 1 个工具")
+	ui.WantNot("large output")
+}
+
+func TestDesktopArtifactsAndApprovalStaySeparate(t *testing.T) {
+	r := mobile.RunView{Status: "running", Events: []agentrun.Event{
+		{Kind: agentrun.KindToolUse, Text: "screenshot"},
+		{Kind: agentrun.KindMessage, Text: "![查看的图片](file:///tmp/demo.png)"},
+		{Kind: agentrun.KindPermissionRequest, Permission: &agentrun.PermissionRequest{ID: "request", Title: "check"}},
+		{Kind: agentrun.KindMessage, Text: "有结果了"},
+	}}
+	rows := transcript(r)
+	if len(rows) != 3 || len(rows[0].tools) != 2 || rows[1].permission != "request" || !rows[2].assistant {
+		t.Fatalf("unexpected group: %+v", rows)
+	}
+}
+
+func TestCleanDisplayTextAndTouchSelection(t *testing.T) {
+	got := cleanDisplayText("\x1b[32mPASS\x1b[0m\tpkg/foo\r\n✅\ufe0f ok")
+	if got != "PASS  pkg/foo\n✅ ok" {
+		t.Fatalf("cleanDisplayText = %q", got)
+	}
+	var sel touchSelectionState
+	sel.startAt("0", "hello world 你好世界", ui.ink, bodySize, f32.Point{}, false)
+	if sel.selectedText() != "hello world 你好世界" {
+		t.Fatalf("initial selected = %q", sel.selectedText())
+	}
+	sel.start, sel.end = 12, 6
+	if sel.selectedText() != "world " {
+		t.Fatalf("reversed range selected = %q", sel.selectedText())
+	}
+	sel.selectAll()
+	if sel.selectedText() != "hello world 你好世界" {
+		t.Fatalf("selectAll = %q", sel.selectedText())
+	}
+}
+
+func TestMarkdownInPlaceSelectionCopiesRenderedText(t *testing.T) {
+	md := "## 修复结果\n\n检查了 **view.go** 和 [conversation.go](file:///tmp/conversation.go)，没有问题。\n\n- 状态栏同步\n- 工具折叠"
+	a := &client{
+		page:     conversation,
+		expanded: map[string]bool{},
+		run: mobile.RunView{
+			ID: "run", Title: "选区测试", Status: "succeeded", Runtime: "codex",
+			Events: []agentrun.Event{{Kind: agentrun.KindMessage, Text: md}},
+		},
+	}
+	a.scroll = kit.MessageScroller(nil, 92, a.row)
+	a.setMessages()
+	ui := windowtest.New(t, window.Options{Width: 360, Height: 740, Content: &mobileRoot{a, el.Root(a)}})
+	ui.Want("修复结果")
+	doc := a.messages[0].doc
+	if doc == nil {
+		t.Fatal("expected markdown doc")
+	}
+	a.beginDocSelection(a.messages[0].key, doc, f32.Point{}, false)
+	ui.Want("复制")
+	ui.Want("全选")
+	got := a.selection.selectedText()
+	if got == "" {
+		t.Fatal("expected non-empty rendered selection text")
+	}
+	for _, rawMarker := range []string{"## ", "**", "](file://"} {
+		if strings.Contains(got, rawMarker) {
+			t.Fatalf("selection leaked raw markdown %q in %q", rawMarker, got)
+		}
+	}
+	if !strings.Contains(got, "view.go") || !strings.Contains(got, "conversation.go") {
+		t.Fatalf("expected rendered text content, got %q", got)
+	}
+	ui.Click("复制")
+	if a.selection.active {
+		t.Fatal("selection should clear after clicking 复制")
+	}
+}
+
+func TestMobileToolDisplayAndStepChecklist(t *testing.T) {
+	r := mobile.RunView{
+		Status: "succeeded",
+		Events: []agentrun.Event{
+			{Kind: agentrun.KindToolUse, StreamID: "s0", Text: `update_steps {"steps":[{"title":"检查样式","status":"done"},{"title":"真机验证","status":"in_progress"}]}`},
+			{Kind: agentrun.KindToolResult, StreamID: "s0", Text: "OK"},
+			{Kind: agentrun.KindToolUse, StreamID: "s1", Text: `Bash {"command":"go test ./internal/app/mobile","description":"运行移动端测试"}`},
+			{Kind: agentrun.KindToolResult, StreamID: "s1", Text: "PASS"},
+			{Kind: agentrun.KindToolUse, StreamID: "s2", Text: `Read {"file_path":"/home/user/workspace/project/internal/app/mobile/view.go"}`},
+			{Kind: agentrun.KindToolResult, StreamID: "s2", Text: "package mobile"},
+		},
+	}
+	rows := transcript(r)
+	if len(rows) != 1 || len(rows[0].steps) != 2 || len(rows[0].tools) != 2 {
+		t.Fatalf("unexpected transcript rows: %+v", rows)
+	}
+	t0, _, icon0 := mobileToolDisplay(rows[0].tools[0])
+	if t0 != "执行命令 · 运行移动端测试" || icon0 != "square-terminal" {
+		t.Fatalf("bash toolDisplay = %q %q", t0, icon0)
+	}
+	if len(rows[0].tools[0].details) != 1 || rows[0].tools[0].details[0].text != "PASS" {
+		t.Fatalf("bash tool result not paired: %+v", rows[0].tools[0].details)
+	}
+	t1, _, icon1 := mobileToolDisplay(rows[0].tools[1])
+	if t1 != "读取文件 · …/app/mobile/view.go" || icon1 != "book-open" {
+		t.Fatalf("read toolDisplay = %q %q", t1, icon1)
+	}
+}
+
+func TestAgyLiveStepsDockAndDeduplication(t *testing.T) {
+	a := &client{
+		page:     conversation,
+		expanded: map[string]bool{},
+		run: mobile.RunView{
+			ID: "agy-run", Title: "AGY 排查", Status: "running", Runtime: "agy", Prompt: "排查移动端问题",
+			Events: []agentrun.Event{
+				{Kind: agentrun.KindToolUse, Text: `Tool {"description":"Run update_steps","steps":[{"title":"检查日志","status":"in_progress"},{"title":"验证修复","status":"pending"}]}`},
+				{Kind: agentrun.KindToolResult, Text: "OK"},
+				{Kind: agentrun.KindMessage, Text: "我先检查一下日志。"},
+				{Kind: agentrun.KindToolUse, Text: `Tool {"description":"Run update_steps","steps":[{"title":"检查日志","status":"done"},{"title":"验证修复","status":"in_progress"}]}`},
+				{Kind: agentrun.KindToolResult, Text: "OK"},
+				{Kind: agentrun.KindToolUse, StreamID: "c1", Text: `Read {"file_path":"internal/app/mobile/conversation.go"}`},
+				{Kind: agentrun.KindToolResult, StreamID: "c1", Text: "package mobile"},
+			},
+			Queued: []worker.QueuedInstruction{{ID: "q1", Text: "顺便看下暗色模式"}},
+		},
+	}
+	a.scroll = kit.MessageScroller(nil, 92, a.row)
+	a.setMessages()
+
+	stepsGroups := 0
+	for _, m := range a.messages {
+		if len(m.steps) > 0 {
+			stepsGroups++
+		}
+		for _, tool := range m.tools {
+			if tool.kind == agentrun.KindToolResult && tool.body == "OK" {
+				t.Fatalf("update_steps OK result leaked into tools: %+v", tool)
+			}
+		}
+	}
+	if stepsGroups != 1 {
+		t.Fatalf("expected 1 deduplicated step checklist in turn, got %d", stepsGroups)
+	}
+
+	ui := windowtest.New(t, window.Options{Width: 390, Height: 812, Content: &mobileRoot{a, el.Root(a)}})
+	ui.Want("执行步骤 1/2 · 验证修复")
+	ui.Want("检查日志")
+	ui.Want("验证修复")
+	ui.Click("执行步骤 1/2 · 验证修复")
+	ui.WantNot("检查日志")
+	ui.Click("执行步骤 1/2 · 验证修复")
+	ui.Want("检查日志")
+
+	a.run.Status = "succeeded"
+	a.setMessages()
+	ui.WantNot("执行步骤 1/2 · 验证修复")
+}
+
+func TestRunMenuRenameAndDeleteFlow(t *testing.T) {
+	a := &client{
+		page:   inbox,
+		device: worker.Info{Name: "Desktop"},
+		host: mobile.HostSnapshot{
+			Projects: []worker.WorkspaceMapping{{ID: "p1", Name: "OneCatch"}},
+			Runs: []mobile.RunView{
+				{ID: "r1", ConversationID: "c1", WorkspaceID: "p1", Title: "旧标题", Status: "succeeded", Runtime: "codex"},
+			},
+		},
+	}
+	ui := windowtest.New(t, window.Options{Width: 360, Height: 740, Content: el.Root(a)})
+	ui.Click("更多操作 旧标题")
+	ui.Want("编辑标题")
+	ui.Want("删除会话")
+	ui.Click("编辑标题")
+	ui.Want("编辑会话标题")
+	ui.Click("取消")
+	ui.Click("删除会话")
+	ui.Want("确认删除")
+}
+
+func TestQueuedMessageEditSheetFlow(t *testing.T) {
+	a := &client{
+		page: conversation,
+		run: mobile.RunView{
+			ID: "r1", Title: "排查问题", Status: "running", Runtime: "codex",
+			Prompt: "先看看日志",
+			Queued: []worker.QueuedInstruction{{ID: "q1", Text: "顺便跑一下回归测试"}},
+		},
+	}
+	a.scroll = kit.MessageScroller(nil, 92, a.row)
+	a.setMessages()
+	ui := windowtest.New(t, window.Options{Width: 360, Height: 740, Content: el.Root(a)})
+	ui.Want("顺便跑一下回归测试")
+	ui.Click("编辑待发送消息")
+	ui.Want("编辑待发送消息")
+	ui.Want("保存修改")
+	ui.Want("撤回消息")
+	if a.queuedEdit.id != "q1" || a.queuedEdit.draft != "顺便跑一下回归测试" {
+		t.Fatalf("queuedEdit = %+v", a.queuedEdit)
+	}
+	ui.Click("取消")
+	if a.queuedEdit.open {
+		t.Fatal("queuedEdit should close on cancel")
+	}
+}
+
+func TestProjectAndSessionActivityOrdering(t *testing.T) {
+	t0 := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	a := &client{
+		host: mobile.HostSnapshot{
+			Projects: []worker.WorkspaceMapping{
+				{ID: "alpha", Name: "Alpha"},
+				{ID: "beta", Name: "Beta"},
+			},
+			Runs: []mobile.RunView{
+				{ID: "a1", WorkspaceID: "alpha", StartedAt: t0.Add(2 * time.Hour), UpdatedAt: t0.Add(2 * time.Hour)},
+				{ID: "b1", WorkspaceID: "beta", StartedAt: t0.Add(1 * time.Hour), UpdatedAt: t0.Add(4 * time.Hour)},
+				{ID: "b2", WorkspaceID: "beta", StartedAt: t0.Add(3 * time.Hour), UpdatedAt: t0.Add(3 * time.Hour)},
+			},
+		},
+	}
+	groups := a.projectGroups()
+	if len(groups) != 2 || groups[0].id != "beta" || groups[1].id != "alpha" {
+		t.Fatalf("groups order = %+v", groups)
+	}
+	if len(groups[0].runs) != 2 || groups[0].runs[0].ID != "b1" || groups[0].runs[1].ID != "b2" {
+		t.Fatalf("beta runs order = %+v", groups[0].runs)
+	}
+	ordered := a.orderedProjects()
+	if len(ordered) != 2 || ordered[0].ID != "beta" || ordered[1].ID != "alpha" {
+		t.Fatalf("orderedProjects = %+v", ordered)
+	}
+}

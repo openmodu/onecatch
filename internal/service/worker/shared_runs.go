@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	domaintasks "github.com/openmodu/onecatch/internal/domain/tasks"
+	domainworkspaces "github.com/openmodu/onecatch/internal/domain/workspaces"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
 
@@ -66,6 +67,31 @@ type SharedRunInput struct {
 	Model           string `json:"model,omitempty"`
 	ReasoningEffort string `json:"reasoningEffort,omitempty"`
 	ServiceTier     string `json:"serviceTier,omitempty"`
+	WorktreeMode    string `json:"worktreeMode,omitempty"`
+	WorktreeID      string `json:"worktreeId,omitempty"`
+	Branch          string `json:"branch,omitempty"`
+}
+
+// ComposeOptions advertises the desktop host's live models, reasoning/thinking
+// levels, worktrees, and git branches for a project + runtime pair so mobile
+// can offer the same composer pickers as desktop.
+type ComposeOptions struct {
+	Runtime       string                       `json:"runtime,omitempty"`
+	DefaultModel  string                       `json:"defaultModel,omitempty"`
+	DefaultEffort string                       `json:"defaultEffort,omitempty"`
+	Models        []agentrun.HarnessModel      `json:"models,omitempty"`
+	Efforts       []string                     `json:"efforts,omitempty"`
+	AutoWorktree  bool                         `json:"autoWorktree,omitempty"`
+	IsGitRepo     bool                         `json:"isGitRepo,omitempty"`
+	CurrentBranch string                       `json:"currentBranch,omitempty"`
+	Worktrees     []domainworkspaces.Worktree  `json:"worktrees,omitempty"`
+	Branches      []domainworkspaces.GitBranch `json:"branches,omitempty"`
+}
+
+// SharedComposeProvider is an optional extension implemented by hosts that can
+// advertise live compose pickers (models, thinking levels, worktrees, branches).
+type SharedComposeProvider interface {
+	ComposeOptions(ctx context.Context, workspaceID, runtime string) (ComposeOptions, error)
 }
 
 type SharedRunPage struct {
@@ -146,9 +172,10 @@ type SharedRuns interface {
 	Rename(ctx context.Context, conversationID, title string) error
 	Remove(ctx context.Context, conversationID string) error
 	// Queue holds a message until the running turn ends, the way the desktop
-	// composer does; Dequeue takes one back out. Both answer with the queue as
-	// it now stands, so a caller never has to ask again to redraw it.
+	// composer does; EditQueued updates a pending item in place and Dequeue
+	// takes one back out. All answer with the queue as it now stands.
 	Queue(ctx context.Context, runID, prompt string) ([]QueuedInstruction, error)
+	EditQueued(ctx context.Context, runID, instructionID, prompt string) ([]QueuedInstruction, error)
 	Dequeue(ctx context.Context, runID, instructionID string) ([]QueuedInstruction, error)
 	// Usage reports each runtime's account quota and recent daily activity, so
 	// the phone can show the same board the desktop does. A runtime the host
@@ -187,6 +214,11 @@ func (s *Server) sharedRunsHandler(w http.ResponseWriter, r *http.Request) {
 		var input QueuedPrompt
 		if err = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&input); err == nil {
 			value, err = s.sharedRuns.Queue(r.Context(), id, input.Prompt)
+		}
+	case strings.Contains(r.URL.Path, "/queue/") && r.Method == http.MethodPatch:
+		var input QueuedPrompt
+		if err = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&input); err == nil {
+			value, err = s.sharedRuns.EditQueued(r.Context(), id, r.PathValue("instructionID"), input.Prompt)
 		}
 	case strings.Contains(r.URL.Path, "/queue/"):
 		value, err = s.sharedRuns.Dequeue(r.Context(), id, r.PathValue("instructionID"))
@@ -294,6 +326,12 @@ func (c *Client) QueueSharedFollowUp(ctx context.Context, config Config, id, pro
 	return queued, err
 }
 
+func (c *Client) EditSharedQueued(ctx context.Context, config Config, id, instructionID, prompt string) ([]QueuedInstruction, error) {
+	queued := []QueuedInstruction{}
+	err := c.do(ctx, config, http.MethodPatch, "/v1/shared-runs/"+url.PathEscape(id)+"/queue/"+url.PathEscape(instructionID), QueuedPrompt{Prompt: prompt}, &queued)
+	return queued, err
+}
+
 func (c *Client) RemoveSharedQueued(ctx context.Context, config Config, id, instructionID string) ([]QueuedInstruction, error) {
 	queued := []QueuedInstruction{}
 	err := c.do(ctx, config, http.MethodDelete, "/v1/shared-runs/"+url.PathEscape(id)+"/queue/"+url.PathEscape(instructionID), nil, &queued)
@@ -305,6 +343,38 @@ func (c *Client) InterruptSharedRun(ctx context.Context, config Config, id strin
 }
 func (c *Client) RespondSharedPermission(ctx context.Context, config Config, id, requestID, decision string) error {
 	return c.do(ctx, config, http.MethodPost, "/v1/shared-runs/"+url.PathEscape(id)+"/permissions/"+url.PathEscape(requestID), PermissionResponse{Decision: decision}, nil)
+}
+
+func (s *Server) sharedCompose(w http.ResponseWriter, r *http.Request) {
+	provider, ok := s.sharedRuns.(SharedComposeProvider)
+	if !ok || provider == nil {
+		writeError(w, http.StatusNotImplemented, "worker_unsupported", "this worker does not expose compose options")
+		return
+	}
+	query := r.URL.Query()
+	opts, err := provider.ComposeOptions(r.Context(), strings.TrimSpace(query.Get("workspaceId")), strings.TrimSpace(query.Get("runtime")))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "compose_options_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, opts)
+}
+
+func (c *Client) SharedComposeOptions(ctx context.Context, config Config, workspaceID, runtime string) (ComposeOptions, error) {
+	var opts ComposeOptions
+	query := url.Values{}
+	if workspaceID != "" {
+		query.Set("workspaceId", workspaceID)
+	}
+	if runtime != "" {
+		query.Set("runtime", runtime)
+	}
+	path := "/v1/shared-compose"
+	if len(query) > 0 {
+		path += "?" + query.Encode()
+	}
+	err := c.do(ctx, config, http.MethodGet, path, nil, &opts)
+	return opts, err
 }
 
 func (c *Client) ImportSharedRun(ctx context.Context, config Config, input SharedRun) (SharedRun, error) {

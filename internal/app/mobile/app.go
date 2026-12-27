@@ -1,0 +1,687 @@
+// Package mobile is the Keel client for paired OneCatch desktops.
+package mobile
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net"
+	"net/url"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/dyike/keel/gio/io/key"
+	"github.com/dyike/keel/ui/core"
+	"github.com/dyike/keel/ui/el"
+	"github.com/dyike/keel/ui/kit"
+	"github.com/dyike/keel/ui/locale"
+	"github.com/dyike/keel/ui/markdown"
+	"github.com/dyike/keel/ui/window"
+	"github.com/openmodu/onecatch/internal/domain/harnesses"
+	"github.com/openmodu/onecatch/internal/platform/landiscovery"
+	"github.com/openmodu/onecatch/internal/service/mobile"
+	"github.com/openmodu/onecatch/internal/service/worker"
+)
+
+type screen int
+
+const (
+	pairing screen = iota
+	inbox
+	compose
+	conversation
+)
+
+type runMenuMode int
+
+const (
+	runMenuActions runMenuMode = iota
+	runMenuRename
+	runMenuConfirmDelete
+)
+
+type runMenuState struct {
+	open       bool
+	run        mobile.RunView
+	mode       runMenuMode
+	titleDraft string
+	fromDetail bool
+}
+
+type queuedEditState struct {
+	open  bool
+	id    string
+	draft string
+}
+
+type composePickerKind int
+
+const (
+	composePickerNone composePickerKind = iota
+	composePickerProject
+	composePickerAgent
+	composePickerModel
+	composePickerEffort
+	composePickerWorktree
+)
+
+type client struct {
+	service                 *mobile.Service
+	win                     *window.Window
+	nearby                  []landiscovery.Candidate
+	searching               bool
+	page                    screen
+	devices                 []worker.Info
+	device                  worker.Info
+	host                    mobile.HostSnapshot
+	address, code, problem  string
+	busy, confirmStop       bool
+	stale, dark             bool
+	project, harness, draft string
+	model, reasoningEffort  string
+	worktreeMode            string
+	worktreeID              string
+	worktreeBranch          string
+	composeOpts             worker.ComposeOptions
+	composeLoading          bool
+	composeReqGen           uint64
+	composePicker           composePickerKind
+	customModelDraft        string
+	collapsedProjects       map[string]bool
+	pairInputFocused        bool
+	pairScrollSeq           int
+	lastViewportH           int
+	run                     mobile.RunView
+	messages                []message
+	expanded                map[string]bool
+	toolRowOpen             map[string]bool
+	toolRowToggled          map[string]bool
+	liveStepsCollapsed      map[string]bool
+	fullTools               map[string]bool
+	toolDocs                map[string]*markdown.Doc
+	pressers                map[string]*longPressRecognizer
+	taps                    map[string]*reliableTapState
+	dismissSel              dismissTapRecognizer
+	selection               touchSelectionState
+	runMenu                 runMenuState
+	queuedEdit              queuedEditState
+	toast                   string
+	toastTimer              *time.Timer
+	opening                 bool
+	scroll                  *kit.MessageScrollerView
+	poll                    *time.Timer
+	generation              uint64
+}
+
+func Run(root string) {
+	s, err := mobile.NewService(root)
+	if err != nil {
+		log.Fatal(err)
+	}
+	locale.Apply(locale.Chinese())
+	loadMobileFonts()
+	el.SetScrollbarDefault(el.ScrollbarHover)
+	dark := window.SystemAppearance() == window.AppearanceDark
+	applyTheme(dark)
+	a := &client{service: s, dark: dark}
+	a.devices, err = s.ListWorkers(context.Background())
+	if err != nil {
+		a.problem = "无法读取已配对的电脑"
+	}
+	if len(a.devices) > 0 {
+		a.selectHost(a.devices[0])
+	}
+	a.win = window.Open(window.Options{Title: "OneCatch", Width: 390, Height: 820, Content: &mobileRoot{a, el.Root(a)}})
+	syncSystemBars(a.win, ui.canvas)
+	window.MainWithOptions(window.MainOptions{OnQuit: s.Close})
+}
+
+// Register Android Back only inside a detail screen. At the top level
+// leave it to the OS, including its normal background/resume behavior.
+type mobileRoot struct {
+	client *client
+	*el.RootWidget
+}
+
+func (m *mobileRoot) Layout(gtx core.C) core.D {
+	a := m.client
+	if a.composePicker != composePickerNone || a.queuedEdit.open || a.runMenu.open || a.selection.active || a.page == conversation || a.page == compose || a.page == pairing && a.device.ID != "" {
+		if ev, ok := gtx.Event(key.Filter{Name: key.NameBack}); ok {
+			if k, ok := ev.(key.Event); ok && k.State == key.Press {
+				core.Call(gtx, func() {
+					if a.composePicker != composePickerNone {
+						a.composePicker = composePickerNone
+						return
+					}
+					if a.queuedEdit.open {
+						a.closeQueuedEdit()
+						return
+					}
+					if a.runMenu.open {
+						a.closeRunMenu()
+						return
+					}
+					if a.selection.active {
+						a.selection.clear()
+						return
+					}
+					if a.confirmStop {
+						a.confirmStop = false
+						return
+					}
+					if a.page == conversation {
+						a.back()
+					} else if !a.busy {
+						a.navigate(inbox)
+					}
+				})
+			}
+		}
+	}
+	return m.RootWidget.Layout(gtx)
+}
+
+// Work returns a commit that runs under Keel's frame lock. Capture all input
+// before starting the goroutine. A navigation invalidates outstanding reads.
+type commit func()
+
+func (a *client) request(work func(context.Context) (commit, error)) {
+	if a.busy {
+		return
+	}
+	a.stopPoll()
+	a.busy = true
+	a.problem = ""
+	generation := a.generation
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		apply, err := work(ctx)
+		core.UpdateIf(func() bool {
+			if a.generation != generation {
+				return false
+			}
+			a.busy = false
+			if apply != nil {
+				apply()
+			}
+			if err != nil {
+				a.problem = err.Error()
+			}
+			return true
+		})
+	}()
+}
+
+func (a *client) stopPoll() {
+	a.generation++
+	if a.poll != nil {
+		a.poll.Stop()
+		a.poll = nil
+	}
+}
+
+func (a *client) navigate(p screen) {
+	a.stopPoll()
+	a.page = p
+	a.busy = false
+	a.problem = ""
+	a.confirmStop = false
+	a.stale = false
+	a.draft = ""
+	a.composePicker = composePickerNone
+	a.closeRunMenu()
+	a.closeQueuedEdit()
+	a.selection.clear()
+	if p != conversation {
+		a.scroll = nil
+		a.run = mobile.RunView{}
+		a.messages = nil
+		a.expanded = nil
+		a.toolRowOpen = nil
+		a.toolRowToggled = nil
+		a.liveStepsCollapsed = nil
+		a.fullTools = nil
+		a.toolDocs = nil
+		a.pressers = nil
+		a.opening = false
+	}
+}
+
+func endpoint(input string) (string, error) {
+	raw := strings.TrimSpace(input)
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.Trim(u.Path, "/") != "" || u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("请输入电脑上的 HTTPS 地址和端口")
+	}
+	if u.Port() == "" {
+		u.Host = net.JoinHostPort(u.Hostname(), "9232")
+	}
+	return "https://" + u.Host, nil
+}
+
+func (a *client) discover() {
+	if a.busy {
+		return
+	}
+	a.searching = true
+	a.nearby = nil
+	a.request(func(ctx context.Context) (commit, error) {
+		found, err := landiscovery.Browse(ctx)
+		if err != nil || len(found) == 0 {
+			err = errors.New("未发现电脑，请手动输入地址")
+		}
+		return func() { a.searching = false; a.nearby = found }, err
+	})
+}
+
+func (a *client) pair() {
+	if a.busy {
+		return
+	}
+	addr, err := endpoint(a.address)
+	if err != nil {
+		a.problem = err.Error()
+		return
+	}
+	code := strings.TrimSpace(a.code)
+	if code == "" {
+		a.problem = "请输入电脑上显示的配对码"
+		return
+	}
+	a.request(func(ctx context.Context) (commit, error) {
+		device, err := a.service.PairWorker(ctx, addr, code)
+		if err != nil {
+			return nil, errors.New("配对失败，请检查地址、网络和配对码是否有效")
+		}
+		return func() {
+			a.code, a.address = "", ""
+			a.nearby = nil
+			a.devices = slices.DeleteFunc(a.devices, func(d worker.Info) bool { return d.ID == device.ID })
+			a.devices = append(a.devices, device)
+			a.selectHost(device)
+		}, nil
+	})
+}
+
+func (a *client) selectHost(device worker.Info) {
+	a.navigate(inbox)
+	a.device = device
+	a.host = mobile.HostSnapshot{}
+	a.refresh()
+}
+
+func (a *client) refresh() {
+	id := a.device.ID
+	a.request(func(ctx context.Context) (commit, error) {
+		host, err := a.service.RefreshHost(ctx, id)
+		if err != nil {
+			err = errors.New("同步失败，当前仅显示缓存。请检查电脑连接后重试")
+		}
+		return func() { a.host = host }, err
+	})
+}
+
+func (a *client) back() {
+	a.navigate(inbox)
+	a.refresh()
+}
+
+func (a *client) toggleTheme() {
+	a.dark = !a.dark
+	applyTheme(a.dark)
+	syncSystemBars(a.win, ui.canvas)
+}
+
+func (a *client) open(run mobile.RunView) {
+	a.navigate(conversation)
+	a.scroll = kit.MessageScroller(nil, 92, a.row).LatestButton(true).LatestLabel("回到底部")
+	a.expanded = make(map[string]bool)
+	a.opening = true
+	a.messages = nil
+	a.run = run
+	a.read(false)
+}
+
+func (a *client) read(earlier bool) {
+	id := a.run.ID
+	a.request(func(context.Context) (commit, error) {
+		load := a.service.GetRun
+		if earlier {
+			load = a.service.LoadEarlierRun
+		}
+		view, err := load(id)
+		if err != nil {
+			return func() {
+				a.stale = true
+				a.opening = false
+				if view.ID == id && view.WorkerID == a.device.ID {
+					a.run = view
+					a.setMessages()
+				}
+			}, errors.New("读取失败，内容可能已过期，请刷新重试")
+		}
+		return func() { a.show(view) }, nil
+	})
+}
+
+func (a *client) show(view mobile.RunView) {
+	a.stale = false
+	a.run = view
+	a.setMessages()
+	if a.opening {
+		a.opening = false
+		a.scroll.ScrollToEnd()
+	}
+	if view.Status != "running" {
+		return
+	}
+	generation, id := a.generation, view.ID
+	// Only one request in flight. An unchanged snapshot does not wake the UI.
+	a.poll = time.AfterFunc(3*time.Second, func() {
+		fresh, err := a.service.GetRun(id)
+		core.UpdateIf(func() bool {
+			if generation != a.generation {
+				return false
+			}
+			if err != nil {
+				a.stale = true
+				a.problem = "同步中断，请刷新重试"
+				return true
+			}
+			if reflect.DeepEqual(a.run, fresh) {
+				a.poll.Reset(3 * time.Second)
+				return false
+			}
+			a.show(fresh)
+			return true
+		})
+	})
+}
+
+func (a *client) send() {
+	if a.busy {
+		return
+	}
+	prompt := strings.TrimSpace(a.draft)
+	if prompt == "" {
+		a.problem = "请填写任务内容"
+		return
+	}
+	input := mobile.StartRunInput{
+		WorkerID:        a.device.ID,
+		WorkspaceID:     a.project,
+		Runtime:         a.harness,
+		Prompt:          prompt,
+		Model:           strings.TrimSpace(a.model),
+		ReasoningEffort: strings.TrimSpace(a.reasoningEffort),
+		WorktreeMode:    strings.TrimSpace(a.worktreeMode),
+		WorktreeID:      strings.TrimSpace(a.worktreeID),
+		Branch:          strings.TrimSpace(a.worktreeBranch),
+	}
+	if a.page == conversation {
+		run := a.run
+		if run.Status == "running" {
+			a.request(func(context.Context) (commit, error) {
+				queue, err := a.service.QueueFollowUp(run.ID, prompt)
+				if err != nil {
+					return func() { a.stale = true }, errors.New("未能确认入队，请刷新后检查待发消息")
+				}
+				return func() {
+					a.draft = ""
+					run.Queued = queue
+					a.show(run)
+					a.scroll.ScrollToEnd()
+				}, nil
+			})
+			return
+		}
+		input.ConversationID = run.ConversationID
+		input.Runtime = string(run.Runtime)
+		input.WorkspaceID = run.WorkspaceID
+		input.Model = ""
+		input.ReasoningEffort = ""
+		input.WorktreeMode = ""
+		input.WorktreeID = ""
+		input.Branch = ""
+	}
+	a.request(func(ctx context.Context) (commit, error) {
+		view, err := a.service.StartRun(ctx, input)
+		if err != nil {
+			return nil, errors.New("未能确认任务启动，请刷新任务列表并检查电脑上的 Agent")
+		}
+		return func() { a.open(view) }, nil
+	})
+}
+
+func (a *client) openCompose(defaultProject string) {
+	a.navigate(compose)
+	a.project = defaultProject
+	a.harness = ""
+	if names := a.runtimes(); len(names) > 0 {
+		a.harness = names[0]
+	}
+	a.model = ""
+	a.reasoningEffort = ""
+	a.worktreeMode = ""
+	a.worktreeID = ""
+	a.worktreeBranch = ""
+	a.customModelDraft = ""
+	a.composePicker = composePickerNone
+	a.loadComposeOptions()
+}
+
+func (a *client) loadComposeOptions() {
+	// Populate immediate built-in thinking/effort levels from the harness catalog
+	// while live models, worktrees, and branches load from the paired desktop.
+	a.composeOpts = worker.ComposeOptions{Runtime: a.harness}
+	if cap, ok := harnesses.Find(a.harness); ok {
+		a.composeOpts.Efforts = append([]string(nil), cap.Efforts...)
+	}
+	if a.service == nil || a.device.ID == "" || a.project == "" {
+		a.composeLoading = false
+		return
+	}
+	a.composeReqGen++
+	gen := a.composeReqGen
+	workerID, projectID, runtimeID := a.device.ID, a.project, a.harness
+	a.composeLoading = true
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		opts, err := a.service.ComposeOptions(ctx, workerID, projectID, runtimeID)
+		core.UpdateIf(func() bool {
+			if a.composeReqGen != gen || a.page != compose {
+				return false
+			}
+			a.composeLoading = false
+			if err == nil {
+				a.composeOpts = opts
+				if a.reasoningEffort != "" && !slices.Contains(a.availableComposeEfforts(), a.reasoningEffort) {
+					a.reasoningEffort = ""
+				}
+			}
+			return true
+		})
+	}()
+}
+
+func (a *client) control(request, decision string) {
+	id := a.run.ID
+	a.request(func(ctx context.Context) (commit, error) {
+		var err error
+		if request == "" {
+			err = a.service.InterruptRun(ctx, id)
+		} else {
+			err = a.service.RespondPermission(ctx, mobile.PermissionDecisionInput{RunID: id, RequestID: request, Decision: decision})
+		}
+		if err != nil {
+			return func() { a.stale = true }, errors.New("操作未确认，请刷新检查任务状态")
+		}
+		return func() { a.confirmStop = false; a.read(false) }, nil
+	})
+}
+
+func (a *client) showToast(msg string) {
+	a.toast = msg
+	if a.toastTimer != nil {
+		a.toastTimer.Stop()
+	}
+	a.toastTimer = time.AfterFunc(1600*time.Millisecond, func() {
+		core.UpdateIf(func() bool {
+			if a.toast != msg {
+				return false
+			}
+			a.toast = ""
+			return true
+		})
+	})
+}
+
+func (a *client) openRunMenu(run mobile.RunView, fromDetail bool) {
+	a.selection.clear()
+	a.runMenu = runMenuState{
+		open:       true,
+		run:        run,
+		mode:       runMenuActions,
+		titleDraft: title(run),
+		fromDetail: fromDetail,
+	}
+}
+
+func (a *client) closeRunMenu() {
+	a.runMenu = runMenuState{}
+}
+
+func conversationKey(r mobile.RunView) string {
+	if s := strings.TrimSpace(r.ConversationID); s != "" {
+		return s
+	}
+	return strings.TrimSpace(r.ID)
+}
+
+func (a *client) renameConversation() {
+	if a.busy {
+		return
+	}
+	newTitle := strings.TrimSpace(a.runMenu.titleDraft)
+	if newTitle == "" {
+		a.problem = "会话标题不能为空"
+		return
+	}
+	if len([]rune(newTitle)) > 160 {
+		a.problem = "会话标题不能超过 160 个字"
+		return
+	}
+	target := a.runMenu.run
+	convID := conversationKey(target)
+	a.request(func(ctx context.Context) (commit, error) {
+		if err := a.service.RenameConversation(ctx, convID, newTitle); err != nil {
+			return nil, errors.New("修改标题失败，请检查电脑连接后重试")
+		}
+		return func() {
+			for i := range a.host.Runs {
+				if conversationKey(a.host.Runs[i]) == convID || a.host.Runs[i].ID == target.ID {
+					a.host.Runs[i].Title = newTitle
+				}
+			}
+			if a.page == conversation && (conversationKey(a.run) == convID || a.run.ID == target.ID) {
+				a.run.Title = newTitle
+			}
+			a.closeRunMenu()
+			a.showToast("已更新会话标题")
+		}, nil
+	})
+}
+
+func (a *client) deleteConversation() {
+	if a.busy {
+		return
+	}
+	target := a.runMenu.run
+	if target.Status == "running" {
+		a.problem = "运行中的会话无法直接删除，请先中断任务"
+		a.closeRunMenu()
+		return
+	}
+	convID := conversationKey(target)
+	fromDetail := a.runMenu.fromDetail
+	a.request(func(ctx context.Context) (commit, error) {
+		if err := a.service.DeleteConversation(ctx, convID); err != nil {
+			return nil, errors.New("删除会话失败，请检查电脑连接后重试")
+		}
+		return func() {
+			a.host.Runs = slices.DeleteFunc(a.host.Runs, func(r mobile.RunView) bool {
+				return conversationKey(r) == convID || r.ID == target.ID
+			})
+			a.closeRunMenu()
+			if fromDetail && a.page == conversation {
+				a.navigate(inbox)
+			}
+			a.showToast("已删除会话")
+		}, nil
+	})
+}
+
+func (a *client) openQueuedEdit(id, text string) {
+	a.selection.clear()
+	a.queuedEdit = queuedEditState{
+		open:  true,
+		id:    id,
+		draft: text,
+	}
+}
+
+func (a *client) closeQueuedEdit() {
+	a.queuedEdit = queuedEditState{}
+}
+
+func (a *client) saveQueuedEdit() {
+	if a.busy || !a.queuedEdit.open {
+		return
+	}
+	text := strings.TrimSpace(a.queuedEdit.draft)
+	if text == "" {
+		a.problem = "待发送消息内容不能为空"
+		return
+	}
+	run := a.run
+	instructionID := a.queuedEdit.id
+	a.request(func(context.Context) (commit, error) {
+		queue, err := a.service.EditFollowUp(run.ID, instructionID, text)
+		if err != nil {
+			return func() { a.closeQueuedEdit() }, errors.New("修改待发送消息失败，消息可能已发送或连接断开")
+		}
+		return func() {
+			run.Queued = queue
+			a.closeQueuedEdit()
+			a.show(run)
+			a.showToast("已更新待发送消息")
+		}, nil
+	})
+}
+
+func (a *client) removeQueuedEdit() {
+	if a.busy || !a.queuedEdit.open {
+		return
+	}
+	run := a.run
+	instructionID := a.queuedEdit.id
+	a.request(func(context.Context) (commit, error) {
+		queue, err := a.service.DequeueFollowUp(run.ID, instructionID)
+		if err != nil {
+			return func() { a.stale = true }, errors.New("撤回待发送消息失败，消息可能已发送或连接断开")
+		}
+		return func() {
+			run.Queued = queue
+			a.closeQueuedEdit()
+			a.show(run)
+			a.showToast("已撤回待发送消息")
+		}, nil
+	})
+}
