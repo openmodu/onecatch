@@ -148,6 +148,71 @@ func TestAgyUpdateStepsDeduplicateAndRenderNatively(t *testing.T) {
 	}
 }
 
+func TestStepChecklistStaysSingleAcrossFileChanges(t *testing.T) {
+	at := time.Date(2026, 12, 27, 16, 30, 0, 0, time.Local)
+	tx := newTranscript()
+	change := previewFileChange()
+	frames := []runstream.Frame{
+		{StepRunID: "s1", Seq: 1, Event: agentrun.Event{Kind: agentrun.KindToolUse, StreamID: "st1", Text: `Tool {"description":"Run update_steps","steps":[{"status":"in_progress","title":"Step 1"},{"status":"pending","title":"Step 2"},{"status":"pending","title":"Step 3"}]}`, Revision: 1, At: at}},
+		{StepRunID: "s1", Seq: 2, Event: agentrun.Event{Kind: agentrun.KindToolResult, StreamID: "st1", Text: "OK", Revision: 1, At: at.Add(time.Second)}},
+		{StepRunID: "s1", Seq: 3, Event: agentrun.Event{Kind: agentrun.KindFileChange, Text: change.Path, FileChanges: []agentrun.FileChange{change}, Revision: 1, At: at.Add(2 * time.Second)}},
+		{StepRunID: "s1", Seq: 4, Event: agentrun.Event{Kind: agentrun.KindToolUse, StreamID: "st2", Text: `Tool {"description":"Run update_steps","steps":[{"status":"done","title":"Step 1"},{"status":"in_progress","title":"Step 2"},{"status":"pending","title":"Step 3"}]}`, Revision: 1, At: at.Add(3 * time.Second)}},
+		{StepRunID: "s1", Seq: 5, Event: agentrun.Event{Kind: agentrun.KindToolResult, StreamID: "st2", Text: "OK", Revision: 1, At: at.Add(4 * time.Second)}},
+		{StepRunID: "s1", Seq: 6, Event: agentrun.Event{Kind: agentrun.KindToolUse, StreamID: "r1", Text: `Read {"file_path":"app.go"}`, Revision: 1, At: at.Add(5 * time.Second)}},
+		{StepRunID: "s1", Seq: 7, Event: agentrun.Event{Kind: agentrun.KindToolResult, StreamID: "r1", Text: "package keeldesktop", Revision: 1, At: at.Add(6 * time.Second)}},
+		{StepRunID: "s1", Seq: 8, Event: agentrun.Event{Kind: agentrun.KindFileChange, Text: "/repo/b.go", FileChanges: []agentrun.FileChange{agentrun.NewFileChange("/repo/b.go", "update", "", "@@ -1 +1 @@\n-a\n+b\n")}, Revision: 1, At: at.Add(7 * time.Second)}},
+		{StepRunID: "s1", Seq: 9, Event: agentrun.Event{Kind: agentrun.KindToolUse, StreamID: "st3", Text: `Tool {"description":"Run update_steps","steps":[{"status":"done","title":"Step 1"},{"status":"done","title":"Step 2"},{"status":"in_progress","title":"Step 3"}]}`, Revision: 1, At: at.Add(8 * time.Second)}},
+		{StepRunID: "s1", Seq: 10, Event: agentrun.Event{Kind: agentrun.KindToolResult, StreamID: "st3", Text: "OK", Revision: 1, At: at.Add(9 * time.Second)}},
+	}
+	for _, f := range frames {
+		tx.frame(f)
+	}
+	var copies entryCopies
+	rows := buildConversationEntriesWith(tx.visible(), &copies)
+	fresh := buildConversationEntries(tx.visible())
+	if len(rows) != len(fresh) {
+		t.Fatalf("reused build rows=%d fresh=%d", len(rows), len(fresh))
+	}
+	stepsRows := 0
+	for _, row := range rows {
+		if len(row.steps) > 0 {
+			stepsRows++
+			done, total, cur, _ := stepChecklistProgress(row.steps)
+			if done != 2 || total != 3 || cur != "Step 3" {
+				t.Fatalf("expected only latest 2/3 checklist, got %d/%d cur=%q", done, total, cur)
+			}
+		}
+		if row.isProcessGroup() && len(row.process) == 0 && len(row.steps) == 0 {
+			t.Fatalf("empty detached process stub left in rows: %+v", row)
+		}
+	}
+	if stepsRows != 1 {
+		t.Fatalf("expected exactly 1 step checklist row across file changes, got %d", stepsRows)
+	}
+
+	// Expanding an earlier process group while the step is still running must
+	// never show a stale second checklist card alongside the live dock.
+	a := conversationFixture(t)
+	a.detail.Active = true
+	a.detail.StepRuns = []workflows.StepRun{{ID: "s1", StepID: "s1", Status: workflows.StepRunRunning}}
+	a.transcript = tx
+	a.syncMessages()
+	for _, row := range a.entries {
+		if row.isProcessGroup() && len(row.steps) == 0 {
+			a.toggleConversation(row.key, false)
+		}
+	}
+	root := el.Root(a)
+	router, _, _ := alignmentRouter(root, 1100, 860, 1)
+	nodes := router.AppendSemantics(nil)
+	if _, ok := alignmentNode(nodes, "1/3", false); ok {
+		t.Fatal("stale 1/3 step badge appeared in conversation")
+	}
+	if _, ok := alignmentButton(nodes, "执行步骤 2/3 · Step 3"); !ok {
+		t.Fatal("missing single live 2/3 steps dock")
+	}
+}
+
 func TestRenderAgyLiveStepsPreview(t *testing.T) {
 	dir := os.Getenv("ONECATCH_KEEL_PREVIEWS")
 	if dir == "" {

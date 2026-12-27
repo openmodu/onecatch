@@ -348,18 +348,37 @@ func TestUnifiedWorkingProcessMergesReasoningAndTools(t *testing.T) {
 	}
 
 	// Opening the single working-process disclosure reveals chronological
-	// reasoning prose and bordered tool cards, plus group copy.
+	// selectable reasoning prose and bordered tool cards, without a group copy button.
 	a.toggleConversation(group.key, false)
 	frame()
 	frame()
 	nodes = router.AppendSemantics(nil)
-	for _, label := range []string{"执行命令 · git diff", "执行命令 · sed -n 1,20p a.go", "执行命令 · rg -n foo", "复制本组命令"} {
+	for _, label := range []string{"执行命令 · git diff", "执行命令 · sed -n 1,20p a.go", "执行命令 · rg -n foo"} {
 		if _, ok := findSkillControl(nodes, label); !ok {
 			t.Fatalf("missing %q after expanding working process", label)
 		}
 	}
-	if _, ok := alignmentNode(nodes, "**Planning** read the diff first", false); !ok {
+	for _, removed := range []string{"复制本组命令", "复制本组调用"} {
+		if _, ok := findSkillControl(nodes, removed); ok {
+			t.Fatalf("group copy control %q should not be shown", removed)
+		}
+	}
+	prose, ok := alignmentNode(nodes, "**Planning** read the diff first", false)
+	if !ok {
 		t.Fatal("missing reasoning prose in expanded timeline")
+	}
+	// Drag-selecting reasoning prose and pressing Ctrl/Cmd+C copies the selected text.
+	start := f32.Pt(float32(prose.Bounds.Min.X+2), float32(prose.Bounds.Min.Y+prose.Bounds.Dy()/2))
+	end := f32.Pt(float32(prose.Bounds.Max.X-2), start.Y)
+	router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: start})
+	frame()
+	router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: end})
+	frame()
+	router.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, Position: end})
+	frame()
+	selectionKey(&router, frame, "C")
+	if _, copied, ok := router.WriteClipboard(); !ok || string(copied) == "" {
+		t.Fatalf("reasoning prose selection did not copy: ok=%v got=%q", ok, copied)
 	}
 	var labels []string
 	var walk func([]input.SemanticNode)
@@ -421,6 +440,82 @@ func TestLiveWorkingProcessAutoCollapsesOnFinalReply(t *testing.T) {
 	}
 	if a.conversationOpen(group.key, settled.active) {
 		t.Fatal("working group did not auto-collapse on final reply")
+	}
+}
+
+func TestWorkingProcessAutoCollapsesOnCompletionInScroller(t *testing.T) {
+	a := conversationFixture(t)
+	a.detail.Active = true
+	a.detail.StepRuns = []workflows.StepRun{{ID: "s1", StepID: "s1", Status: workflows.StepRunRunning}}
+	a.transcript = newTranscript()
+	at := time.Date(2026, 12, 27, 16, 20, 0, 0, time.Local)
+	for _, e := range []entry{
+		{key: "prompt", user: true, text: "帮我检查托盘问题", at: at},
+		{key: "r1", step: "s1", seq: 1, kind: agentrun.KindReasoning, text: "先检查托盘注册与 Wayland 激活代码。", at: at.Add(time.Second)},
+		{key: "st1", step: "s1", stream: "st1", seq: 2, kind: agentrun.KindToolUse, text: `Tool {"description":"Run update_steps","steps":[{"status":"in_progress","title":"Inspect tray code"},{"status":"pending","title":"Fix focus"}]}`, at: at.Add(2 * time.Second)},
+		{key: "t1", step: "s1", stream: "t1", seq: 3, kind: agentrun.KindToolUse, text: `Bash {"command":"git status"}`, at: at.Add(3 * time.Second)},
+		{key: "tr1", step: "s1", stream: "t1", seq: 4, kind: agentrun.KindToolResult, text: "clean", at: at.Add(4 * time.Second)},
+	} {
+		item := e
+		a.transcript.items[item.key] = &item
+	}
+	a.syncMessages()
+
+	root := el.Root(a)
+	router, frame, click := alignmentRouter(root, 1100, 820, 1)
+	nodes := router.AppendSemantics(nil)
+	if _, ok := findSkillControl(nodes, "执行命令 · git status"); !ok {
+		t.Fatal("active working process should be expanded while running")
+	}
+	if _, ok := alignmentButton(nodes, "执行步骤 0/2 · Inspect tray code"); !ok {
+		t.Fatal("live steps dock should be visible while running")
+	}
+
+	// Even if the user toggled the running process closed and reopened it to
+	// peek, finishing the turn must still auto-collapse it.
+	header, ok := findSkillControl(nodes, "处理中 · 1 个工具")
+	if !ok {
+		t.Fatal("missing active working process header")
+	}
+	click(header)
+	frame()
+	header, ok = findSkillControl(router.AppendSemantics(nil), "处理中 · 1 个工具")
+	if !ok {
+		t.Fatal("missing collapsed active header")
+	}
+	click(header)
+	frame()
+	if _, ok := findSkillControl(router.AppendSemantics(nil), "执行命令 · git status"); !ok {
+		t.Fatal("reopened active process did not expand")
+	}
+
+	// Final reply arrives while the run finishes: both working process and live
+	// steps dock must collapse automatically.
+	a.transcript.items["final"] = &entry{key: "final", step: "s1", seq: 5, kind: agentrun.KindMessage, text: "已经查清根因并完成修复。", at: at.Add(6 * time.Second)}
+	a.detail.Active = false
+	a.detail.StepRuns[0].Status = workflows.StepRunSucceeded
+	a.syncMessages()
+	frame()
+	frame()
+	nodes = router.AppendSemantics(nil)
+	if _, ok := findSkillControl(nodes, "执行命令 · git status"); ok {
+		t.Fatal("working process stayed expanded after completion")
+	}
+	if _, ok := alignmentButton(nodes, "执行步骤 0/2 · Inspect tray code"); ok {
+		t.Fatal("live steps dock stayed visible after completion")
+	}
+	collapsedHeader, ok := findSkillControl(nodes, "工作过程 · 运行了 1 个工具")
+	if !ok {
+		t.Fatal("missing collapsed completed working process header")
+	}
+
+	// Manually expanding after completion stays open across refreshes.
+	click(collapsedHeader)
+	frame()
+	a.syncMessages()
+	frame()
+	if _, ok := findSkillControl(router.AppendSemantics(nil), "执行命令 · git status"); !ok {
+		t.Fatal("manual expand after completion did not persist")
 	}
 }
 

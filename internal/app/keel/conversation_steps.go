@@ -192,7 +192,8 @@ func stepStatusIcon(cx *el.Context, status string) el.Element {
 	case "done":
 		return box.Child(uiassets.Lucide(cx, "circle-check", 14, theme.Success))
 	case "in_progress":
-		return box.Child(uiassets.Lucide(cx, "loader-circle", 14, theme.Info))
+		return box.Child(el.Div().Size(el.Dp(13)).Rounded(7).Bg(mixColor(theme.Info, theme.Surface, .18)).Center().
+			Child(el.Div().Size(el.Dp(6)).Rounded(3).Bg(theme.Info)))
 	case "failed":
 		return box.Child(uiassets.Lucide(cx, "triangle-alert", 14, theme.Danger))
 	case "skipped":
@@ -259,6 +260,25 @@ func (a *app) stepChecklistCard(cx *el.Context, id string, items []stepChecklist
 	return cardRing(seamColor, 11, card)
 }
 
+func (a *app) stepHasActiveWork(step string) bool {
+	if a.detail == nil || !a.detail.Active {
+		return false
+	}
+	for _, run := range a.detail.StepRuns {
+		if run.ID == step && run.Status != "running" {
+			return false
+		}
+	}
+	for i := len(a.entries) - 1; i >= 0; i-- {
+		item := a.entries[i]
+		if item.step != step || item.kind == agentrun.KindQueueStatus {
+			continue
+		}
+		return item.isProcessGroup() || item.kind == agentrun.KindFileChange
+	}
+	return false
+}
+
 // activeRunSteps returns the latest step checklist for the currently running
 // conversation, so the composer dock can keep live progress visible.
 func (a *app) activeRunSteps() (string, []stepChecklistItem) {
@@ -270,15 +290,7 @@ func (a *app) activeRunSteps() (string, []stepChecklistItem) {
 		if len(e.steps) == 0 {
 			continue
 		}
-		// Only surface steps from an active step run.
-		running := true
-		for _, run := range a.detail.StepRuns {
-			if run.ID == e.step && run.Status != "running" {
-				running = false
-				break
-			}
-		}
-		if running {
+		if a.stepHasActiveWork(e.step) {
 			return e.key, e.steps
 		}
 	}

@@ -200,6 +200,10 @@ func (a *app) close() {
 		_ = a.tray.icon.Close()
 		a.tray.icon = nil
 	}
+	if a.tray.instance != nil {
+		_ = a.tray.instance.Close()
+		a.tray.instance = nil
+	}
 	if a.updates.service != nil {
 		go a.updates.service.Close()
 	}
@@ -540,6 +544,11 @@ func (a *app) syncMessages() {
 		a.rowSigs = map[string]uint64{}
 	}
 	active := a.detail != nil && a.detail.Active
+	for _, e := range a.entries {
+		if e.isProcessGroup() {
+			a.syncProcessCollapse(e.key, a.processState(e).active)
+		}
+	}
 	seen := make(map[string]bool, len(a.entries))
 	var changed []string
 	for i, e := range a.conversationRows {
@@ -549,7 +558,11 @@ func (a *app) syncMessages() {
 			// must not reset the outer row to its estimated height.
 			sig = uint64(len(e.columns))
 		} else {
-			sig = rowSignature(e, active, i == len(a.conversationRows)-1)
+			rowActive := active
+			if e.isProcessGroup() {
+				rowActive = a.processState(e).active
+			}
+			sig = rowSignature(e, rowActive, i == len(a.conversationRows)-1)
 		}
 		seen[e.key] = true
 		if a.rowSigs[e.key] != sig {

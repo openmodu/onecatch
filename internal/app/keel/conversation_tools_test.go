@@ -239,9 +239,11 @@ func TestToolSummaryCopiesWithoutOpening(t *testing.T) {
 		}
 	}
 	copyAndCheck("复制命令", command)
-	second.text = "git diff --check"
-	frame()
-	copyAndCheck("复制本组命令", command+"\n\ngit diff --check")
+	for _, removed := range []string{"复制本组命令", "复制本组调用"} {
+		if _, ok := alignmentButton(router.AppendSemantics(nil), removed); ok {
+			t.Fatalf("removed group copy button %q still rendered", removed)
+		}
+	}
 }
 
 func TestRenderMessageControls(t *testing.T) {

@@ -22,9 +22,10 @@ type trayIcon interface {
 }
 
 type trayState struct {
-	icon  trayIcon
-	model string
-	root  *el.RootWidget
+	icon     trayIcon
+	model    string
+	root     *el.RootWidget
+	instance *singleInstance
 }
 
 func (a *app) installTray(icon image.Image) error {

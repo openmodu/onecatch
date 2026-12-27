@@ -20,6 +20,14 @@ var appIcon []byte
 type Options struct{ DataRoot string }
 
 func Run(options Options) error {
+	instance, handedOff, err := acquireSingleInstance(options.DataRoot)
+	if err != nil {
+		return err
+	}
+	if handedOff {
+		return nil
+	}
+	defer instance.Close()
 	configureMemoryBudget()
 	stopDiagnostics, err := startMemoryDiagnostics()
 	if err != nil {
@@ -47,6 +55,7 @@ func Run(options Options) error {
 	locale.Apply(locale.Chinese())
 	applyPalette(window.SystemAppearance() == window.AppearanceDark)
 	a := newApp(b)
+	a.tray.instance = instance
 	a.applyLanguage()
 	// Restore only the user's existing opt-in. Failure to reopen a listener
 	// is visible but does not prevent the desktop from launching.
@@ -63,6 +72,9 @@ func Run(options Options) error {
 	if err := a.installTray(icon); err != nil {
 		a.errorText = "初始化托盘失败：" + err.Error()
 	}
+	instance.setHandler(func(token string) {
+		a.trayAction(func() { a.showMainWindowWithToken(token) })()
+	})
 	a.showMainWindow()
 	if err := a.installApplicationMenu(); err != nil {
 		a.close()
@@ -75,22 +87,32 @@ func Run(options Options) error {
 	return nil
 }
 
-func (a *app) showMainWindow() {
+func (a *app) showMainWindow() { a.showMainWindowWithToken("") }
+
+func (a *app) showMainWindowWithToken(token string) {
 	if a.closed {
 		return
 	}
 	if a.window != nil && !a.window.Closed() {
-		a.window.Raise()
+		a.raiseMainWindow(token)
+		return
+	}
+	a.openMainWindow()
+}
+
+func (a *app) openMainWindow() {
+	if a.closed {
 		return
 	}
 	if a.tray.root == nil {
 		a.tray.root = el.Root(a)
 	}
-	w := window.Open(platformWindowOptions(runtime.GOOS, window.Options{
+	var w *window.Window
+	w = window.Open(platformWindowOptions(runtime.GOOS, window.Options{
 		Title: "OneCatch", Width: 1120, Height: 760, MinWidth: 640, MinHeight: 480,
 		Frameless: runtime.GOOS == "darwin", NativeTrafficLights: runtime.GOOS == "darwin",
 		TrafficLightLayout: &window.TrafficLightLayout{Height: mainTitleBarHeight, Left: 20},
-		Content:            a.tray.root, OnClose: a.mainWindowClosed,
+		Content:            a.tray.root, OnClose: func() { a.mainWindowClosedFor(w) },
 		Shortcuts: map[string]func(){"mod+`": a.toggleTerminal, "mod+enter": a.send, "mod+shift+enter": a.sendSteering, "mod+s": a.saveActiveWorkspaceFile, "mod+k": a.focusTaskSearch, "mod+b": a.toggleSidebar, "mod+[": func() { a.goHistory(-1) }, "mod+]": func() { a.goHistory(1) }},
 	}))
 	a.window = w
@@ -102,7 +124,12 @@ func (a *app) showMainWindow() {
 	})
 }
 
-func (a *app) mainWindowClosed() {
+func (a *app) mainWindowClosed() { a.mainWindowClosedFor(a.window) }
+
+func (a *app) mainWindowClosedFor(closed *window.Window) {
+	if closed != nil && a.window != closed {
+		return
+	}
 	a.window = nil
 	if a.tray.icon == nil {
 		a.close()

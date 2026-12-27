@@ -34,6 +34,7 @@ type conversationState struct {
 	selection    markdown.SelectionGroup
 	open         map[string]bool
 	overridden   map[string]bool
+	wasActive    map[string]bool
 	views        map[string]*conversationDocView
 	toolDocs     map[string]*markdown.Doc
 	// toolDocContent is the content each tool document was last synced to.
@@ -198,6 +199,24 @@ func buildConversationEntriesWith(raw []*entry, copies *entryCopies) []*entry {
 		items = append(items, e)
 	}
 	out := make([]*entry, 0, len(items))
+	stepOwner := map[string]*entry{}
+	detachPreviousSteps := func(step string, keep *entry) {
+		prev := stepOwner[step]
+		if prev == nil || prev == keep {
+			return
+		}
+		prev.steps = nil
+		prev.stepsEndAt = time.Time{}
+		if len(prev.process) == 0 {
+			for i, candidate := range out {
+				if candidate == prev {
+					out = append(out[:i], out[i+1:]...)
+					break
+				}
+			}
+		}
+		delete(stepOwner, step)
+	}
 	for _, e := range items {
 		process := !e.user && e.kind != agentrun.KindMessage && e.kind != agentrun.KindError && e.kind != kindTransition && e.kind != agentrun.KindQueueStatus && e.kind != agentrun.KindFileChange
 		if !process {
@@ -205,15 +224,21 @@ func buildConversationEntriesWith(raw []*entry, copies *entryCopies) []*entry {
 			continue
 		}
 		if steps, ok := parseStepChecklist(e); ok {
+			var target *entry
 			if len(out) > 0 && out[len(out)-1].isProcessGroup() && out[len(out)-1].step == e.step {
-				previous := out[len(out)-1]
-				previous.steps = steps
-				if e.at.After(previous.stepsEndAt) {
-					previous.stepsEndAt = e.at
+				target = out[len(out)-1]
+				target.steps = steps
+				if e.at.After(target.stepsEndAt) {
+					target.stepsEndAt = e.at
 				}
-				continue
+			} else {
+				target = copies.groupSteps(e, steps)
+				out = append(out, target)
 			}
-			out = append(out, copies.groupSteps(e, steps))
+			// Keep at most one checklist card per step: later updates replace
+			// earlier snapshots even across intervening file-change cards.
+			detachPreviousSteps(e.step, target)
+			stepOwner[e.step] = target
 			continue
 		}
 		if len(out) > 0 {
@@ -284,6 +309,26 @@ func (a *app) conversationOpen(key string, active bool) bool {
 	}
 	return s.open[key]
 }
+
+// syncProcessCollapse resets a working-process group's manual override when it
+// transitions from active to settled so finished work always auto-collapses,
+// while preserving explicit toggles made after the group has already settled.
+func (a *app) syncProcessCollapse(key string, active bool) {
+	s := &a.conversation
+	if s.wasActive == nil {
+		s.wasActive = map[string]bool{}
+	}
+	if active {
+		s.wasActive[key] = true
+		return
+	}
+	if s.wasActive[key] {
+		delete(s.wasActive, key)
+		delete(s.overridden, key)
+		delete(s.open, key)
+	}
+}
+
 func (a *app) toggleConversation(key string, active bool) {
 	next := !a.conversationOpen(key, active)
 	a.conversation.open[key], a.conversation.overridden[key] = next, true
@@ -375,7 +420,11 @@ func (a *app) processState(e *entry) processSummary {
 	if len(e.steps) > 0 {
 		s.stepsDone, s.stepsTotal, s.currentStep, _ = stepChecklistProgress(e.steps)
 	}
-	s.active = s.active || urgent
+	// Pending permission/question cards only keep the group active while the
+	// run itself is still active; a finished or stopped run always collapses.
+	if urgent && a.detail != nil && a.detail.Active {
+		s.active = true
+	}
 	if s.active && len(e.process) > 0 && e.process[len(e.process)-1].kind == agentrun.KindReasoning {
 		s.liveThinking = true
 	}
@@ -429,6 +478,7 @@ func (a *app) processToolCard(cx *el.Context, items []*entry, active, isTail boo
 
 func (a *app) processGroup(cx *el.Context, e *entry) el.Element {
 	s := a.processState(e)
+	a.syncProcessCollapse(e.key, s.active)
 	label := processHeaderLabel(s)
 	open := a.conversationOpen(e.key, s.active)
 	caret := "chevron-right"
@@ -439,9 +489,6 @@ func (a *app) processGroup(cx *el.Context, e *entry) el.Element {
 	metaColor := mixColor(muted, theme.Bg, .72)
 	row := el.Div().ID(e.key).Name(label).Role("button").Focusable(true).CursorPointer().Row().Items(el.Center).Gap(6).MinH(el.Dp(30)).Py(4).Px(2).NoShrink().
 		OnClick(func() { a.toggleConversation(e.key, s.active) }).FocusStyle(neutralFocus)
-	if s.active {
-		row.Child(uiassets.Lucide(cx, "loader-circle", 13, theme.Info))
-	}
 	row.Child(el.Text(label).TextSize(13).TextColor(muted).MaxLines(1))
 	if s.stepsTotal > 0 && s.tools > 0 {
 		row.Child(el.Text("·").TextSize(12).TextColor(metaColor), el.Text(fmt.Sprintf("%d/%d 步骤", s.stepsDone, s.stepsTotal)).TextSize(12).TextColor(metaColor).MaxLines(1))
@@ -454,26 +501,6 @@ func (a *app) processGroup(cx *el.Context, e *entry) el.Element {
 	}
 	row.Child(uiassets.Lucide(cx, caret, 14, metaColor))
 	header := el.Div().WFull().Row().Items(el.Center).Gap(10).Pb(2).Child(row)
-	if open && s.tools > 1 {
-		copyLabel := "复制本组命令"
-		calls := 0
-		for _, item := range e.process {
-			if item.kind != agentrun.KindToolUse {
-				continue
-			}
-			kind := a.toolCopyLabel(item)
-			if kind == "" {
-				continue
-			}
-			if kind != "复制命令" {
-				copyLabel = "复制本组调用"
-			}
-			calls++
-		}
-		if calls > 1 {
-			header.Child(a.conversation.toolCopies.render(cx, "group/"+e.key, copyLabel, func() string { return a.groupCopyText(e) }, true))
-		}
-	}
 	// A subtle horizontal rule frames the collapsed working trace against the
 	// final conclusion below, matching Codex / AGY's process-vs-answer rhythm.
 	header.Child(el.Div().Grow().W(el.Dp(0)).H(el.Dp(1)).Bg(mixColor(seamColor, theme.Bg, .65)))
@@ -518,8 +545,9 @@ func (a *app) processGroup(cx *el.Context, e *entry) el.Element {
 		if item.kind == agentrun.KindReasoning {
 			prose := el.Div().WFull().Gap(6).Px(2).Py(2)
 			for i < len(e.process) && e.process[i].kind == agentrun.KindReasoning {
-				if text := strings.TrimSpace(e.process[i].text); text != "" {
-					prose.Child(el.Text(text).TextSize(13).LineHeight(1.6).TextColor(muted))
+				r := e.process[i]
+				if text := strings.TrimSpace(r.text); text != "" {
+					prose.Child(el.Text(text).ID("reasoning/" + r.key).Selectable().TextSize(13).LineHeight(1.6).TextColor(muted))
 				}
 				i++
 			}
@@ -671,13 +699,15 @@ func (a *app) processItem(cx *el.Context, e *entry, running, stalled bool) el.El
 	case e.failed:
 		stateIcon, stateColor, stateName = "triangle-alert", theme.Danger, "失败"
 	case running:
-		stateIcon, stateColor, stateName = "loader-circle", theme.Info, "执行中"
+		stateColor, stateName = theme.Info, "执行中"
 	case stalled && e.kind == agentrun.KindToolUse:
 		stateIcon, stateName = "clock", "未完成"
 	}
 	state := el.Div().W(el.Dp(18)).H(el.Dp(20)).Center().NoShrink().Role("status").Name(stateName)
 	if stateIcon != "" {
 		state.Child(uiassets.Lucide(cx, stateIcon, 13, stateColor))
+	} else if running {
+		state.Child(el.Div().Size(el.Dp(6)).Rounded(3).Bg(stateColor))
 	}
 	summary := row(title).Child(iconBox(icon, 16, muted), heading, state, metadata, el.Div().W(el.Dp(16)).Center().NoShrink().Opacity(.7).Child(uiassets.Lucide(cx, caret, 15, muted)))
 	// Keep the copy target outside the disclosure's click area.
