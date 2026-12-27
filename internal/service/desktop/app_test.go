@@ -1080,10 +1080,7 @@ func TestGetRunDetailWindowsTheTranscriptToItsNewestEnd(t *testing.T) {
 		t.Fatalf("folded %d views from %d atomic events", len(views), len(items))
 	}
 
-	windowed := views
-	if len(windowed) > runtimeTranscriptWindow {
-		windowed = windowed[len(windowed)-runtimeTranscriptWindow:]
-	}
+	windowed, cutoff := windowRuntimeEvents(views, runtimeTranscriptWindow)
 	if len(windowed) != runtimeTranscriptWindow {
 		t.Fatalf("window = %d entries, want %d", len(windowed), runtimeTranscriptWindow)
 	}
@@ -1092,6 +1089,50 @@ func TestGetRunDetailWindowsTheTranscriptToItsNewestEnd(t *testing.T) {
 	}
 	if first := windowed[0]; first.Text != fmt.Sprintf("entry-%d", len(items)-runtimeTranscriptWindow+1) {
 		t.Fatalf("window starts at %q, want the oldest entry still inside it", first.Text)
+	}
+	wantCutoff := at.Add(39 * time.Second).Format(time.RFC3339Nano)
+	if cutoff != wantCutoff {
+		t.Fatalf("cutoff = %q, want %q", cutoff, wantCutoff)
+	}
+}
+
+func TestWindowRuntimeEventsAlignsToStepBoundaryAndReportsCutoff(t *testing.T) {
+	at := time.Date(2026, 12, 26, 8, 0, 0, 0, time.UTC)
+	var views []RuntimeEventView
+	appendStep := func(stepID string, count int, start time.Time) {
+		for i := range count {
+			views = append(views, RuntimeEventView{
+				StepRunID: stepID,
+				Seq:       int64(i + 1),
+				Kind:      string(agentrun.KindMessage),
+				Text:      fmt.Sprintf("%s-%d", stepID, i+1),
+				At:        start.Add(time.Duration(i) * time.Second).Format(time.RFC3339Nano),
+			})
+		}
+	}
+	// Mirrors a multi-turn session where len-window lands on the trailing event
+	// of step-2: aligning forward keeps step-3 intact (399 <= 400) and reports
+	// the end of step-2 so earlier prompts stay hidden until full load.
+	appendStep("step-1", 100, at)
+	appendStep("step-2", 50, at.Add(10*time.Minute))
+	appendStep("step-3", 399, at.Add(20*time.Minute))
+
+	windowed, cutoff := windowRuntimeEvents(views, runtimeTranscriptWindow)
+	if len(windowed) != 399 {
+		t.Fatalf("windowed = %d entries, want 399 whole step-3 entries", len(windowed))
+	}
+	if windowed[0].StepRunID != "step-3" || windowed[0].Seq != 1 {
+		t.Fatalf("first kept entry = %+v, want step-3 seq 1", windowed[0])
+	}
+	wantCutoff := at.Add(10*time.Minute + 49*time.Second).Format(time.RFC3339Nano)
+	if cutoff != wantCutoff {
+		t.Fatalf("cutoff = %q, want %q", cutoff, wantCutoff)
+	}
+
+	// Short transcripts are returned untouched with no cutoff.
+	short, shortCutoff := windowRuntimeEvents(views[:10], runtimeTranscriptWindow)
+	if len(short) != 10 || shortCutoff != "" {
+		t.Fatalf("short window = (%d, %q), want (10, \"\")", len(short), shortCutoff)
 	}
 }
 

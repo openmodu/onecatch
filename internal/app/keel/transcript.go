@@ -59,6 +59,7 @@ const kindTransition agentrun.EventKind = "workflow_transition"
 // late disk read never rolls a live response back.
 type transcript struct {
 	complete            bool
+	omittedBefore       time.Time
 	items               map[string]*entry
 	resolvedPermissions map[string]bool
 	resolvedQuestions   map[string]bool
@@ -143,11 +144,28 @@ func (t *transcript) history(events []desktopservice.RuntimeEventView) {
 	}
 }
 
+func (t *transcript) markComplete() {
+	t.complete = true
+	t.omittedBefore = time.Time{}
+}
+
 func dshSessionBlocked(run domainworkflows.Run) bool {
 	return run.Status == domainworkflows.RunPaused && run.PauseReason == "dsh_turn_failed" && agentrun.DshSessionBusy(run.LastError)
 }
 
 func (t *transcript) detail(d desktopservice.RunDetail) {
+	switch {
+	case t.complete:
+		t.omittedBefore = time.Time{}
+	case d.RuntimeEventsTotal > len(d.RuntimeEvents):
+		if cutoff, err := time.Parse(time.RFC3339Nano, d.RuntimeEventsOmittedBefore); err == nil {
+			t.omittedBefore = cutoff
+		} else {
+			t.omittedBefore = time.Time{}
+		}
+	case d.RuntimeEventsTotal > 0:
+		t.omittedBefore = time.Time{}
+	}
 	attachments := make([]conversationAttachment, 0, len(d.Task.Attachments))
 	for _, item := range d.Task.Attachments {
 		attachments = append(attachments, conversationAttachment{Path: item.StoredPath, Name: item.Name, MIMEType: item.MIMEType})
@@ -263,6 +281,11 @@ func (t *transcript) visible() []*entry {
 		}
 		if e.text == "" && len(e.attachments) == 0 && e.permission == nil && e.question == nil && e.kind != agentrun.KindToolResult {
 			continue
+		}
+		if !t.complete && !t.omittedBefore.IsZero() && (e.user || e.kind == kindTransition) {
+			if e.key == "prompt" || (!e.at.IsZero() && !e.at.After(t.omittedBefore)) {
+				continue
+			}
 		}
 		out = append(out, e)
 	}

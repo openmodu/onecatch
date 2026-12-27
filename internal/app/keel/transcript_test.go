@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dyike/keel/ui/el"
 	domaintasks "github.com/openmodu/onecatch/internal/domain/tasks"
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
 	desktopservice "github.com/openmodu/onecatch/internal/service/desktop"
@@ -184,5 +185,136 @@ func TestDshBusySessionVisibleUntilResume(t *testing.T) {
 		if !a.canResumeEmpty() {
 			t.Fatal("ordinary resume disabled")
 		}
+	}
+}
+
+func TestTranscriptHidesPreWindowUserMessagesUntilFullHistoryLoads(t *testing.T) {
+	base := time.Date(2026, 12, 26, 7, 0, 0, 0, time.UTC)
+	omittedEnd := base.Add(10 * time.Minute)
+	detail := desktopservice.RunDetail{
+		Run:  domainworkflows.Run{ID: "run-long", Status: domainworkflows.RunCompleted},
+		Task: domaintasks.Task{Prompt: "initial prompt", CreatedAt: base},
+		Events: []desktopservice.WorkflowEventView{
+			{Seq: 1, Type: "run.resumed", Payload: `{"instruction":"legacy earlier"}`, At: base.Add(2 * time.Minute).Format(time.RFC3339Nano)},
+		},
+		Instructions: []domainworkflows.Instruction{
+			{ID: "inst-1", Content: "earlier turn", Status: domainworkflows.InstructionApplied, CreatedAt: base.Add(5 * time.Minute), AppliedAt: base.Add(5 * time.Minute)},
+			{ID: "inst-2", Content: "kept turn", Status: domainworkflows.InstructionApplied, CreatedAt: omittedEnd.Add(time.Second), AppliedAt: omittedEnd.Add(time.Second)},
+		},
+		RuntimeEvents: []desktopservice.RuntimeEventView{
+			{StepRunID: "step-22", Seq: 1, Kind: "message", Text: "reply 22", At: omittedEnd.Add(5 * time.Second).Format(time.RFC3339Nano)},
+		},
+		RuntimeEventsTotal:         500,
+		RuntimeEventsOmittedBefore: omittedEnd.Format(time.RFC3339Nano),
+	}
+
+	tx := newTranscript()
+	tx.detail(detail)
+	assertUserMessages(t, tx, "kept turn")
+	rows := buildConversationEntries(tx.visible())
+	if len(rows) != 2 || !rows[0].user || rows[0].text != "kept turn" || rows[1].text != "reply 22" {
+		t.Fatalf("windowed rows = %+v, want only kept turn and reply 22", rows)
+	}
+
+	// A partial live runstate update carries no RuntimeEventsTotal; it must not
+	// re-expose earlier user messages before full history has been loaded.
+	tx.detail(desktopservice.RunDetail{Run: detail.Run, Task: detail.Task, Instructions: detail.Instructions})
+	assertUserMessages(t, tx, "kept turn")
+
+	// Loading full history reveals all earlier turns in chronological order.
+	tx.history([]desktopservice.RuntimeEventView{
+		{StepRunID: "step-1", Seq: 1, Kind: "message", Text: "reply 1", At: base.Add(time.Minute).Format(time.RFC3339Nano)},
+		{StepRunID: "step-2", Seq: 1, Kind: "message", Text: "reply 2", At: base.Add(3 * time.Minute).Format(time.RFC3339Nano)},
+		{StepRunID: "step-3", Seq: 1, Kind: "message", Text: "reply 3", At: omittedEnd.Format(time.RFC3339Nano)},
+		detail.RuntimeEvents[0],
+	})
+	tx.markComplete()
+	assertUserMessages(t, tx, "initial prompt", "legacy earlier", "earlier turn", "kept turn")
+	full := buildConversationEntries(tx.visible())
+	var texts []string
+	for _, r := range full {
+		texts = append(texts, r.text)
+	}
+	want := []string{"initial prompt", "reply 1", "legacy earlier", "reply 2", "earlier turn", "reply 3", "kept turn", "reply 22"}
+	if strings.Join(texts, "|") != strings.Join(want, "|") {
+		t.Fatalf("full conversation = %q, want %q", texts, want)
+	}
+}
+
+func TestWindowedConversationShowsTopLoaderAndResetsScrollerOnTaskSwitch(t *testing.T) {
+	a := conversationFixture(t)
+	base := time.Date(2026, 12, 26, 7, 0, 0, 0, time.UTC)
+	omittedEnd := base.Add(10 * time.Minute)
+	detail := desktopservice.RunDetail{
+		Run:  domainworkflows.Run{ID: "windowed-run", Status: domainworkflows.RunCompleted},
+		Task: domaintasks.Task{ID: "hello", Prompt: "initial hidden prompt", CreatedAt: base},
+		Instructions: []domainworkflows.Instruction{
+			{ID: "i1", Content: "hidden earlier follow-up", Status: domainworkflows.InstructionApplied, CreatedAt: base.Add(5 * time.Minute), AppliedAt: base.Add(5 * time.Minute)},
+			{ID: "i2", Content: "visible kept follow-up", Status: domainworkflows.InstructionApplied, CreatedAt: omittedEnd.Add(time.Second), AppliedAt: omittedEnd.Add(time.Second)},
+		},
+		RuntimeEvents: []desktopservice.RuntimeEventView{
+			{StepRunID: "step-22", Seq: 1, Kind: "message", Text: "visible reply 22", At: omittedEnd.Add(2 * time.Second).Format(time.RFC3339Nano)},
+		},
+		RuntimeEventsTotal:         500,
+		RuntimeEventsOmittedBefore: omittedEnd.Format(time.RFC3339Nano),
+	}
+	a.transcript = newTranscript()
+	a.runID = detail.Run.ID
+	a.applyRunDetail(detail, nil)
+
+	router, frame, click := alignmentRouter(el.Root(a), 1120, 900, 1)
+	nodes := router.AppendSemantics(nil)
+	btn, ok := findSkillControl(nodes, "加载更早的记录")
+	if !ok {
+		t.Fatal("missing top history loader button for windowed conversation")
+	}
+	if _, found := alignmentNode(nodes, "用户消息：hidden earlier follow-up", false); found {
+		t.Fatal("pre-window user bubble leaked above windowed reply")
+	}
+	if _, found := alignmentNode(nodes, "用户消息：visible kept follow-up", false); !found {
+		t.Fatal("kept turn user bubble missing")
+	}
+
+	// Clicking the top button marks history loading without waiting for scroll.
+	a.historyLoading = map[string]bool{a.runID: false}
+	click(btn)
+	if !a.historyLoading[a.runID] {
+		t.Fatal("clicking top history loader did not start loading")
+	}
+	frame()
+	if _, found := findSkillControl(router.AppendSemantics(nil), "加载更早的记录"); found {
+		t.Fatal("load button remained clickable while loading")
+	}
+	if _, found := alignmentNode(router.AppendSemantics(nil), "正在加载更早的记录…", false); !found {
+		t.Fatal("loading indicator missing while history load is in flight")
+	}
+
+	// Completing full history removes the loader and renders earlier turns.
+	delete(a.historyLoading, a.runID)
+	a.transcript.history([]desktopservice.RuntimeEventView{
+		{StepRunID: "step-1", Seq: 1, Kind: "message", Text: "earlier reply", At: omittedEnd.Format(time.RFC3339Nano)},
+		detail.RuntimeEvents[0],
+	})
+	a.transcript.markComplete()
+	a.detail.RuntimeEventsTotal = 2
+	a.detail.RuntimeEvents = append([]desktopservice.RuntimeEventView{{StepRunID: "step-1", Seq: 1, Kind: "message", Text: "earlier reply", At: omittedEnd.Format(time.RFC3339Nano)}}, detail.RuntimeEvents...)
+	a.detail.RuntimeEventsOmittedBefore = ""
+	a.syncMessages()
+	frame()
+	frame()
+	nodes = router.AppendSemantics(nil)
+	if _, found := findSkillControl(nodes, "加载更早的记录"); found {
+		t.Fatal("history loader remained after full history loaded")
+	}
+	if _, found := alignmentNode(nodes, "用户消息：hidden earlier follow-up", false); !found {
+		t.Fatal("earlier user bubble did not appear after full history loaded")
+	}
+
+	// Switching tasks replaces the scroller so stale top-reached state cannot
+	// block OnReachTop in the next conversation.
+	prevScroller := a.scroller
+	a.resetTask("modu")
+	if a.scroller == prevScroller || a.scroller == nil {
+		t.Fatal("resetTask reused previous scroller instance")
 	}
 }

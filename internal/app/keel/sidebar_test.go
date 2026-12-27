@@ -33,10 +33,15 @@ func TestKeelSidebarRecentActivityPreservesPinsAndUpdatesRunningLight(t *testing
 	a := conversationFixture(t)
 	base := time.Now()
 	a.tasks["modu"] = []domaintasks.Task{
-		{ID: "old", Title: "Old", UpdatedAt: base.Add(-time.Hour)},
+		{ID: "old", Title: "Old", UpdatedAt: base.Add(-2 * time.Minute)},
 		{ID: "pin", Title: "Pinned", Pinned: true, UpdatedAt: base.Add(-2 * time.Hour)},
 		{ID: "new", Title: "New", UpdatedAt: base},
 		{ID: "middle", Title: "Middle", UpdatedAt: base.Add(-time.Minute)},
+		{ID: "t4", Title: "Task 4", UpdatedAt: base.Add(-3 * time.Minute)},
+		{ID: "t5", Title: "Task 5", UpdatedAt: base.Add(-4 * time.Minute)},
+		{ID: "t6", Title: "Task 6", UpdatedAt: base.Add(-5 * time.Minute)},
+		{ID: "t7", Title: "Task 7", UpdatedAt: base.Add(-6 * time.Minute)},
+		{ID: "t8", Title: "Task 8", UpdatedAt: base.Add(-7 * time.Minute)},
 		{ID: "oldest", Title: "Oldest", UpdatedAt: base.Add(-3 * time.Hour)},
 	}
 	router, frame, _ := alignmentRouter(el.Root(a), 1120, 900, 1)
@@ -49,21 +54,21 @@ func TestKeelSidebarRecentActivityPreservesPinsAndUpdatesRunningLight(t *testing
 		}
 		return false
 	}
-	if !slices.Equal(a.ui.SidebarVisibleTasks, []string{"pin", "new", "middle", "old"}) {
+	if !slices.Equal(a.ui.SidebarVisibleTasks, []string{"pin", "new", "middle", "old", "t4", "t5", "t6", "t7", "t8"}) {
 		t.Fatalf("initial order: %v", a.ui.SidebarVisibleTasks)
 	}
 	nav := a.ui.SidebarNav
-	a.tasks["modu"][4].UpdatedAt = base.Add(time.Minute)
-	a.tasks["modu"][4].Status = domaintasks.StatusRunning
+	a.tasks["modu"][9].UpdatedAt = base.Add(time.Minute)
+	a.tasks["modu"][9].Status = domaintasks.StatusRunning
 	frame()
 	frame()
-	if !slices.Equal(a.ui.SidebarVisibleTasks, []string{"pin", "oldest", "new", "middle"}) || a.ui.SidebarNav != nav {
+	if !slices.Equal(a.ui.SidebarVisibleTasks, []string{"pin", "oldest", "new", "middle", "old", "t4", "t5", "t6", "t7"}) || a.ui.SidebarNav != nav {
 		t.Fatalf("latest activity did not promote task while retaining pin/navigation: %v", a.ui.SidebarVisibleTasks)
 	}
 	if !hasLight(router.AppendSemantics(nil)) {
 		t.Fatal("running task has no status light")
 	}
-	a.tasks["modu"][4].Status = domaintasks.StatusCompleted
+	a.tasks["modu"][9].Status = domaintasks.StatusCompleted
 	frame()
 	frame()
 	if hasLight(router.AppendSemantics(nil)) {
@@ -86,7 +91,12 @@ func TestKeelSidebarPromotesRunningSessionsAndProjectsWithoutTimestampChanges(t 
 		{ID: "pin-second", Title: "Pinned second", Pinned: true},
 		{ID: "old-new", Title: "Old project recent", UpdatedAt: base},
 		{ID: "old-middle", Title: "Old project middle", UpdatedAt: base.Add(-time.Minute)},
-		{ID: "old-older", Title: "Old project older", UpdatedAt: base.Add(-time.Hour)},
+		{ID: "old-older", Title: "Old project older", UpdatedAt: base.Add(-2 * time.Minute)},
+		{ID: "old-4", Title: "Old project 4", UpdatedAt: base.Add(-3 * time.Minute)},
+		{ID: "old-5", Title: "Old project 5", UpdatedAt: base.Add(-4 * time.Minute)},
+		{ID: "old-6", Title: "Old project 6", UpdatedAt: base.Add(-5 * time.Minute)},
+		{ID: "old-7", Title: "Old project 7", UpdatedAt: base.Add(-6 * time.Minute)},
+		{ID: "old-8", Title: "Old project 8", UpdatedAt: base.Add(-7 * time.Minute)},
 		{ID: "old-running", Title: "Old project running", CreatedAt: base.Add(-2 * time.Hour)},
 	}
 	a.tasks["newer"] = []domaintasks.Task{
@@ -104,10 +114,10 @@ func TestKeelSidebarPromotesRunningSessionsAndProjectsWithoutTimestampChanges(t 
 			t.Fatalf("visible sessions = %v, want %v, stable navigation=%v", a.ui.SidebarVisibleTasks, want, a.ui.SidebarNav == nav)
 		}
 	}
-	assertOrder("pin-first", "pin-second", "recent", "old-new", "old-middle", "old-older", "new-new", "new-running")
-	a.tasks["older"][4].Status = domaintasks.StatusRunning
+	assertOrder("pin-first", "pin-second", "recent", "old-new", "old-middle", "old-older", "old-4", "old-5", "old-6", "old-7", "old-8", "new-new", "new-running")
+	a.tasks["older"][9].Status = domaintasks.StatusRunning
 	a.tasks["newer"][1].Status = domaintasks.StatusRunning
-	assertOrder("pin-first", "pin-second", "new-running", "new-new", "old-running", "old-new", "old-middle", "recent")
+	assertOrder("pin-first", "pin-second", "new-running", "new-new", "old-running", "old-new", "old-middle", "old-older", "old-4", "old-5", "old-6", "old-7", "recent")
 	if dir := os.Getenv("ONECATCH_KEEL_PREVIEWS"); dir != "" {
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			t.Fatal(err)
@@ -124,14 +134,14 @@ func TestKeelSidebarPromotesRunningSessionsAndProjectsWithoutTimestampChanges(t 
 	if !okNewer || !okOlder || !okModu || newer.Min.Y >= older.Min.Y || older.Min.Y >= modu.Min.Y {
 		t.Fatalf("projects did not move with sessions: newer=%v older=%v modu=%v", newer, older, modu)
 	}
-	if !a.ui.SidebarNav.Expanded("project/older") || !a.ui.SidebarNav.Expanded("project/newer") || a.workspaces[0].ID != "modu" || a.tasks["older"][4].ID != "old-running" {
+	if !a.ui.SidebarNav.Expanded("project/older") || !a.ui.SidebarNav.Expanded("project/newer") || a.workspaces[0].ID != "modu" || a.tasks["older"][9].ID != "old-running" {
 		t.Fatal("sorting changed stored order or expansion")
 	}
 	// Another status update reorders automatically, without UpdatedAt moving.
 	a.tasks["newer"][1].Status = domaintasks.StatusCompleted
-	assertOrder("pin-first", "pin-second", "old-running", "old-new", "old-middle", "recent", "new-new", "new-running")
-	a.tasks["older"][4].Status = domaintasks.StatusPaused
-	assertOrder("pin-first", "pin-second", "recent", "old-new", "old-middle", "old-older", "new-new", "new-running")
+	assertOrder("pin-first", "pin-second", "old-running", "old-new", "old-middle", "old-older", "old-4", "old-5", "old-6", "old-7", "recent", "new-new", "new-running")
+	a.tasks["older"][9].Status = domaintasks.StatusPaused
+	assertOrder("pin-first", "pin-second", "recent", "old-new", "old-middle", "old-older", "old-4", "old-5", "old-6", "old-7", "old-8", "new-new", "new-running")
 }
 
 func TestKeelSidebarNativeProjectActionsAndExpansion(t *testing.T) {
@@ -250,8 +260,29 @@ func TestKeelSidebarNativeProjectActionsAndExpansion(t *testing.T) {
 
 func TestKeelSidebarSearchShowAllAndModelRefresh(t *testing.T) {
 	a := conversationFixture(t)
-	a.tasks["modu"] = append(a.tasks["modu"], domaintasks.Task{ID: "extra", Title: "Fourth task", WorkspaceID: "modu", Prompt: "unique search phrase"})
+	base := time.Now()
+	for i := range a.tasks["modu"] {
+		a.tasks["modu"][i].UpdatedAt = base.Add(-time.Duration(i) * time.Minute)
+	}
+	for i := len(a.tasks["modu"]); i < sidebarProjectVisibleLimit; i++ {
+		a.tasks["modu"] = append(a.tasks["modu"], domaintasks.Task{
+			ID: "task-" + string(rune('a'+i)), Title: "Visible task " + string(rune('A'+i)),
+			WorkspaceID: "modu", UpdatedAt: base.Add(-time.Duration(i) * time.Minute),
+		})
+	}
 	router, frame, click := alignmentRouter(el.Root(a), 1120, 900, 1)
+	if _, ok := findSkillControl(router.AppendSemantics(nil), "展开显示"); ok {
+		t.Fatalf("show-all appeared at %d tasks", len(a.tasks["modu"]))
+	}
+	a.tasks["modu"] = append(a.tasks["modu"], domaintasks.Task{
+		ID: "extra", Title: "Ninth task", WorkspaceID: "modu",
+		Prompt: "unique search phrase", UpdatedAt: base.Add(-time.Hour),
+	})
+	frame()
+	frame()
+	if _, ok := findSkillControl(router.AppendSemantics(nil), "Ninth task"); ok {
+		t.Fatal("task past 8-session limit was visible before expanding")
+	}
 	box, ok := findSkillControl(router.AppendSemantics(nil), "展开显示")
 	if !ok {
 		t.Fatal("missing show-all command")
@@ -261,20 +292,20 @@ func TestKeelSidebarSearchShowAllAndModelRefresh(t *testing.T) {
 	if !a.ui.ShowAll["modu"] || a.ui.SidebarNav != view {
 		t.Fatal("show-all rebuilt component identity")
 	}
-	if _, ok := findSkillControl(router.AppendSemantics(nil), "Fourth task"); !ok {
+	if _, ok := findSkillControl(router.AppendSemantics(nil), "Ninth task"); !ok {
 		t.Fatal("show-all omitted task")
 	}
 	a.query = "unique search phrase"
 	frame()
 	frame()
-	if _, ok := findSkillControl(router.AppendSemantics(nil), "Fourth task"); !ok {
+	if _, ok := findSkillControl(router.AppendSemantics(nil), "Ninth task"); !ok {
 		t.Fatal("prompt search omitted match")
 	}
 	if _, ok := findSkillControl(router.AppendSemantics(nil), "Say hello"); ok {
 		t.Fatal("search retained nonmatching task")
 	}
 	a.query = ""
-	a.tasks["modu"][3].Title = "Renamed task"
+	a.tasks["modu"][8].Title = "Renamed task"
 	frame()
 	frame()
 	if _, ok := findSkillControl(router.AppendSemantics(nil), "Renamed task"); !ok {

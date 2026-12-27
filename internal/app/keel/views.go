@@ -639,10 +639,28 @@ func (a *app) message(cx *el.Context, index int) el.Element {
 	} else {
 		row = a.messageEntry(cx, e, index)
 	}
+	if index == 0 && a.hasOmittedHistory() {
+		row = el.Div().NoShrink().WFull().Child(a.historyLoaderBanner(cx), row)
+	}
 	if index == len(rows)-1 {
 		return el.Div().NoShrink().WFull().Pb(a.conversationBottomInset()).Child(row)
 	}
 	return row
+}
+
+func (a *app) historyLoaderBanner(cx *el.Context) el.Element {
+	var pill el.Element
+	if a.historyLoading[a.runID] {
+		pill = el.Div().Row().Items(el.Center).Gap(6).Px(14).Py(6).Rounded(999).Bg(theme.Subtle).Border(1, seamColor).
+			Child(el.Text("正在加载更早的记录…").TextSize(12).TextColor(theme.Muted))
+	} else {
+		pill = el.Div().ID("load-earlier-history").Role("button").Name("加载更早的记录").Focusable(true).
+			Row().Items(el.Center).Gap(6).Px(14).Py(6).Rounded(999).Bg(theme.Subtle).Border(1, seamColor).
+			CursorPointer().Hover(func(s *el.Style) { s.Bg(theme.SubtleHover) }).FocusStyle(neutralFocus).
+			OnClick(a.loadFullHistory).
+			Child(uiassets.Lucide(cx, "arrow-up", 13, theme.Muted), el.Text("加载更早的记录").TextSize(12).TextColor(theme.Muted))
+	}
+	return el.Div().NoShrink().WFull().Pt(12).Pb(4).Row().Justify(el.Center).Child(pill)
 }
 
 func (a *app) messageEntry(cx *el.Context, e *entry, index int) el.Element {
@@ -865,7 +883,10 @@ func (a *app) conversationScroll(cx *el.Context) el.Element {
 	clear(a.conversation.renderedRows)
 	area := el.Div().Grow().H(el.Dp(0)).Items(el.Stretch).Child(a.scroller.Render(cx))
 	a.conversation.selection.Decorate(cx, area)
-	if a.historyLoading[a.runID] {
+	rows := a.displayedConversationRows()
+	if a.hasOmittedHistory() && len(rows) == 0 {
+		area.Child(el.Div().Absolute().Top(8).Left(0).Right(0).Child(a.historyLoaderBanner(cx)))
+	} else if a.historyLoading[a.runID] && (len(rows) == 0 || !a.conversation.renderedRows[rows[0].key]) {
 		area.Child(el.Div().Absolute().Top(8).Left(0).Right(0).Row().Justify(el.Center).Child(el.Text("正在加载更早的记录…").TextSize(12).TextColor(theme.Muted).Bg(theme.Surface).Rounded(8).Px(12).Py(6)))
 	}
 	if a.detail == nil || !a.scroller.IsScrolledUp(cx) {

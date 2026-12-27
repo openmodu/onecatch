@@ -24,10 +24,11 @@ import (
 const sectionTitleWeight = font.SemiBold
 
 const (
-	mainTitleBarHeight     float32 = 52
-	macSidebarToggleLeft   float32 = 94
-	sidebarPeekInset       float32 = 8
-	sidebarHeaderRowHeight float32 = 36
+	mainTitleBarHeight         float32 = 52
+	macSidebarToggleLeft       float32 = 94
+	sidebarPeekInset           float32 = 8
+	sidebarHeaderRowHeight     float32 = 36
+	sidebarProjectVisibleLimit         = 8
 )
 
 // Sidebar owns navigation, expansion, scrolling, keyboard handling and context
@@ -108,7 +109,7 @@ func (a *app) sidebarPanel(cx *el.Context, height float32, peek bool) el.Element
 			}
 			tasks = append(tasks, task)
 		}
-		// Sort before limiting the collapsed project to three tasks. Pinned
+		// Sort before limiting the collapsed project to eight tasks. Pinned
 		// tasks stay in their separate section, preserving their order.
 		slices.SortStableFunc(tasks, func(a, b domaintasks.Task) int {
 			if runningA, runningB := a.Status == domaintasks.StatusRunning, b.Status == domaintasks.StatusRunning; runningA != runningB {
@@ -121,12 +122,12 @@ func (a *app) sidebarPanel(cx *el.Context, height float32, peek bool) el.Element
 		})
 		visible := len(tasks)
 		if !a.ui.ShowAll[w.ID] && query == "" && a.ui.Filter == "" {
-			visible = min(3, visible)
+			visible = min(sidebarProjectVisibleLimit, visible)
 		}
 		for _, task := range tasks[:visible] {
 			project.Children = append(project.Children, a.sidebarTask(task))
 		}
-		if len(tasks) > 3 && query == "" && a.ui.Filter == "" {
+		if len(tasks) > sidebarProjectVisibleLimit && query == "" && a.ui.Filter == "" {
 			label := "展开显示"
 			if a.ui.ShowAll[w.ID] {
 				label = "收起"

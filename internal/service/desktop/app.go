@@ -204,10 +204,15 @@ type RunDetail struct {
 	RuntimeEvents []RuntimeEventView         `json:"runtimeEvents"`
 	// RuntimeEventsTotal is how many entries the transcript has in full, which
 	// may exceed the window carried in RuntimeEvents.
-	RuntimeEventsTotal int                           `json:"runtimeEventsTotal"`
-	Instructions       []domainworkflows.Instruction `json:"instructions"`
-	Active             bool                          `json:"active"`
-	LastError          string                        `json:"lastError,omitempty"`
+	RuntimeEventsTotal int `json:"runtimeEventsTotal"`
+	// RuntimeEventsOmittedBefore is the latest timestamp among runtime events
+	// omitted by the initial transcript window. Non-runtime entries at or
+	// before this instant belong to the omitted prefix and stay hidden until
+	// the full transcript is loaded.
+	RuntimeEventsOmittedBefore string                        `json:"runtimeEventsOmittedBefore,omitempty"`
+	Instructions               []domainworkflows.Instruction `json:"instructions"`
+	Active                     bool                          `json:"active"`
+	LastError                  string                        `json:"lastError,omitempty"`
 }
 
 // runtimeTranscriptWindow bounds what opening a run ships to the UI. A long
@@ -1498,14 +1503,40 @@ func (a *Service) GetRunDetail(ctx context.Context, runID string) (RunDetail, er
 		detail.RuntimeEvents = append(detail.RuntimeEvents, views...)
 	}
 	detail.RuntimeEventsTotal = len(detail.RuntimeEvents)
-	if len(detail.RuntimeEvents) > runtimeTranscriptWindow {
-		// Keep the newest end of the transcript. The frontend renders every
-		// entry it is given through a Markdown pipeline, so a long history is
-		// paid for in mounted components even though the user is looking at the
-		// bottom of it; RuntimeEventsTotal tells it to offer the rest.
-		detail.RuntimeEvents = detail.RuntimeEvents[len(detail.RuntimeEvents)-runtimeTranscriptWindow:]
-	}
+	detail.RuntimeEvents, detail.RuntimeEventsOmittedBefore = windowRuntimeEvents(detail.RuntimeEvents, runtimeTranscriptWindow)
 	return detail, nil
+}
+
+// windowRuntimeEvents keeps the newest slice of folded runtime events within
+// limit, aligning the cut to a whole StepRun boundary when possible so opening
+// a long conversation does not land mid-turn. It also returns the latest
+// timestamp among omitted events so callers can hide earlier prompts and
+// follow-ups until the full transcript is loaded.
+func windowRuntimeEvents(events []RuntimeEventView, limit int) ([]RuntimeEventView, string) {
+	if limit <= 0 || len(events) <= limit {
+		return events, ""
+	}
+	cut := len(events) - limit
+	if cut > 0 && events[cut].StepRunID != "" && events[cut-1].StepRunID == events[cut].StepRunID {
+		next := cut + 1
+		for next < len(events) && events[next].StepRunID == events[cut].StepRunID {
+			next++
+		}
+		if next < len(events) {
+			cut = next
+		}
+	}
+	var omittedBefore time.Time
+	for _, ev := range events[:cut] {
+		if at, err := time.Parse(time.RFC3339Nano, ev.At); err == nil && at.After(omittedBefore) {
+			omittedBefore = at
+		}
+	}
+	cutoff := ""
+	if !omittedBefore.IsZero() {
+		cutoff = omittedBefore.Format(time.RFC3339Nano)
+	}
+	return events[cut:], cutoff
 }
 
 // GetRunTranscript returns the whole folded transcript, without the window

@@ -113,9 +113,13 @@ type liveFrames struct {
 func newConversation(parent context.Context, b *backend) *app {
 	ctx, cancel := context.WithCancel(parent)
 	a := &app{backend: b, ctx: ctx, cancel: cancel, tasks: make(map[string][]domaintasks.Task), transcript: newTranscript(), docs: make(map[string]*markdown.Doc), answers: make(map[string]string), pendingResponses: make(map[string]bool)}
-	// The Wails client's round arrow replaces the built-in latest pill.
-	a.scroller = kit.MessageScroller(nil, 140, a.message).LatestButton(false).OnReachTop(a.loadFullHistory)
+	a.scroller = a.newMessageScroller()
 	return a
+}
+
+func (a *app) newMessageScroller() *kit.MessageScrollerView {
+	// The Wails client's round arrow replaces the built-in latest pill.
+	return kit.MessageScroller(nil, 140, a.message).LatestButton(false).OnReachTop(a.loadFullHistory)
 }
 
 func newApp(b *backend) *app {
@@ -349,6 +353,7 @@ func (a *app) resetTask(workspaceID string) {
 	a.stateView = nil
 	a.transcript, a.docs = newTranscript(), make(map[string]*markdown.Doc)
 	a.conversation = conversationState{}
+	a.scroller, a.scrollerKeys, a.rowSigs = a.newMessageScroller(), nil, nil
 	a.answers, a.pendingResponses = make(map[string]string), make(map[string]bool)
 	a.runtime.SetDisabled(false)
 	a.workflow.SetDisabled(false)
@@ -563,6 +568,9 @@ func (a *app) syncMessages() {
 				rowActive = a.processState(e).active
 			}
 			sig = rowSignature(e, rowActive, i == len(a.conversationRows)-1)
+		}
+		if i == 0 && a.hasOmittedHistory() {
+			sig ^= 0x9e3779b97f4a7c15
 		}
 		seen[e.key] = true
 		if a.rowSigs[e.key] != sig {
@@ -923,9 +931,13 @@ func (a *app) stop() {
 	}()
 }
 
+func (a *app) hasOmittedHistory() bool {
+	return a.detail != nil && !a.transcript.complete && a.detail.RuntimeEventsTotal > len(a.detail.RuntimeEvents)
+}
+
 func (a *app) loadFullHistory() {
 	id, version := a.runID, a.selection
-	if id == "" || a.loading || a.detail == nil || a.transcript.complete || a.detail.RuntimeEventsTotal <= len(a.detail.RuntimeEvents) || a.historyLoading[id] {
+	if id == "" || a.loading || !a.hasOmittedHistory() || a.historyLoading[id] {
 		return
 	}
 	if a.historyLoading == nil {
@@ -942,10 +954,11 @@ func (a *app) loadFullHistory() {
 			a.fail(err)
 			if err == nil {
 				a.transcript.history(events)
-				a.transcript.complete = true
+				a.transcript.markComplete()
 				if a.detail != nil {
 					a.detail.RuntimeEventsTotal = len(events)
 					a.detail.RuntimeEvents = events
+					a.detail.RuntimeEventsOmittedBefore = ""
 				}
 				a.syncMessages()
 			}
