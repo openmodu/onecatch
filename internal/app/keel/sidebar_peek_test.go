@@ -19,6 +19,7 @@ import (
 	"github.com/dyike/keel/gio/op"
 	"github.com/dyike/keel/gio/unit"
 	"github.com/dyike/keel/ui/el"
+	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/theme"
 )
 
@@ -80,6 +81,19 @@ func TestCollapsedSidebarHoverPreviewAndNestedMenus(t *testing.T) {
 			if !ok || panel.Bounds.Min != image.Pt(8*scale, top*scale) || panel.Bounds.Dy() != 560*scale {
 				t.Fatal("preview misplaced", panel.Bounds)
 			}
+			row, ok := sidebarControl(router.AppendSemantics(nil), "Say hello")
+			if !ok {
+				t.Fatal("missing session in temporary sidebar")
+			}
+			move(float32(row.Min.X+row.Dx()/2), float32(row.Min.Y+row.Dy()/2))
+			now = now.Add(kit.TooltipDelay + time.Millisecond)
+			settle()
+			checkPreviewSelection(t, &router, settle, &now, scale)
+			if !a.ui.SidebarPeek {
+				t.Fatal("selection closed temporary sidebar")
+			}
+			router.Queue(key.Event{Name: key.NameEscape, State: key.Press}, key.Event{Name: key.NameEscape, State: key.Release})
+			settle()
 			project := find("modu")
 			move(float32(project.Min.X+project.Dx()/2), float32(project.Min.Y+project.Dy()/2))
 			now = now.Add(200 * time.Millisecond)

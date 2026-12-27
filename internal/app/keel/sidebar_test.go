@@ -154,7 +154,7 @@ func TestKeelSidebarNativeProjectActionsAndExpansion(t *testing.T) {
 		router, frame, click := alignmentRouter(el.Root(a), 1120, 900, scale)
 		find := func(label string) image.Rectangle {
 			t.Helper()
-			box, ok := findSkillControl(router.AppendSemantics(nil), label)
+			box, ok := sidebarControl(router.AppendSemantics(nil), label)
 			if !ok {
 				t.Fatalf("missing %q at %dx", label, scale)
 			}
@@ -165,7 +165,7 @@ func TestKeelSidebarNativeProjectActionsAndExpansion(t *testing.T) {
 			t.Fatalf("not the standard Keel row: %v", project)
 		}
 		for _, label := range []string{"新建任务", "项目操作"} {
-			if _, ok := findSkillControl(router.AppendSemantics(nil), label); ok {
+			if _, ok := sidebarControl(router.AppendSemantics(nil), label); ok {
 				t.Fatalf("idle project exposes %q", label)
 			}
 		}
@@ -178,7 +178,7 @@ func TestKeelSidebarNativeProjectActionsAndExpansion(t *testing.T) {
 		plus, actions := find("新建任务"), find("项目操作")
 		move(f32.Pt(float32(700*scale), float32(400*scale)))
 		for _, label := range []string{"新建任务", "项目操作"} {
-			if _, ok := findSkillControl(router.AppendSemantics(nil), label); ok {
+			if _, ok := sidebarControl(router.AppendSemantics(nil), label); ok {
 				t.Fatalf("project %q remains interactive after hover leaves", label)
 			}
 		}
@@ -283,7 +283,7 @@ func TestKeelSidebarSearchShowAllAndModelRefresh(t *testing.T) {
 	})
 	frame()
 	frame()
-	if _, ok := findSkillControl(router.AppendSemantics(nil), "Ninth task"); ok {
+	if _, ok := sidebarControl(router.AppendSemantics(nil), "Ninth task"); ok {
 		t.Fatal("task past 8-session limit was visible before expanding")
 	}
 	box, ok := findSkillControl(router.AppendSemantics(nil), "展开显示")
@@ -295,23 +295,23 @@ func TestKeelSidebarSearchShowAllAndModelRefresh(t *testing.T) {
 	if !a.ui.ShowAll["modu"] || a.ui.SidebarNav != view {
 		t.Fatal("show-all rebuilt component identity")
 	}
-	if _, ok := findSkillControl(router.AppendSemantics(nil), "Ninth task"); !ok {
+	if _, ok := sidebarControl(router.AppendSemantics(nil), "Ninth task"); !ok {
 		t.Fatal("show-all omitted task")
 	}
 	a.query = "unique search phrase"
 	frame()
 	frame()
-	if _, ok := findSkillControl(router.AppendSemantics(nil), "Ninth task"); !ok {
+	if _, ok := sidebarControl(router.AppendSemantics(nil), "Ninth task"); !ok {
 		t.Fatal("prompt search omitted match")
 	}
-	if _, ok := findSkillControl(router.AppendSemantics(nil), "Say hello"); ok {
+	if _, ok := sidebarControl(router.AppendSemantics(nil), "Say hello"); ok {
 		t.Fatal("search retained nonmatching task")
 	}
 	a.query = ""
 	a.tasks["modu"][8].Title = "Renamed task"
 	frame()
 	frame()
-	if _, ok := findSkillControl(router.AppendSemantics(nil), "Renamed task"); !ok {
+	if _, ok := sidebarControl(router.AppendSemantics(nil), "Renamed task"); !ok {
 		t.Fatal("refreshed model omitted renamed task")
 	}
 }
@@ -380,6 +380,8 @@ func TestKeelSidebarTaskHoverPreviewActions(t *testing.T) {
 	applyPalette(false)
 	for _, scale := range []int{1, 2} {
 		a := conversationFixture(t)
+		wt := &workspaces.Worktree{Branch: "onecatch/test-preview", Path: "/tmp/有空格的目录/worktree"}
+		a.tasks["modu"][0].Worktree = wt
 		root := el.Root(a)
 		var router input.Router
 		var ops op.Ops
@@ -408,7 +410,7 @@ func TestKeelSidebarTaskHoverPreviewActions(t *testing.T) {
 		}
 		find := func(label string) image.Rectangle {
 			t.Helper()
-			box, ok := findSkillControl(router.AppendSemantics(nil), label)
+			box, ok := sidebarControl(router.AppendSemantics(nil), label)
 			if !ok {
 				t.Fatalf("missing %q at %dx", label, scale)
 			}
@@ -419,7 +421,7 @@ func TestKeelSidebarTaskHoverPreviewActions(t *testing.T) {
 				_, ok := alignmentNode(router.AppendSemantics(nil), label, false)
 				return ok
 			}
-			_, ok := findSkillControl(router.AppendSemantics(nil), label)
+			_, ok := sidebarControl(router.AppendSemantics(nil), label)
 			return ok
 		}
 		settle()
@@ -440,6 +442,28 @@ func TestKeelSidebarTaskHoverPreviewActions(t *testing.T) {
 		if !shown("任务详情：Say hello") {
 			t.Fatalf("preview missing: state=%+v order=%v hello=%v", a.ui.SidebarPreview, a.ui.SidebarVisibleTasks, hello)
 		}
+		move(actions)
+		now = now.Add(time.Second)
+		settle()
+		checkPreviewSelection(t, &router, settle, &now, scale)
+		copyPath := find("复制路径")
+		click(copyPath)
+		if _, data, ok := router.WriteClipboard(); !ok || string(data) != wt.Path {
+			t.Fatalf("copy path got %q, want %q", data, wt.Path)
+		}
+		panel, ok := alignmentNode(router.AppendSemantics(nil), "任务详情：Say hello", false)
+		if !ok {
+			t.Fatal("copying the path dismissed the preview")
+		}
+		// Focus the start of the path, then select both detail lines.
+		pathStart := image.Pt(panel.Bounds.Min.X+20*scale, panel.Bounds.Max.Y-21*scale)
+		click(image.Rectangle{Min: pathStart, Max: pathStart.Add(image.Pt(1, 1))})
+		selectionKey(&router, settle, "A")
+		selectionKey(&router, settle, "C")
+		if _, data, ok := router.WriteClipboard(); !ok || string(data) != wt.Branch+"\n"+wt.Path {
+			t.Fatalf("preview selection missing branch or path: %q", data)
+		}
+		move(hello)
 		router.Queue(key.Event{Name: key.NameEscape, State: key.Press})
 		settle()
 		if shown("任务详情：Say hello") {
@@ -485,6 +509,7 @@ func TestRenderKeelSidebarCodexInteractions(t *testing.T) {
 		a.ui.Preferences.SidebarWidth = 320
 		a.tasks["modu"][0].Title = "更新 onecatch 桌面菜单"
 		a.tasks["modu"][1].Title = "设计 Git Worktree 支持，保留独立工作目录中的修改和执行记录"
+		a.tasks["modu"][1].Worktree = &workspaces.Worktree{Managed: true, Branch: "onecatch/sidebar", Path: "/tmp/worktrees/sidebar"}
 		a.tasks["modu"][1].WorkspaceID = "modu"
 		a.tasks["modu"][2].Title = "吸收 Void 项目优点"
 		a.tasks["modu"] = append(a.tasks["modu"], domaintasks.Task{ID: "ios", Title: "你能自己测 ios 吗", WorkspaceID: "modu", Harness: "codex"})
@@ -505,7 +530,7 @@ func TestRenderKeelSidebarCodexInteractions(t *testing.T) {
 				for range 4 {
 					frame()
 				}
-				box, ok := findSkillControl(router.AppendSemantics(nil), a.tasks["modu"][1].Title)
+				box, ok := sidebarControl(router.AppendSemantics(nil), a.tasks["modu"][1].Title)
 				if !ok {
 					t.Fatal("missing preview task")
 				}
@@ -565,7 +590,7 @@ func TestKeelSidebarDirectPinAndConfirmedDeletePersist(t *testing.T) {
 	router, frame, click := alignmentRouter(el.Root(a), 1120, 900, 1)
 	find := func(label string) image.Rectangle {
 		t.Helper()
-		box, ok := findSkillControl(router.AppendSemantics(nil), label)
+		box, ok := sidebarControl(router.AppendSemantics(nil), label)
 		if !ok {
 			t.Fatalf("missing %s", label)
 		}
@@ -645,5 +670,120 @@ func TestRunningSidebarIconDoesNotScheduleAnimation(t *testing.T) {
 	frame()
 	if at, ok := router.PeekWakeup(); ok {
 		t.Fatalf("steady running icon scheduled a redraw at %v", at)
+	}
+}
+
+func TestSidebarSessionTypeAndWorktreeMenu(t *testing.T) {
+	a := conversationFixture(t)
+	task := &a.tasks["modu"][0]
+	task.Title = "fix(ui): 支持截图"
+	task.Worktree = &workspaces.Worktree{Managed: true, Branch: "onecatch/hello", Root: "/tmp/hello"}
+	if taskCategory(*task) != "fix" {
+		t.Fatal("missing inferred type")
+	}
+	router, frame, _ := alignmentRouter(el.Root(a), 1120, 800, 1)
+	check := func(name string) {
+		t.Helper()
+		if _, ok := alignmentNode(router.AppendSemantics(nil), name, name == uiText("清理 Worktree")); !ok {
+			t.Fatalf("missing %s", name)
+		}
+	}
+	check("Worktree")
+	check(uiText("修复"))
+	task.Category = "perf"
+	frame()
+	frame()
+	check(uiText("性能"))
+	menu := a.taskMenu(*task)
+	menu.SetValue(true)
+	frame()
+	frame()
+	check(uiText("清理 Worktree"))
+	task.Worktree.Unavailable = true
+	frame()
+	frame()
+	if a.taskMenu(*task) == menu || menu.Value() {
+		t.Fatal("stale cleanup action")
+	}
+	check(uiText("已清理"))
+}
+
+func TestLegacySessionCategories(t *testing.T) {
+	for text, want := range map[string]string{"修复登录异常": "fix", "增加图片预览": "feat", "性能优化": "perf", "重构项目列表": "refactor", "补齐测试": "test", "完善文档": "docs", "调研模型": "research", "升级依赖": "chore", "Hello": "other"} {
+		if got := taskCategory(domaintasks.Task{Prompt: text}); got != want {
+			t.Errorf("%s: %s", text, got)
+		}
+	}
+}
+
+func TestSidebarWorktreeAndTypePrecedeLongTitle(t *testing.T) {
+	for _, scale := range []int{1, 2} {
+		a := conversationFixture(t)
+		a.ui.Preferences.SidebarWidth = 180
+		task := &a.tasks["modu"][0]
+		task.Title = "长标题需要截断时应保留工作目录和操作类型"
+		task.Category = "fix"
+		task.Worktree = &workspaces.Worktree{Managed: true}
+		router, frame, _ := alignmentRouter(el.Root(a), 1120, 800, scale)
+		for _, pinned := range []bool{false, true} {
+			task.Pinned = pinned
+			frame()
+			frame()
+			nodes := router.AppendSemantics(nil)
+			loc, l := alignmentNode(nodes, "Worktree", false)
+			kind, k := alignmentNode(nodes, uiText("修复"), false)
+			label, b := alignmentNode(nodes, task.Title, false)
+			agent, r := alignmentNode(nodes, "Agent 图标："+task.Harness, false)
+			if !l || !b || !k || !r || loc.Bounds.Max.X > kind.Bounds.Min.X || kind.Bounds.Max.X >= agent.Bounds.Min.X || agent.Bounds.Max.X >= label.Bounds.Min.X || label.Bounds.Dx() < 21*scale {
+				t.Fatalf("pinned=%v scale=%d location=%v type=%v label=%v agent=%v", pinned, scale, loc.Bounds, kind.Bounds, label.Bounds, agent.Bounds)
+			}
+		}
+	}
+}
+
+// Session titles live inside the clickable sidebar row alongside the agent.
+func sidebarControl(nodes []input.SemanticNode, name string) (image.Rectangle, bool) {
+	for _, n := range nodes {
+		if !n.Desc.Disabled && n.Desc.Gestures&input.ClickGesture != 0 {
+			if n.Desc.Label == name {
+				return n.Desc.Bounds, true
+			}
+			for _, category := range taskCategories {
+				if n.Desc.Label == uiText(category.zh) {
+					if _, ok := alignmentNode(n.Children, name, false); ok {
+						return n.Desc.Bounds, true
+					}
+					break
+				}
+			}
+		}
+		if box, ok := sidebarControl(n.Children, name); ok {
+			return box, true
+		}
+	}
+	return image.Rectangle{}, false
+}
+
+func checkPreviewSelection(t *testing.T, router *input.Router, frame func(), now *time.Time, scale int) {
+	t.Helper()
+	panel, ok := alignmentNode(router.AppendSemantics(nil), "任务详情：Say hello", false)
+	if !ok {
+		t.Fatal("missing session preview")
+	}
+	start := f32.Pt(float32(panel.Bounds.Min.X+12*scale), float32(panel.Bounds.Min.Y+21*scale))
+	end := start.Add(f32.Pt(float32(23*scale), 0))
+	router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: start})
+	frame()
+	*now = now.Add(time.Second)
+	frame()
+	router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Position: start, Buttons: pointer.ButtonPrimary, Time: time.Second})
+	frame()
+	router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: end, Buttons: pointer.ButtonPrimary, Time: time.Second + 100*time.Millisecond})
+	frame()
+	router.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, Position: end, Time: time.Second + 150*time.Millisecond})
+	frame()
+	selectionKey(router, frame, "C")
+	if _, data, ok := router.WriteClipboard(); !ok || string(data) != "Say" {
+		t.Fatalf("drag copy got %q, want just Say", data)
 	}
 }

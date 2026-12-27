@@ -253,8 +253,9 @@ func (a *app) effectiveWorktreeMode() string {
 	return "project"
 }
 func (a *app) worktreeLabel() string {
-	if a.task != nil && a.task.Worktree != nil {
-		return "Worktree"
+	if a.task != nil {
+		_, label := taskLocation(*a.task)
+		return label
 	}
 	switch a.effectiveWorktreeMode() {
 	case "new":
@@ -390,6 +391,10 @@ func (a *app) workspaceCaption(cx *el.Context) el.Element {
 	}
 	if w, ok := a.selectedWorker(); width >= 660 && a.remoteConversation() && ok && w.SyncLocal {
 		info.Child(el.Text("按轮同步").MaxLines(1).TextSize(11.5).TextColor(theme.Muted))
+	}
+	if a.task != nil && a.task.Worktree != nil && a.task.Worktree.Unavailable {
+		info.Child(el.Text("Worktree " + uiText("已清理")).TextSize(12).TextColor(theme.Muted))
+		return row
 	}
 	snapshot := a.captionGit
 	if snapshot == nil || !snapshot.IsRepo {

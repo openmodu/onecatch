@@ -161,3 +161,40 @@ func (i *Inspector) CreateWorktree(ctx context.Context, workspace, destination, 
 	identity.Path, identity.Branch, identity.Head = path, branch, head
 	return identity, nil
 }
+
+// CheckWorktreeRemoval includes ignored files: git worktree remove can discard
+// those even without --force. Keep the branch, including unpushed commits.
+func (i *Inspector) CheckWorktreeRemoval(ctx context.Context, project string, target domainworkspaces.Worktree) (string, error) {
+	source, err := i.WorktreeIdentity(ctx, project)
+	if err != nil {
+		return "", err
+	}
+	if source.CommonDir != target.CommonDir || source.Root == target.Root || target.GitDir == target.CommonDir {
+		return "", fmt.Errorf("不能清理主工作目录或其他仓库的 Worktree")
+	}
+	ref, err := i.run(ctx, target.Root, "symbolic-ref", "--quiet", "HEAD")
+	if err != nil || strings.TrimSpace(ref) != "refs/heads/"+target.Branch {
+		return "", fmt.Errorf("Worktree 分支已改变，无法清理")
+	}
+	status, err := i.run(ctx, target.Root, "status", "--porcelain=v1", "--untracked-files=normal", "--ignored=matching", "--ignore-submodules=none")
+	if err != nil {
+		return "", err
+	}
+	if status != "" {
+		return "", fmt.Errorf("Worktree 有未提交、未跟踪或被忽略的文件，请先移走或处理后再清理：%s", strings.SplitN(status, "\n", 2)[0])
+	}
+	ahead, err := i.run(ctx, project, "rev-list", "--count", "HEAD..refs/heads/"+target.Branch)
+	if err != nil {
+		return "", err
+	}
+	unpushed, err := i.run(ctx, target.Root, "rev-list", "--count", "HEAD", "--not", "--remotes")
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("相对项目 HEAD 独有的提交：%s；本地远程跟踪分支未包含的提交：%s。", strings.TrimSpace(ahead), strings.TrimSpace(unpushed)), nil
+}
+
+func (i *Inspector) RemoveWorktree(ctx context.Context, project, root string) error {
+	_, err := i.run(ctx, project, "worktree", "remove", "--", root)
+	return err
+}

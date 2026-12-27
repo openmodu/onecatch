@@ -20,6 +20,7 @@ import (
 var ErrWorkspacePathExists = errors.New("workspace path already exists")
 
 type TasksRepo interface {
+	MarkWorktreeRemoved(context.Context, string, string) error
 	UpdateAnalyzedTaskDetails(context.Context, domaintasks.Task, string, string, time.Time) (domaintasks.Task, error)
 	UpdateTaskDetails(context.Context, string, string, string, time.Time) (domaintasks.Task, error)
 	SaveWorkspace(context.Context, domainworkspaces.Workspace) error
@@ -348,4 +349,27 @@ func (r *tasksImpl) updateTaskDetails(ctx context.Context, id, title, category s
 		return task, err
 	}
 	return task, nil
+}
+
+// Keep the binding for history. Clearing it would silently redirect later runs
+// to the main checkout. Do not overwrite concurrent title/status updates.
+func (r *tasksImpl) MarkWorktreeRemoved(ctx context.Context, id, root string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !localfile.ValidID(id) {
+		return domaintasks.ErrInvalid
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	task, err := r.getTaskLocked(id)
+	if err != nil {
+		return err
+	}
+	if task.Worktree == nil || task.Worktree.Root != root || !task.Worktree.Managed {
+		return domaintasks.ErrInvalid
+	}
+	task.Worktree.Unavailable = true
+	task.Worktree.Reason = "removed"
+	return localfile.WriteJSONAtomic(r.taskPath(id), task)
 }

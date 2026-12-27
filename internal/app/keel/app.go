@@ -237,6 +237,7 @@ func (a *app) refresh() {
 	go func() {
 		workspaces, err := a.backend.service.ListWorkspaces(a.ctx)
 		tasks := make(map[string][]domaintasks.Task, len(workspaces))
+		categories := make(map[string]string)
 		if err == nil && len(workspaces) > 0 {
 			// ListTasks scans the entire task directory even for one project.
 			var all []domaintasks.Task
@@ -247,6 +248,9 @@ func (a *app) refresh() {
 			for _, task := range all {
 				if _, ok := tasks[task.WorkspaceID]; ok {
 					tasks[task.WorkspaceID] = append(tasks[task.WorkspaceID], task)
+					if task.Category == "" {
+						categories[task.ID] = taskCategory(task)
+					}
 				}
 			}
 		}
@@ -265,6 +269,7 @@ func (a *app) refresh() {
 			if workersErr == nil {
 				a.workers = workers
 			}
+			a.ui.SidebarCategories = categories
 			a.workspaces, a.tasks, a.runtimes, a.definitions, a.settings = workspaces, tasks, runtimes, definitions, settings
 			if a.page == "usage" {
 				a.loadUsage(false)
@@ -733,6 +738,10 @@ func (a *app) canResumeEmpty() bool {
 }
 
 func (a *app) sendWithMode(steer bool) {
+	if a.task != nil && a.task.Worktree != nil && a.task.Worktree.Unavailable {
+		a.errorText = "此会话的 Worktree 已清理，请新建会话继续工作"
+		return
+	}
 	if a.busy || a.loading || a.closed || a.instructionBusy() || a.attachments.Loading || a.attachments.Picking {
 		return
 	}

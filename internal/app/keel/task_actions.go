@@ -20,10 +20,13 @@ func (a *app) cachedTask(id string) (domaintasks.Task, bool) {
 	return domaintasks.Task{}, false
 }
 
+type taskMenuState struct{ pinned, cleanup bool }
+
 func (a *app) taskMenu(task domaintasks.Task) *kit.MenuView {
 	menu := a.ui.TaskMenus[task.ID]
-	if menu != nil && a.ui.TaskMenuPinned[task.ID] != task.Pinned {
-		// Rebuild so the pin entry's label and icon follow the task.
+	w := task.Worktree
+	state := taskMenuState{task.Pinned, w != nil && w.Managed && !w.Main && !w.Current && !w.Unavailable}
+	if menu != nil && a.ui.TaskMenuState[task.ID] != state {
 		menu.SetValue(false)
 		menu = nil
 	}
@@ -40,19 +43,31 @@ func (a *app) taskMenu(task domaintasks.Task) *kit.MenuView {
 			if !exists {
 				return
 			}
+			category := current.Category
+			if category == "" {
+				category = "auto"
+			}
+			a.ui.TaskCategory.SetValue(category)
 			a.ui.TaskRenameID, a.ui.TaskTitle = current.ID, current.Title
 			a.errorText = ""
 			a.ui.TaskDialog.SetValue(true)
 		}).ContentItem(pin, "", menuIcon(pinIcon, pin), func() {
 			a.toggleTaskPinned(task.ID)
-		}).Separator().ContentItem("删除", "", menuIcon("trash-2", "删除"), func() {
+		}).Separator()
+		if state.cleanup {
+			menu.ContentItem("清理 Worktree", "", menuIcon("git-fork", uiText("清理 Worktree")), func() { a.taskWorktreeCleanup(task.ID, false) })
+		}
+		menu.ContentItem("删除", "", menuIcon("trash-2", "删除"), func() {
 			a.confirmDeleteTask(task.ID)
 		})
 		menu.Trigger(el.ViewFunc(func(cx *el.Context) el.Element {
 			return iconAction(cx, "task-actions/"+task.ID, "任务操作", "ellipsis-vertical", menu.Toggle, menu.Value())
 		}))
 		a.ui.TaskMenus[task.ID] = menu
-		a.ui.TaskMenuPinned[task.ID] = task.Pinned
+		a.ui.TaskMenuState[task.ID] = state
+	}
+	if state.cleanup {
+		menu.SetItemDisabled("清理 Worktree", a.ui.WorktreeCleaning != "" || task.Status == domaintasks.StatusRunning || task.Status == domaintasks.StatusQueued || task.Status == domaintasks.StatusPaused)
 	}
 	menu.SetItemDisabled("AI 分析标题和类型", a.ui.TaskAnalyzing[task.ID])
 	label := "AI 分析标题和类型"
@@ -108,9 +123,13 @@ func (a *app) renameTask() {
 		return
 	}
 	id, title := a.ui.TaskRenameID, a.ui.TaskTitle
+	category := a.ui.TaskCategory.Value()
+	if category == "auto" {
+		category = ""
+	}
 	a.ui.TaskSaving = true
 	go func() {
-		task, err := a.backend.service.RenameTask(a.ctx, id, title)
+		task, err := a.backend.service.UpdateTaskDetails(a.ctx, id, title, category)
 		core.Update(func() {
 			if a.closed {
 				return
@@ -178,4 +197,57 @@ func (a *app) applyAnalyzedTaskDetails(updated domaintasks.Task) {
 	if a.ui.SearchPalette != nil && a.ui.SearchPalette.Value() {
 		a.refreshSearchItems()
 	}
+}
+
+func (a *app) taskWorktreeCleanup(id string, remove bool) {
+	task, ok := a.cachedTask(id)
+	if !ok || task.Worktree == nil || a.ui.WorktreeCleaning != "" {
+		return
+	}
+	w := task.Worktree
+	for _, pane := range a.terminal.Panes {
+		if (pane.Starting || pane.Running) && (pane.Context == "task:"+id || pane.Context == w.ContextID || pane.Session.Workspace == w.Path) {
+			a.errorText = "请先关闭此 Worktree 中的终端"
+			return
+		}
+	}
+	a.ui.WorktreeCleaning = id
+	a.errorText = ""
+	go func() {
+		var message string
+		var err error
+		if remove {
+			err = a.backend.service.CleanTaskWorktree(a.ctx, id)
+		} else {
+			message, err = a.backend.service.PreviewTaskWorktreeCleanup(a.ctx, id)
+		}
+		core.Update(func() {
+			if a.closed {
+				return
+			}
+			a.ui.WorktreeCleaning = ""
+			if err != nil {
+				a.fail(err)
+				return
+			}
+			if !remove {
+				if !a.confirmation.Value() {
+					a.confirmation.ConfirmDanger("清理 Worktree？", message, "清理", func() { a.taskWorktreeCleanup(id, true) })
+				}
+				return
+			}
+			if a.taskID == id {
+				a.captionLoading = false
+				a.captionGit = nil
+				a.captionVersion++
+			}
+			if a.workspaceID == task.WorkspaceID {
+				if a.workbench.Worktree != nil && a.workbench.Worktree.Root == w.Root {
+					a.selectWorktree("project", nil)
+				}
+				a.loadWorktrees()
+			}
+			a.refresh()
+		})
+	}()
 }

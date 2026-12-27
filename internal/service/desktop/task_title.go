@@ -7,29 +7,20 @@ import (
 	"strings"
 	"time"
 
-	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
 
 const maxGeneratedTaskTitleCharacters = 48
-const maxTaskTitlePromptCharacters = 8000
 
 var taskTitlePrefix = regexp.MustCompile(`(?i)^(?:task\s+title|title|任务标题|标题)\s*[:：]\s*`)
-
-type pendingTaskTitle struct {
-	provisionalTitle string
-	workspace        string
-	definition       domainworkflows.Definition
-	input            CreateTaskInput
-}
 
 // queueTaskTitleRefinement remembers the AI title request without starting a
 // second Agent beside the user's first turn. On Linux, two simultaneous Codex
 // app-server cold starts were effectively serial and delayed the real message
 // by the entire title-generation turn.
-func (a *Service) queueTaskTitleRefinement(taskID, provisionalTitle, workspace string, definition domainworkflows.Definition, input CreateTaskInput) {
+func (a *Service) queueTaskTitleRefinement(taskID, provisionalTitle string) {
 	a.titleMu.Lock()
-	a.pendingTitles[taskID] = pendingTaskTitle{provisionalTitle: provisionalTitle, workspace: workspace, definition: definition, input: input}
+	a.pendingTitles[taskID] = provisionalTitle
 	a.titleMu.Unlock()
 }
 
@@ -56,11 +47,15 @@ func (a *Service) refineTaskTitleAfterRun(runID string) {
 	a.wg.Add(1)
 	go func() {
 		defer a.wg.Done()
-		title := a.generateTaskTitle(a.rootCtx, pending.workspace, pending.definition, pending.input)
-		if title == pending.provisionalTitle || a.rootCtx.Err() != nil {
+		ctx, cancel := context.WithTimeout(a.rootCtx, 30*time.Second)
+		defer cancel()
+		task, err := a.store.Repos.Tasks.GetTask(ctx, run.TaskID)
+		if err != nil || task.Title != pending || task.Category != "" || !task.DeletedAt.IsZero() {
 			return
 		}
-		_, _ = a.store.Repos.Tasks.UpdateTaskTitle(a.rootCtx, run.TaskID, pending.provisionalTitle, title, time.Now().UTC())
+		// Use the first turn's actual context and save both fields atomically.
+		// The repository rejects a concurrent rename or category edit.
+		_, _ = a.analyzeTaskDetails(ctx, task)
 	}()
 }
 
@@ -68,45 +63,6 @@ func (a *Service) cancelTaskTitleRefinement(taskID string) {
 	a.titleMu.Lock()
 	delete(a.pendingTitles, taskID)
 	a.titleMu.Unlock()
-}
-
-func (a *Service) generateTaskTitle(ctx context.Context, workspace string, definition domainworkflows.Definition, input CreateTaskInput) string {
-	fallback := taskTitleFromPrompt(input.Prompt, "新建任务")
-	if strings.TrimSpace(input.Prompt) == "" {
-		return fallback
-	}
-	runtime := agentrun.Runtime(strings.TrimSpace(input.Harness))
-	model := strings.TrimSpace(input.Model)
-	if runtime == "" {
-		if len(definition.Steps) > 0 {
-			step := definition.Steps[0]
-			runtime = agentrun.Runtime(strings.TrimSpace(step.Runtime))
-			if model == "" {
-				model = strings.TrimSpace(step.Model)
-			}
-		}
-	}
-	if !runtime.Valid() || !a.runtimes.Available(runtime) {
-		return fallback
-	}
-
-	generateCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	result, err := a.runTaskTitle(generateCtx, agentrun.Request{
-		Runtime:         runtime,
-		Workspace:       workspace,
-		Prompt:          taskTitleAgentPrompt(input.Prompt),
-		Model:           model,
-		ReasoningEffort: strings.TrimSpace(input.ReasoningEffort),
-		ServiceTier:     strings.TrimSpace(input.ServiceTier),
-	})
-	if err != nil || !result.Succeeded {
-		return fallback
-	}
-	if title := normalizeGeneratedTaskTitle(result.FinalMessage); title != "" {
-		return title
-	}
-	return fallback
 }
 
 // runTaskTitle never resumes the working session. Agy cannot enforce a
@@ -129,22 +85,6 @@ func (a *Service) runTaskTitle(ctx context.Context, req agentrun.Request) (agent
 	return a.runtimes.Run(ctx, req, nil)
 }
 
-func taskTitleAgentPrompt(prompt string) string {
-	characters := []rune(strings.TrimSpace(prompt))
-	if len(characters) > maxTaskTitlePromptCharacters {
-		characters = characters[:maxTaskTitlePromptCharacters]
-	}
-	return strings.Join([]string{
-		"Generate a concise task title for the user's request below.",
-		"Use the same language as the request. Preserve important product, file, and code names.",
-		"Return only the title: no quotes, Markdown, label, explanation, or ending punctuation.",
-		"Keep it within 24 Chinese characters or 48 characters in other languages.",
-		"Do not inspect files and do not call tools.",
-		"",
-		string(characters),
-	}, "\n")
-}
-
 func normalizeGeneratedTaskTitle(value string) string {
 	lines := strings.Split(strings.ReplaceAll(strings.TrimSpace(value), "```", ""), "\n")
 	title := ""
@@ -160,13 +100,23 @@ func normalizeGeneratedTaskTitle(value string) string {
 	return truncateTaskTitle(title)
 }
 
+var titleBullet = regexp.MustCompile(`^(?:#{1,6}|[-*+]|\d+[.)])\s+`)
+var titleCourtesy = regexp.MustCompile(`^(?:请帮我|麻烦帮我|帮我|请你)\s*`)
+
 func taskTitleFromPrompt(value, fallback string) string {
 	for _, line := range strings.Split(value, "\n") {
 		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
 		if line == "" {
 			continue
 		}
-		line = regexp.MustCompile(`^(?:#{1,6}|[-*+]|\d+[.)])\s+`).ReplaceAllString(line, "")
+		line = titleBullet.ReplaceAllString(line, "")
+		if strings.HasPrefix(line, "```") {
+			continue
+		}
+		line = titleCourtesy.ReplaceAllString(line, "")
+		if line == "" {
+			continue
+		}
 		return truncateTaskTitle(strings.Join(strings.Fields(line), " "))
 	}
 	return fallback

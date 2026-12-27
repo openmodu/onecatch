@@ -30,7 +30,14 @@ func TestSidebarSingleAgentRunningLightPaints(t *testing.T) {
 					if !ok {
 						t.Fatal("missing running light")
 					}
-					icon, ok := alignmentNode(router.AppendSemantics(nil), "Agent 图标："+harness, false)
+					agent, ok := alignmentNode(router.AppendSemantics(nil), "Agent 图标："+harness, false)
+					if !ok {
+						t.Fatal("missing agent icon")
+					}
+					icon, ok := alignmentNode(router.AppendSemantics(nil), uiText("项目目录"), false)
+					if agent.Bounds.Min.X <= icon.Bounds.Max.X {
+						t.Fatal("agent should follow the location")
+					}
 					if !ok || light.Bounds.Max.X+4*scale != icon.Bounds.Min.X || light.Bounds.Min.Y != icon.Bounds.Min.Y+5*scale {
 						t.Fatalf("running light moved from the leading gutter: light=%v icon=%v", light.Bounds, icon.Bounds)
 					}

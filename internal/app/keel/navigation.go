@@ -87,6 +87,7 @@ type uiState struct {
 	SidebarPeek, SidebarPeekBlocked bool
 	SidebarPeekKeyboard             bool
 	SidebarModel                    string
+	SidebarCategories               map[string]string
 	SidebarExpanded                 map[string]bool
 	SidebarVisibleTasks             []string
 	SidebarPreview                  sidebarTaskPreview
@@ -111,9 +112,11 @@ type uiState struct {
 	SidebarDragOffset       float32
 	TaskMenus               map[string]*kit.MenuView
 	TaskAnalyzing           map[string]bool
-	TaskMenuPinned          map[string]bool // pinned state each task menu was built for
+	TaskMenuState           map[string]taskMenuState
+	WorktreeCleaning        string
 	TaskDialog              *kit.DialogView
 	TaskRenameID, TaskTitle string
+	TaskCategory            *kit.SelectView
 	TaskSaving              bool
 }
 
@@ -221,9 +224,10 @@ func (a *app) initNavigation() {
 	}))
 	a.ui.WorkflowConfirm = kit.Dialog("").Width(420)
 	a.ui.TaskMenus = map[string]*kit.MenuView{}
-	a.ui.TaskMenuPinned = map[string]bool{}
+	a.ui.TaskMenuState = map[string]taskMenuState{}
+	a.ui.TaskCategory = categorySelect()
 	a.ui.TaskDialog = kit.Dialog("重命名任务").Width(360).CloseButton(true).Body(el.ViewFunc(func(cx *el.Context) el.Element {
-		return el.Div().Gap(12).Child(field("task-title", "任务标题", &a.ui.TaskTitle).WFull().ReadOnly(a.ui.TaskSaving), a.errorBanner(cx))
+		return el.Div().Gap(12).Child(field("task-title", "任务标题", &a.ui.TaskTitle).WFull().ReadOnly(a.ui.TaskSaving), el.Text(uiText("操作类型")).TextSize(12), a.ui.TaskCategory.Render(cx), a.errorBanner(cx))
 	})).Footer(button("取消", func() { a.ui.TaskDialog.SetValue(false) }, kit.ButtonGhost), button("保存", a.renameTask, kit.ButtonPrimary))
 	a.buildMoreMenu()
 	a.buildFooterMenu()

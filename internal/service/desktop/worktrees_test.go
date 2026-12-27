@@ -357,3 +357,81 @@ func TestWorktreeModeValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestManagedWorktreeCleanup(t *testing.T) {
+	ctx := t.Context()
+	app, store := newLocalTestApp(t, completingEngine{})
+	repo, _ := worktreeFixture(t)
+	ws, err := app.AddWorkspace(ctx, AddWorkspaceInput{Path: filepath.Join(repo, "src")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := CreateTaskInput{WorkspaceID: ws.ID, WorkflowID: "single_agent", Title: "cleanup", Prompt: "test", WorktreeMode: "new"}
+	task, err := app.CreateTask(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := task.Worktree
+	if _, err := app.PreviewTaskWorktreeCleanup(ctx, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	assertBlocked := func() {
+		t.Helper()
+		if err := app.CleanTaskWorktree(ctx, task.ID); err == nil {
+			t.Fatal("unsafe cleanup accepted")
+		}
+		if _, err := os.Stat(w.Path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	worktreeGit(t, w.Root, "config", "--local", "core.excludesfile", filepath.Join(repo, "ignore"))
+	if err := os.WriteFile(filepath.Join(repo, "ignore"), []byte("ignored.txt\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"ignored.txt", "untracked.txt"} {
+		path := filepath.Join(w.Root, name)
+		if err := os.WriteFile(path, []byte("keep me"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		assertBlocked()
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	task.Status = domaintasks.StatusRunning
+	if err := store.Repos.Tasks.SaveTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	assertBlocked()
+	task.Status = domaintasks.StatusCompleted
+	if err := store.Repos.Tasks.SaveTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	input.WorktreeMode, input.WorktreeID = "existing", w.ContextID
+	other, err := app.CreateTask(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.CleanTaskWorktree(ctx, other.ID); err == nil {
+		t.Fatal("removed externally selected checkout")
+	}
+	assertBlocked()
+	if err := app.DeleteTask(ctx, other.ID); err != nil {
+		t.Fatal(err)
+	}
+	worktreeGit(t, w.Root, "commit", "--allow-empty", "-m", "local work")
+	if err := app.CleanTaskWorktree(ctx, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(w.Root); !os.IsNotExist(err) {
+		t.Fatalf("checkout still exists: %v", err)
+	}
+	worktreeGit(t, repo, "rev-parse", "--verify", "refs/heads/"+w.Branch)
+	saved, err := store.Repos.Tasks.GetTask(ctx, task.ID)
+	if err != nil || saved.Worktree == nil || !saved.Worktree.Unavailable || saved.Title != task.Title {
+		t.Fatalf("history: %+v %v", saved, err)
+	}
+	if _, err := app.resolveTaskWorkspace(ctx, saved); err == nil {
+		t.Fatal("cleaned task fell back to main checkout")
+	}
+}

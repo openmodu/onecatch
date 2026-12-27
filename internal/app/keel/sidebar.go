@@ -93,7 +93,8 @@ func (a *app) sidebarPanel(cx *el.Context, height float32, peek bool) el.Element
 		fmt.Fprintf(&iconModel, "%q/%v;", w.ID, w.RemoteFS != nil)
 		var tasks []domaintasks.Task
 		for _, task := range a.tasks[w.ID] {
-			fmt.Fprintf(&iconModel, "%q/%q/%q;", task.ID, task.Harness, task.WorkflowID)
+			_, location := taskLocation(task)
+			fmt.Fprintf(&iconModel, "%q/%q/%q/%q/%q/%t;", task.ID, task.Harness, task.WorkflowID, task.Title, location, task.Pinned)
 			// Count all sessions, including pins and those hidden by a filter.
 			if activity := sidebarTaskActivity(task); activity.After(projectActivity[project.ID]) {
 				projectActivity[project.ID] = activity
@@ -143,6 +144,7 @@ func (a *app) sidebarPanel(cx *el.Context, height float32, peek bool) el.Element
 	// selection/expansion state.
 	var model strings.Builder
 	model.WriteString(iconModel.String())
+
 	visibleIDs := map[string]bool{}
 	var fingerprint func([]kit.SidebarItem)
 	fingerprint = func(items []kit.SidebarItem) {
@@ -188,6 +190,7 @@ func (a *app) sidebarPanel(cx *el.Context, height float32, peek bool) el.Element
 		}
 		next := kit.Sidebar().BorderWidth(0).Collapsible(false).SectionTitleWeight(sectionTitleWeight).OnChange(a.sidebarSelect)
 		for _, section := range sections {
+
 			next.SectionAction(section.title, section.action, section.items...)
 		}
 		*a.ui.SidebarNav = *next
@@ -289,17 +292,56 @@ func (a *app) sidebarSearch(cx *el.Context) el.Element {
 
 func (a *app) sidebarTask(t domaintasks.Task) kit.SidebarItem {
 	menu := a.taskMenu(t)
-	item := kit.SidebarItem{ID: "task/" + t.ID, Label: t.Title, ContextMenu: menu, SuffixOnHover: true,
+	// Use the background inference only for display, never for editing.
+	if t.Category == "" {
+		t.Category = a.ui.SidebarCategories[t.ID]
+	}
+	item := kit.SidebarItem{ID: "task/" + t.ID, Label: categoryLabel(taskCategory(t)), ContextMenu: menu, SuffixOnHover: true,
 		Suffix: el.ViewFunc(func(cx *el.Context) el.Element {
 			return a.sidebarTaskActions(cx, t.ID)
 		})}
-	item.IconView = el.ViewFunc(func(cx *el.Context) el.Element {
-		icon := el.Div().Size(el.Dp(16)).Center()
-		if t.WorkflowID == "single_agent" || t.WorkflowID == "" && t.Harness != "" {
-			icon.Role("image").Name("Agent 图标：" + t.Harness).Child(runtimeMark(cx, t.Harness, 16))
-		} else {
-			icon.Child(kit.Icon(kit.IconArchive).Size(16).Color(theme.Muted).Render(cx))
+	// Keel places the tag directly after the label. Keep the type in the
+	// label slot and let only the title shrink inside the remaining space.
+	category := item.Label
+	item.Tag = el.ViewFunc(func(cx *el.Context) el.Element {
+		// Account for sidebar gutters, row padding, location icon, label gap
+		// and the hover action. Project children have an extra 14dp indent.
+		room := a.sidebarWidth(cx) - 2*theme.SpaceLg - 20 - (16 + 10) - 6 - (26 + theme.SpaceSm)
+		if !t.Pinned {
+			room -= 14
 		}
+		typeWidth, _ := cx.MeasureText(category, theme.TextControl, font.Bold)
+		size, gap := float32(16), float32(6)
+		if room-typeWidth < 76 {
+			size, gap = 13, 3
+		}
+		icon := el.Div().Size(el.Dp(size)).NoShrink().Center()
+		if t.WorkflowID == "single_agent" || t.WorkflowID == "" && t.Harness != "" {
+			icon.Role("image").Name("Agent 图标：" + t.Harness).Child(runtimeMark(cx, t.Harness, size))
+		} else {
+			icon.Child(kit.Icon(kit.IconArchive).Size(size).Color(theme.Muted).Render(cx))
+		}
+		title := el.Text(t.Title).Name(t.Title).Grow().W(el.Dp(0)).MaxLines(1)
+		if a.taskID == t.ID && a.page == "" {
+			title.Medium()
+		}
+		// On narrow sidebars use the padding on either side of the tag
+		// before truncating text. The action retains its full hit target.
+		var inset, end float32
+		if room-typeWidth < 56 {
+			inset, end = 3, 9
+			title.TextSize(11)
+		}
+		return el.Div().Row().Ml(-inset).Mr(-end).W(el.Dp(max(size+2*gap+1, room-typeWidth+inset+end))).Items(el.Center).Gap(gap).Child(
+			el.Div().NoShrink().W(el.Dp(1)).H(el.Dp(13)).Bg(seamColor), icon, title)
+	})
+	item.IconView = el.ViewFunc(func(cx *el.Context) el.Element {
+		name, location := taskLocation(t)
+		fg := theme.Muted
+		if t.Worktree != nil && !t.Worktree.Main && !t.Worktree.Unavailable {
+			fg = theme.PrimaryText
+		}
+		icon := el.Div().Size(el.Dp(16)).Center().Role("image").Name(location).Child(uiassets.Lucide(cx, name, 15, fg))
 		// The cached Sidebar keeps its icon closures across status updates.
 		// Read the current task so starting/stopping updates the light at once.
 		current := t
@@ -554,7 +596,7 @@ func (a *app) sidebarPeek(cx *el.Context) el.Element {
 	if cx.Hovered("sidebar-peek-panel") {
 		a.ui.SidebarPeekKeyboard = false
 	}
-	keep := hovered || cx.Hovered("sidebar-peek-panel") || cx.FocusVisible("show-sidebar") || a.sidebarMenuOpen() || (a.ui.SidebarPeekKeyboard && cx.FocusWithin("sidebar-peek-panel"))
+	keep := hovered || (a.ui.SidebarPreview.shown && !a.ui.SidebarPreview.muted) || cx.Hovered("sidebar-peek-panel") || cx.FocusVisible("show-sidebar") || a.sidebarMenuOpen() || (a.ui.SidebarPeekKeyboard && cx.FocusWithin("sidebar-peek-panel"))
 	if !keep {
 		cx.AfterEnabled("sidebar-peek-panel", "sidebar-peek-hide", 120*time.Millisecond, func() { a.ui.SidebarPeek = false })
 	}

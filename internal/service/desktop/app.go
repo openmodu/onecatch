@@ -244,6 +244,7 @@ type Service struct {
 	workerClient      *worker.Client
 	remotePermissions *remotePermissionRegistry
 	settings          settingsrepo.SettingsRepo
+	worktreeMu        sync.RWMutex
 	cleanupMu         sync.Mutex
 	cleanupPlans      map[string]cleanupPlan
 	confirmations     map[string]runConfirmation
@@ -251,7 +252,7 @@ type Service struct {
 	queueMu           sync.Mutex
 	followUpMu        sync.Mutex
 	titleMu           sync.Mutex
-	pendingTitles     map[string]pendingTaskTitle
+	pendingTitles     map[string]string
 	runStreams        *runstream.Hub
 	runStates         *runstate.Hub
 	remoteFSProbe     func(context.Context, domainworkspaces.RemoteFS) (string, error)
@@ -279,7 +280,7 @@ func NewService(store *localstore.Store, orchestrator *workflowuc.Usecase, runti
 		settings:          settingsrepo.NewSettingsRepo(store.Data.Paths.Root),
 		cleanupPlans:      make(map[string]cleanupPlan),
 		confirmations:     make(map[string]runConfirmation),
-		pendingTitles:     make(map[string]pendingTaskTitle),
+		pendingTitles:     make(map[string]string),
 		remoteFSProbe:     canonicalRemoteFSRoot,
 		remoteCredentials: sshcredentials.KeyringStore{},
 		remoteGitExecutor: newRemoteGitExecutor,
@@ -1087,6 +1088,8 @@ func (a *Service) CreateTask(ctx context.Context, input CreateTaskInput) (domain
 		// checkout and return its location so the user can recover it from the picker.
 	}
 	if mode == "existing" {
+		a.worktreeMu.RLock()
+		defer a.worktreeMu.RUnlock()
 		if !strings.HasPrefix(input.WorktreeID, "worktree:"+workspace.ID+":") {
 			return domaintasks.Task{}, coded("worktree_invalid", "worktree does not belong to this project")
 		}
@@ -1120,13 +1123,7 @@ func (a *Service) CreateTask(ctx context.Context, input CreateTaskInput) (domain
 		return domaintasks.Task{}, worktreeTaskError(task, coded("task_invalid", err.Error()))
 	}
 	if refineTitle && workerID == "" {
-		titleWorkspace := workspace.Path
-		if workspace.RemoteFS != nil {
-			// Title generation is explicitly tool-free. It still needs a valid
-			// local cwd for the harness process, so never hand it the remote path.
-			titleWorkspace = os.TempDir()
-		}
-		a.queueTaskTitleRefinement(task.ID, title, titleWorkspace, definition, input)
+		a.queueTaskTitleRefinement(task.ID, title)
 	}
 	return task, nil
 }

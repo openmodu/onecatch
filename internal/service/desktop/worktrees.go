@@ -10,7 +10,9 @@ import (
 	"time"
 
 	domaintasks "github.com/openmodu/onecatch/internal/domain/tasks"
+	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
 	domainworkspaces "github.com/openmodu/onecatch/internal/domain/workspaces"
+	"github.com/openmodu/onecatch/internal/repo/workspacelock"
 )
 
 func (a *Service) GitListWorktrees(ctx context.Context, workspaceID string) ([]domainworkspaces.Worktree, error) {
@@ -74,6 +76,9 @@ func (a *Service) resolveTaskWorkspace(ctx context.Context, task domaintasks.Tas
 		return domainworkspaces.Workspace{}, coded("worktree_local_only", "worktree target must be local")
 	}
 	binding := task.Worktree
+	if binding.Unavailable {
+		return domainworkspaces.Workspace{}, coded("worktree_removed", "此会话的 Worktree 已清理，请新建会话继续工作")
+	}
 	info, err := os.Stat(binding.Path)
 	if err != nil || !info.IsDir() {
 		return domainworkspaces.Workspace{}, coded("worktree_missing", "the task's worktree directory is missing")
@@ -138,4 +143,97 @@ func worktreeTaskError(task domaintasks.Task, err error) error {
 		return err
 	}
 	return coded("worktree_task_failed", fmt.Sprintf("%v; worktree preserved at %s on branch %s; select it under existing worktrees to retry", err, task.Worktree.Root, task.Worktree.Branch))
+}
+
+// Check again under the checkout lock after the user accepts the preview.
+func (a *Service) PreviewTaskWorktreeCleanup(ctx context.Context, id string) (string, error) {
+	return a.taskWorktreeCleanup(ctx, id, false)
+}
+
+func (a *Service) CleanTaskWorktree(ctx context.Context, id string) error {
+	_, err := a.taskWorktreeCleanup(ctx, id, true)
+	return err
+}
+
+func (a *Service) taskWorktreeCleanup(ctx context.Context, id string, remove bool) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	a.worktreeMu.Lock()
+	defer a.worktreeMu.Unlock()
+	task, err := a.store.Repos.Tasks.GetTask(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	w := task.Worktree
+	if task.ID != id || !task.DeletedAt.IsZero() || w == nil || !w.Managed || w.Main || w.Current || w.Unavailable || w.Branch != "onecatch/"+id {
+		return "", fmt.Errorf("只能清理 OneCatch 为本会话新建的 Worktree")
+	}
+	dataRoot, err := filepath.EvalSymlinks(a.store.Data.Paths.Root)
+	if err != nil {
+		return "", err
+	}
+	if w.Root != filepath.Join(dataRoot, "worktrees", task.WorkspaceID, id) {
+		return "", fmt.Errorf("Worktree 路径不匹配")
+	}
+	bound, err := a.resolveTaskWorkspace(ctx, task)
+	if err != nil {
+		return "", err
+	}
+	release, err := workspacelock.New(a.store.Data.Paths.Locks).Acquire(ctx, bound.LockID, bound.Path, "cleanup_"+id)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	if task.Status == domaintasks.StatusRunning || task.Status == domaintasks.StatusQueued || task.Status == domaintasks.StatusPaused {
+		return "", fmt.Errorf("请先结束正在运行、排队或暂停的会话")
+	}
+	runs, err := a.store.Repos.Workflows.ListRunsByTask(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	for _, run := range runs {
+		if a.isActive(run.ID) || run.Status == domainworkflows.RunRunning {
+			return "", fmt.Errorf("会话仍在运行")
+		}
+	}
+	tasks, err := a.store.Repos.Tasks.ListTasks(ctx, "")
+	if err != nil {
+		return "", err
+	}
+	for _, other := range tasks {
+		if other.ID != id && other.Worktree != nil && other.Worktree.Root == w.Root {
+			return "", fmt.Errorf("会话「%s」也在使用此 Worktree", other.Title)
+		}
+	}
+	projects, err := a.store.Repos.Tasks.ListWorkspaces(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, project := range projects {
+		if project.RemoteFS != nil {
+			continue
+		}
+		path := project.Path
+		if resolved, e := filepath.EvalSymlinks(path); e == nil {
+			path = resolved
+		}
+		if path == w.Root || strings.HasPrefix(path, w.Root+string(filepath.Separator)) {
+			return "", fmt.Errorf("项目「%s」也在使用此 Worktree", project.Name)
+		}
+	}
+	project, err := a.store.Repos.Tasks.GetWorkspace(ctx, task.WorkspaceID)
+	if err != nil {
+		return "", err
+	}
+	info, err := a.git.CheckWorktreeRemoval(ctx, project.Path, *w)
+	if err != nil {
+		return "", err
+	}
+	if !remove {
+		return fmt.Sprintf("会话「%s」\n%s\n%s\n仅移除工作目录，保留分支 %s 和会话记录。清理后此会话不能继续执行。", task.Title, w.Root, info, w.Branch), nil
+	}
+	if err := a.git.RemoveWorktree(ctx, project.Path, w.Root); err != nil {
+		return "", err
+	}
+	return "", a.store.Repos.Tasks.MarkWorktreeRemoved(context.WithoutCancel(ctx), id, w.Root)
 }

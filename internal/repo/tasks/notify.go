@@ -89,3 +89,11 @@ func (r *notifyingRepo) UpdateAnalyzedTaskDetails(ctx context.Context, original 
 	}
 	return task, err
 }
+
+func (r *notifyingRepo) MarkWorktreeRemoved(ctx context.Context, id, root string) error {
+	if err := r.TasksRepo.MarkWorktreeRemoved(ctx, id, root); err != nil {
+		return err
+	}
+	r.notify.MarkDirty()
+	return nil
+}

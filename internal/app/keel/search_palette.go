@@ -64,7 +64,9 @@ func (a *app) refreshSearchItems() {
 				continue
 			}
 			task := task
-			items = append(items, kit.CommandItem{Title: task.Title, Group: "最近对话", Icon: kit.IconFile, Keywords: []string{task.Prompt, task.WorkspaceID}, Action: func() { a.openTask(task) }})
+			_, location := taskLocation(task)
+			meta := categoryLabel(taskCategory(task)) + " · " + location
+			items = append(items, kit.CommandItem{Title: task.Title, Shortcut: meta, Group: "最近对话", Icon: kit.IconFile, Keywords: []string{task.Prompt, task.WorkspaceID, meta}, Action: func() { a.openTask(task) }})
 		}
 	}
 	if a.ui.SearchCategory != "tasks" {

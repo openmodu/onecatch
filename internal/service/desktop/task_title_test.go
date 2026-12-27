@@ -17,7 +17,7 @@ type taskTitleRunner struct {
 func (r *taskTitleRunner) Runtime() agentrun.Runtime { return agentrun.RuntimeCodex }
 func (r *taskTitleRunner) Available() bool           { return true }
 func (r *taskTitleRunner) Run(ctx context.Context, request agentrun.Request, _ agentrun.Sink) (agentrun.Result, error) {
-	if !strings.HasPrefix(request.Prompt, "Generate a concise task title") {
+	if !strings.HasPrefix(request.Prompt, "Analyze this coding session") {
 		return agentrun.Result{Succeeded: true, FinalMessage: "任务已完成"}, nil
 	}
 	r.requests <- request
@@ -25,7 +25,7 @@ func (r *taskTitleRunner) Run(ctx context.Context, request agentrun.Request, _ a
 	case <-ctx.Done():
 		return agentrun.Result{}, ctx.Err()
 	case <-r.release:
-		return agentrun.Result{Succeeded: true, FinalMessage: "修复最小窗口状态栏。"}, nil
+		return agentrun.Result{Succeeded: true, FinalMessage: `{"title":"修复最小窗口状态栏。","category":"fix"}`}, nil
 	}
 }
 
@@ -48,6 +48,9 @@ func TestNormalizeGeneratedTaskTitle(t *testing.T) {
 }
 
 func TestTaskTitleFallbackMatchesFrontendBehavior(t *testing.T) {
+	if got := taskTitleFromPrompt("1. 请帮我修复登录白屏", "新建任务"); got != "修复登录白屏" {
+		t.Fatal(got)
+	}
 	if got := taskTitleFromPrompt("\n## 增加语法高亮\n并支持多个文件", "新建任务"); got != "增加语法高亮" {
 		t.Fatalf("taskTitleFromPrompt() = %q", got)
 	}
@@ -56,15 +59,6 @@ func TestTaskTitleFallbackMatchesFrontendBehavior(t *testing.T) {
 	}
 	if got := taskTitleFromPrompt(strings.Repeat("长", 60), "新建任务"); len([]rune(got)) != maxGeneratedTaskTitleCharacters {
 		t.Fatalf("truncated title length = %d", len([]rune(got)))
-	}
-}
-
-func TestTaskTitleAgentPromptRequiresTitleOnly(t *testing.T) {
-	prompt := taskTitleAgentPrompt("修复状态栏")
-	for _, requirement := range []string{"same language", "Return only the title", "Do not inspect files", "修复状态栏"} {
-		if !strings.Contains(prompt, requirement) {
-			t.Fatalf("prompt does not contain %q: %s", requirement, prompt)
-		}
 	}
 }
 
@@ -105,7 +99,7 @@ func TestCreateTaskReturnsPromptTitleBeforeSelectedAgentRefinesIt(t *testing.T) 
 	case <-time.After(time.Second):
 		t.Fatal("title refinement did not start")
 	}
-	if request.Sandbox != agentrun.SandboxReadOnly {
+	if request.Sandbox != agentrun.SandboxReadOnly || !request.Ephemeral || !strings.Contains(request.Prompt, task.Prompt) || !strings.Contains(request.Prompt, "Do not inspect files") {
 		t.Fatalf("title request = %+v", request)
 	}
 	close(runner.release)
@@ -115,7 +109,7 @@ func TestCreateTaskReturnsPromptTitleBeforeSelectedAgentRefinesIt(t *testing.T) 
 		if getErr != nil {
 			t.Fatal(getErr)
 		}
-		if stored.Title == "修复最小窗口状态栏" {
+		if stored.Title == "修复最小窗口状态栏" && stored.Category == "fix" && stored.CategorySource == "ai" {
 			break
 		}
 		if time.Now().After(deadline) {

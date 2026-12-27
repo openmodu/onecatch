@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
 
@@ -128,10 +127,7 @@ while IFS= read -r frame; do
    id=$(printf '%s' "$frame" | sed 's/.*"id":\([0-9]*\).*/\1/')
    echo "{\"id\":$id,\"result\":{}}";;
  *'"method":"session/prompt"'*)
-   case "$frame" in
-   *'Generate a concise task title'*) title='Login repair';;
-   *) title='{\"title\":\"Login repair\",\"category\":\"fix\"}';;
-   esac
+   title='{\"title\":\"Login repair\",\"category\":\"fix\"}'
    echo '{"id":90,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"tool"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}}';;
  *'"optionId":"no"'*)
    printf '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"%s"}}}}\n' "$title"
@@ -150,8 +146,8 @@ done
 	if err != nil || got.Title != "Login repair" || got.Category != "fix" {
 		t.Fatalf("manual analysis: %q %q %v", got.Title, got.Category, err)
 	}
-	if title := app.generateTaskTitle(ctx, ws.Path, domainworkflows.Definition{}, CreateTaskInput{Harness: "agy", Prompt: task.Prompt}); title != "Login repair" {
-		t.Fatalf("automatic title = %q", title)
+	if _, err := app.analyzeTaskDetails(ctx, got); err != nil {
+		t.Fatal(err)
 	}
 	data, err := os.ReadFile(stub + ".dirs")
 	dirs := strings.Split(strings.TrimSpace(string(data)), "\n")
