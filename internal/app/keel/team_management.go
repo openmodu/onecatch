@@ -553,34 +553,6 @@ func (a *app) teamPolicyAccountsContent(cx *el.Context) el.Element {
 	)
 }
 
-func (a *app) teamSettingsActivityGroups() []kit.SettingGroup {
-	return []kit.SettingGroup{
-		{
-			Title: "近两周概览（按 UTC 自然日）",
-			Items: []kit.SettingItem{
-				{
-					Label:    "最近七天",
-					Keywords: []string{"周报", "统计", "派发", "完成"},
-					Control:  el.ViewFunc(func(*el.Context) el.Element { return a.teamWeeklyRow(0) }),
-				},
-				{
-					Label:    "前七天",
-					Keywords: []string{"周报", "统计", "派发", "完成"},
-					Control:  el.ViewFunc(func(*el.Context) el.Element { return a.teamWeeklyRow(1) }),
-				},
-			},
-		},
-		{
-			Title: "审计日志",
-			Items: []kit.SettingItem{{
-				Label:    "审计日志",
-				Keywords: []string{"审计", "日志", "记录", "Audit"},
-				Content:  el.ViewFunc(a.teamAuditLogContent),
-			}},
-		},
-	}
-}
-
 func (a *app) teamWeeklyRow(week int) el.Element {
 	now := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, 1)
 	end := now.AddDate(0, 0, -7*week)

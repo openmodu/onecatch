@@ -197,6 +197,8 @@ func (a *app) teamHeaderTitle() string {
 		return "团队设置"
 	case "memory":
 		return "记忆"
+	case "activity":
+		return "周报与审计"
 	case "job":
 		return "任务详情"
 	case "pending":
@@ -640,6 +642,8 @@ func (a *app) teamPage(cx *el.Context) el.Element {
 		return a.teamJobPage(cx)
 	case "memory":
 		return a.teamMemoryPage(cx)
+	case "activity":
+		return a.teamActivityPage(cx)
 	case "pending":
 		return a.teamPendingPage(cx)
 	case "tasks":
@@ -1651,6 +1655,9 @@ func (a *app) selectTeamPage(id string) {
 		a.team.view = "memory"
 		a.team.manage.policy = nil
 		a.syncTeamPickers()
+	case "activity":
+		a.team.view = "activity"
+		a.team.form = false
 	case "job", "pending":
 		a.team.view = id
 		if id == "job" {

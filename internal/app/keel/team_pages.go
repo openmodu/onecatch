@@ -3,6 +3,7 @@ package keeldesktop
 import (
 	"bytes"
 	"embed"
+	"fmt"
 	"image/png"
 	"slices"
 	"strings"
@@ -87,6 +88,39 @@ func (s *teamState) selectableTimeline(cx *el.Context, timeline *el.DivEl) el.El
 
 func (a *app) teamMemoryPage(cx *el.Context) el.Element {
 	return el.Div().ID("team-memory").Grow().H(el.Dp(0)).ScrollY().P(24).Gap(20).Child(a.teamSettingsMemoryListContent(cx), a.teamSettingsMemorySyncContent(cx))
+}
+
+func (a *app) teamActivityPage(cx *el.Context) el.Element {
+	body := el.Div().WFull().MaxW(el.Dp(860)).Gap(20).Pt(16).Pb(24)
+	if banner := a.teamSettingsErrorBanner(); banner != nil {
+		body.Child(banner)
+	}
+	weekly := cardRing(cardBorderColor, 12, teamCard().Px(16).Py(14).Gap(10).Child(
+		el.Text("近两周概览（按 UTC 自然日）").TextSize(14).Medium(),
+		el.Div().Row().Wrap().Items(el.Center).Gap(8).Child(
+			el.Text("最近七天").TextSize(13).Grow().W(el.Dp(0)),
+			a.teamWeeklyRow(0),
+		),
+		el.Div().WFull().H(el.Dp(1)).Bg(seamColor),
+		el.Div().Row().Wrap().Items(el.Center).Gap(8).Child(
+			el.Text("前七天").TextSize(13).Grow().W(el.Dp(0)),
+			a.teamWeeklyRow(1),
+		),
+	))
+	auditHead := el.Div().Row().Items(el.Center).Gap(8).Child(
+		el.Text("审计日志").TextSize(14).Medium().Grow().W(el.Dp(0)),
+	)
+	if n := len(a.team.snapshot.Audit); n > 0 {
+		auditHead.Child(el.Text(fmt.Sprintf("共 %d 条", n)).TextSize(12).TextColor(theme.Muted))
+	}
+	audit := cardRing(cardBorderColor, 12, teamCard().Px(16).Py(14).Gap(6).Child(
+		auditHead,
+		a.teamAuditLogContent(cx),
+	))
+	body.Child(weekly, audit)
+	return el.Div().ID("team-activity").Grow().H(el.Dp(0)).ScrollY().Px(24).Child(
+		el.Div().WFull().Items(el.Center).Child(body),
+	)
 }
 
 func (a *app) teamPendingPage(cx *el.Context) el.Element {

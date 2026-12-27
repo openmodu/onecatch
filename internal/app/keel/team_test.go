@@ -119,6 +119,9 @@ func TestTeamChannelRendersInlineDecisionCardAndSettingsTabs(t *testing.T) {
 			{ID: "f2", Kind: "brain", From: "团队助手", Text: "已开始整理发布清单。", Actions: []string{"已创建目标：发布检查"}, At: time.Now()},
 			{ID: "f3", Kind: "result", From: "审查员", Text: "已完成：并发回归检查", Channels: []string{"release-quality"}, Brief: &domain.BriefTag{Tag: "flag", Reason: "risk", Why: "发现一处锁竞争", Agent: "reviewer"}, At: time.Now()},
 		},
+		Audit: []domain.Audit{
+			{At: time.Now(), Kind: "task.dispatched", Ref: "job_1", Text: "发布前并发回归检查"},
+		},
 	}
 
 	router, frame, click := alignmentRouter(el.Root(a), 1100, 850, 1)
@@ -152,9 +155,26 @@ func TestTeamChannelRendersInlineDecisionCardAndSettingsTabs(t *testing.T) {
 	if _, ok := alignmentButton(router.AppendSemantics(nil), "不重要"); !ok {
 		t.Fatal("briefing noise feedback button missing")
 	}
+	activityBtn, ok := alignmentButton(router.AppendSemantics(nil), "周报与审计")
+	if !ok {
+		t.Fatal("activity sidebar item missing")
+	}
+	click(activityBtn.Bounds)
+	frame()
+	if a.team.view != "activity" || a.teamHeaderTitle() != "周报与审计" || a.settingsPanel != nil {
+		t.Fatalf("activity view should open directly in team mode: view=%q title=%q settings=%v", a.team.view, a.teamHeaderTitle(), a.settingsPanel)
+	}
+	if _, ok := findReviewNode(router.AppendSemantics(nil), "发布前并发回归检查"); !ok {
+		t.Fatal("audit log entry missing from team activity page")
+	}
 
 	if _, ok := alignmentButton(router.AppendSemantics(nil), "团队设置"); ok {
 		t.Fatal("duplicate team settings sidebar entry should be removed")
+	}
+	for _, sec := range settingsSections {
+		if sec.ID == "team-activity" {
+			t.Fatal("audit log should not be placed in settings")
+		}
 	}
 	a.selectTeamPage("settings")
 	frame()
@@ -165,7 +185,6 @@ func TestTeamChannelRendersInlineDecisionCardAndSettingsTabs(t *testing.T) {
 		{"team-members", "成员"},
 		{"team-memory", "规则与记忆"},
 		{"team-policy", "自主与调度"},
-		{"team-activity", "周报与审计"},
 	} {
 		a.openSettingsSection(sec.id)
 		frame()
@@ -255,7 +274,7 @@ func TestRenderTeamPreview(t *testing.T) {
 	a.team.snapshot.Jobs[0].LastActivityAt = time.Now().Add(-5 * time.Minute)
 	a.team.snapshot.Jobs = append(a.team.snapshot.Jobs, domain.Job{ID: "queue", Title: "复核合并请求", Status: "queued", Enabled: true})
 	a.team.jobID = "daily"
-	for _, view := range []string{"channel", "job", "memory"} {
+	for _, view := range []string{"channel", "job", "memory", "activity"} {
 		a.team.view = view
 		if err := window.Screenshot(el.Root(a), 1000, 695, filepath.Join(dir, "desktop-"+view+".png")); err != nil {
 			t.Fatal(err)
@@ -280,7 +299,7 @@ func TestRenderTeamPreview(t *testing.T) {
 	}
 	a.team.form = false
 	a.team.view = "channel"
-	for _, sec := range []string{"team-members", "team-memory", "team-policy", "team-activity"} {
+	for _, sec := range []string{"team-members", "team-memory", "team-policy"} {
 		a.openSettingsSection(sec)
 		if err := window.Screenshot(el.Root(a), 1200, 860, filepath.Join(dir, sec+".png")); err != nil {
 			t.Fatal(err)

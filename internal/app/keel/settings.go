@@ -224,21 +224,23 @@ func (p *settingsPage) Render(cx *el.Context) el.Element {
 	return root
 }
 
-var settingsSections = []struct{ ID, Label, Description, Category string }{
-	{"", "外观", "语言、显示与主题", "通用"},
-	{"harness", "Harness", "配置各 Harness 的 Agent", "通用"},
-	{"skills", "Skills", "Skill 同步目标与目录", "通用"},
-	{"security", "安全", "授权与诊断", "通用"},
-	{"storage", "存储与日志", "本机数据管理", "通用"},
-	{"mobile", "手机连接", "把这台电脑作为手机端的远程 Worker", "远程连接"},
-	{"experimental", "远端 Worker", "敬请期待", "远程连接"},
-	{"execution", "执行", "新流程默认值", "工作流"},
-	{"workflows", "工作流管理", "创建、编辑与预览工作流", "工作流"},
-	{"team-members", "成员", "团队成员职责、Harness 与模型", "自主团队"},
-	{"team-memory", "规则与记忆", "分层团队记忆与规则同步", "自主团队"},
-	{"team-policy", "自主与调度", "自主等级、并发、硬门控、主题与账号轮换", "自主团队"},
-	{"team-activity", "周报与审计", "近两周产出统计与审计日志", "自主团队"},
-	{"updates", "软件更新", "版本、更新说明与安装", "OneCatch"},
+var settingsSections = []struct {
+	ID, Label, Description, Category string
+	Icon                             kit.IconName
+}{
+	{"", "外观", "语言、显示与主题", "通用", kit.IconSettings},
+	{"harness", "Harness", "配置各 Harness 的 Agent", "通用", kit.IconComputer},
+	{"skills", "Skills", "Skill 同步目标与目录", "通用", kit.IconSparkles},
+	{"security", "安全", "授权与诊断", "通用", kit.IconLock},
+	{"storage", "存储与日志", "本机数据管理", "通用", kit.IconFolder},
+	{"mobile", "手机连接", "把这台电脑作为手机端的远程 Worker", "远程连接", kit.IconPhone},
+	{"experimental", "远端 Worker", "敬请期待", "远程连接", kit.IconExternalLink},
+	{"execution", "执行", "新流程默认值", "工作流", kit.IconClock},
+	{"workflows", "工作流管理", "创建、编辑与预览工作流", "工作流", kit.IconArchive},
+	{"team-members", "成员", "团队成员职责、Harness 与模型", "自主团队", kit.IconUser},
+	{"team-memory", "规则与记忆", "分层团队记忆与规则同步", "自主团队", kit.IconFile},
+	{"team-policy", "自主与调度", "自主等级、并发、硬门控、主题与账号轮换", "自主团队", kit.IconCalendar},
+	{"updates", "软件更新", "版本、更新说明与安装", "OneCatch", kit.IconInfo},
 }
 
 func (p *settingsPage) text(id, hint, initial string) el.Element {

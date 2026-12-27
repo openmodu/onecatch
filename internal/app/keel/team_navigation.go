@@ -178,6 +178,7 @@ func (a *app) teamSidebar(cx *el.Context, height float32, peek bool) el.Element 
 	link("tasks", "全部任务", "list-tree")
 	link("routine", "例行任务", "play")
 	link("memory", "记忆", "book-open")
+	link("activity", "周报与审计", "history")
 
 	return el.Div().ID("team-sidebar").W(el.Dp(a.sidebarWidth(cx))).H(el.Dp(height)).NoShrink().Bg(sidebarPanelColor(peek)).P(theme.SpaceLg).Gap(4).Child(
 		a.sidebarPanelHeader(cx, peek), nav, a.sidebarFooter(cx))

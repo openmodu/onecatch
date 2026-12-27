@@ -69,14 +69,7 @@ func (p *settingsPage) ensureSettingsView() {
 		query = p.view.Query()
 	}
 	next := kit.Settings().Size(kit.SettingsSizeMedium).GroupVariant(kit.GroupBoxNormal).SearchInSidebar(true).PageHeading(false)
-	icons := []kit.IconName{
-		kit.IconSettings, kit.IconComputer, kit.IconSparkles, kit.IconLock, kit.IconFolder,
-		kit.IconPhone, kit.IconExternalLink,
-		kit.IconClock, kit.IconArchive,
-		kit.IconUser, kit.IconRefresh, kit.IconFile, kit.IconCalendar, kit.IconReceipt,
-		kit.IconInfo,
-	}
-	for i, section := range settingsSections {
+	for _, section := range settingsSections {
 		groups := p.settingsGroups(section.ID)
 		for gi := range groups {
 			groups[gi].Title = uiText(groups[gi].Title)
@@ -87,7 +80,7 @@ func (p *settingsPage) ensureSettingsView() {
 				item.Label, item.Description = uiText(item.Label), uiText(item.Description)
 			}
 		}
-		next.Page(kit.SettingPage{Category: uiText(section.Category), Title: uiText(section.Label), Icon: icons[i], Groups: groups})
+		next.Page(kit.SettingPage{Category: uiText(section.Category), Title: uiText(section.Label), Icon: section.Icon, Groups: groups})
 	}
 	next.SetValue(settingsTitle(p.section))
 	next.SetQuery(query)
@@ -213,8 +206,6 @@ func (p *settingsPage) settingsGroups(id string) []kit.SettingGroup {
 		return p.app.teamSettingsMemoryGroups()
 	case "team-policy":
 		return p.app.teamSettingsPolicyGroups()
-	case "team-activity":
-		return p.app.teamSettingsActivityGroups()
 	default:
 		return []kit.SettingGroup{{Items: []kit.SettingItem{{Label: "远端 Worker", Keywords: []string{"远端", "沙箱", "Worker", "环境", "配对"}, Content: el.ViewFunc(p.workerSettings)}}}}
 	}
