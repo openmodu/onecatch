@@ -2,9 +2,14 @@ package desktop
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
 
@@ -88,6 +93,74 @@ func TestParseAnalyzedTaskDetails(t *testing.T) {
 	for _, input := range []string{`{}`, `{"title":"","category":"fix"}`, `{"title":"Fix login","category":"invalid"}`, `{"title":"Fix login","category":""}`, `not JSON`} {
 		if _, err := parseAnalyzedTaskDetails(input); err == nil {
 			t.Fatalf("accepted %q", input)
+		}
+	}
+}
+
+func TestAgyTaskTitlesUseSandboxedScratchDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fixture")
+	}
+	app, _ := newLocalTestApp(t, completingEngine{})
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	ws, err := app.AddWorkspace(ctx, AddWorkspaceInput{Path: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := app.CreateTask(ctx, CreateTaskInput{WorkspaceID: ws.ID, WorkflowID: directAgentWorkflowID, Harness: "codex", Prompt: "Fix login"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.Harness, task.Sandbox = "agy", "full"
+	if err := app.store.Repos.Tasks.SaveTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	stub := filepath.Join(t.TempDir(), "agy")
+	const script = `#!/bin/sh
+[ "$*" = "acp --sandbox" ] || exit 1
+pwd >> "$0.dirs"
+while IFS= read -r frame; do
+ case "$frame" in
+ *'"method":"initialize"'*) echo '{"id":1,"result":{"protocolVersion":1}}';;
+ *'"method":"session/new"'*) echo '{"id":2,"result":{"sessionId":"s"}}';;
+ *'"method":"session/set_config_option"'*)
+   id=$(printf '%s' "$frame" | sed 's/.*"id":\([0-9]*\).*/\1/')
+   echo "{\"id\":$id,\"result\":{}}";;
+ *'"method":"session/prompt"'*)
+   case "$frame" in
+   *'Generate a concise task title'*) title='Login repair';;
+   *) title='{\"title\":\"Login repair\",\"category\":\"fix\"}';;
+   esac
+   echo '{"id":90,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"tool"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}}';;
+ *'"optionId":"no"'*)
+   printf '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"%s"}}}}\n' "$title"
+   echo '{"id":3,"result":{"stopReason":"end_turn"}}';;
+ *) exit 1;;
+ esac
+done
+`
+	if err := os.WriteFile(stub, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	app.runtimes.mu.Lock()
+	app.runtimes.engine = agentrun.NewEngineWithRunners(agentrun.NewAgyRunner(stub))
+	app.runtimes.mu.Unlock()
+	got, err := app.AnalyzeTaskDetails(ctx, task.ID)
+	if err != nil || got.Title != "Login repair" || got.Category != "fix" {
+		t.Fatalf("manual analysis: %q %q %v", got.Title, got.Category, err)
+	}
+	if title := app.generateTaskTitle(ctx, ws.Path, domainworkflows.Definition{}, CreateTaskInput{Harness: "agy", Prompt: task.Prompt}); title != "Login repair" {
+		t.Fatalf("automatic title = %q", title)
+	}
+	data, err := os.ReadFile(stub + ".dirs")
+	dirs := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if err != nil || len(dirs) != 2 || dirs[0] == dirs[1] {
+		t.Fatalf("scratch directories = %q, err=%v", data, err)
+	}
+	for _, dir := range dirs {
+		if _, err := os.Stat(dir); dir == ws.Path || !os.IsNotExist(err) {
+			t.Fatalf("expected cleaned scratch directory, got %s", dir)
 		}
 	}
 }

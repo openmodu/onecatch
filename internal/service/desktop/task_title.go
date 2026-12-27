@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -91,16 +92,14 @@ func (a *Service) generateTaskTitle(ctx context.Context, workspace string, defin
 
 	generateCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	result, err := a.runtimes.Run(generateCtx, agentrun.Request{
+	result, err := a.runTaskTitle(generateCtx, agentrun.Request{
 		Runtime:         runtime,
 		Workspace:       workspace,
 		Prompt:          taskTitleAgentPrompt(input.Prompt),
 		Model:           model,
 		ReasoningEffort: strings.TrimSpace(input.ReasoningEffort),
 		ServiceTier:     strings.TrimSpace(input.ServiceTier),
-		Sandbox:         agentrun.SandboxReadOnly,
-		Ephemeral:       true,
-	}, nil)
+	})
 	if err != nil || !result.Succeeded {
 		return fallback
 	}
@@ -108,6 +107,26 @@ func (a *Service) generateTaskTitle(ctx context.Context, workspace string, defin
 		return title
 	}
 	return fallback
+}
+
+// runTaskTitle never resumes the working session. Agy cannot enforce a
+// read-only workspace, so only give it a disposable directory with --sandbox.
+// Without a run ID or permission handler its ACP approval requests are denied.
+func (a *Service) runTaskTitle(ctx context.Context, req agentrun.Request) (agentrun.Result, error) {
+	req.Ephemeral = true
+	req.Sandbox = agentrun.SandboxReadOnly
+	if req.Workspace == "" || req.Runtime == agentrun.RuntimeAgy {
+		dir, err := os.MkdirTemp("", "onecatch-session-analysis-")
+		if err != nil {
+			return agentrun.Result{}, err
+		}
+		defer os.RemoveAll(dir)
+		req.Workspace = dir
+		if req.Runtime == agentrun.RuntimeAgy {
+			req.Sandbox = agentrun.SandboxWorkspaceWrite
+		}
+	}
+	return a.runtimes.Run(ctx, req, nil)
 }
 
 func taskTitleAgentPrompt(prompt string) string {
