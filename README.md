@@ -57,6 +57,12 @@ With Task installed, `task dev:desktop`, `task build`, and `task test` are equiv
 
 See [harness integrations](docs/harness-integrations.md) and [data compatibility](docs/data-compatibility.md).
 
+## Keel mobile preview
+
+Build the ARM64 Android development APK with `go tool keel build -target android -arch arm64` (Android SDK, NDK and JDK required). For the iOS simulator, use `go tool keel build -target ios` on macOS with Xcode. The mobile UI currently uses Chinese.
+
+On a trusted LAN, enable **Settings → Connect from your phone** on the desktop and generate a pairing code. Find the computer on the phone or enter its HTTPS address, verify the address and enter the code. The phone stores credentials, a certificate fingerprint and cached history. The desktop must stay online to run tasks. New tasks can write to the selected workspace. Refresh the task list manually. Open running conversations sync about every three seconds.
+
 ## Local data and security boundaries
 
 OneCatch writes its main persistent data to `~/.onecatch/` by default:
@@ -103,7 +109,7 @@ node build/scripts/release-info.mjs --check
 node build/scripts/package-keel.mjs
 ```
 
-Version and notes come from `CHANGELOG.md`. The script runs `go tool keel build` and writes release archives to `dist/`: a macOS application ZIP, a portable Windows EXE ZIP, and a Linux tar.gz with an install script. New builds no longer produce DMG, NSIS, AppImage or mobile packages; existing published releases remain unchanged.
+Version and notes come from `CHANGELOG.md`. The script runs `go tool keel build` and writes release archives to `dist/`: a macOS application ZIP, a portable Windows EXE ZIP, and a Linux tar.gz with an install script. The desktop packaging script no longer produces DMG, NSIS, AppImage or mobile packages; existing published releases remain unchanged.
 
 macOS uses ad-hoc signing unless `SIGN_IDENTITY` specifies a Developer ID; notarization is a separate step. macOS updates retain pinned-key Ed25519 verification. Portable Windows and Linux packages require manual replacement. A matching version tag triggers native builds, release archives, checksums and the macOS update feed.
 

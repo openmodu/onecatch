@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	domainharnesses "github.com/openmodu/onecatch/internal/domain/harnesses"
 	domainworkspaces "github.com/openmodu/onecatch/internal/domain/workspaces"
 	"github.com/openmodu/onecatch/internal/service/worker"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
@@ -41,6 +42,9 @@ type StartRunInput struct {
 	Model           string `json:"model,omitempty"`
 	ReasoningEffort string `json:"reasoningEffort,omitempty"`
 	ServiceTier     string `json:"serviceTier,omitempty"`
+	WorktreeMode    string `json:"worktreeMode,omitempty"`
+	WorktreeID      string `json:"worktreeId,omitempty"`
+	Branch          string `json:"branch,omitempty"`
 	Provider        string `json:"provider,omitempty"`
 	ResumeSessionID string `json:"resumeSessionId,omitempty"`
 	TimeoutSeconds  int    `json:"timeoutSeconds,omitempty"`
@@ -229,6 +233,42 @@ func (s *Service) WorkspaceGitStatus(ctx context.Context, workerID, workspaceID 
 	return s.client.GitStatus(ctx, config, strings.TrimSpace(workspaceID))
 }
 
+// ComposeOptions queries live models, reasoning/thinking levels, worktrees,
+// and git branches from the paired desktop, with graceful fallback to the
+// built-in harness catalog + git status endpoint when talking to an older host.
+func (s *Service) ComposeOptions(ctx context.Context, workerID, workspaceID, runtime string) (worker.ComposeOptions, error) {
+	config, err := s.enabledWorker(ctx, workerID)
+	if err != nil {
+		return worker.ComposeOptions{}, err
+	}
+	workspaceID = strings.TrimSpace(workspaceID)
+	runtime = strings.TrimSpace(runtime)
+	opts, err := s.client.SharedComposeOptions(ctx, config, workspaceID, runtime)
+	if err == nil {
+		if len(opts.Efforts) == 0 && runtime != "" {
+			if cap, ok := domainharnesses.Find(runtime); ok {
+				opts.Efforts = append([]string(nil), cap.Efforts...)
+			}
+		}
+		return opts, nil
+	}
+	var remoteErr worker.RemoteError
+	if !errors.As(err, &remoteErr) || remoteErr.Code != "worker_unsupported" {
+		return worker.ComposeOptions{}, err
+	}
+	fallback := worker.ComposeOptions{Runtime: runtime}
+	if cap, ok := domainharnesses.Find(runtime); ok {
+		fallback.Efforts = append([]string(nil), cap.Efforts...)
+	}
+	if workspaceID != "" {
+		if snap, gerr := s.client.GitStatus(ctx, config, workspaceID); gerr == nil && snap.IsRepo {
+			fallback.IsGitRepo = true
+			fallback.CurrentBranch = snap.Branch
+		}
+	}
+	return fallback, nil
+}
+
 // StartRun uses the host's task service when available. Legacy standalone
 // workers retain the read-only clone protocol, since a phone cannot apply
 // their writable patches to a coordinator worktree.
@@ -279,7 +319,8 @@ func (s *Service) StartRun(ctx context.Context, input StartRunInput) (RunView, e
 		// alone, so a send goes straight out.
 		view, err := s.client.StartSharedRun(ctx, config, worker.SharedRunInput{WorkspaceID: input.WorkspaceID,
 			ConversationID: input.ConversationID, Runtime: input.Runtime, Prompt: input.Prompt,
-			Model: input.Model, ReasoningEffort: input.ReasoningEffort, ServiceTier: input.ServiceTier})
+			Model: input.Model, ReasoningEffort: input.ReasoningEffort, ServiceTier: input.ServiceTier,
+			WorktreeMode: input.WorktreeMode, WorktreeID: input.WorktreeID, Branch: input.Branch})
 		if err != nil {
 			return RunView{}, err
 		}
@@ -433,6 +474,34 @@ func (s *Service) QueueFollowUp(runID, prompt string) ([]worker.QueuedInstructio
 	return queued, nil
 }
 
+// EditFollowUp updates a pending queued message in place. If connected to an
+// older host without PATCH support, it gracefully falls back to dequeue+queue.
+func (s *Service) EditFollowUp(runID, instructionID, prompt string) ([]worker.QueuedInstruction, error) {
+	prompt = strings.TrimSpace(prompt)
+	if prompt == "" {
+		return nil, worker.RemoteError{Code: "instruction_empty", Message: "queued message text is required"}
+	}
+	config, view, err := s.sharedRunConfig(runID)
+	if err != nil {
+		return nil, err
+	}
+	queued, err := s.client.EditSharedQueued(context.Background(), config, view.ID, instructionID, prompt)
+	if err != nil {
+		var remoteErr worker.RemoteError
+		if errors.As(err, &remoteErr) && remoteErr.Code == "worker_unsupported" {
+			if _, rmErr := s.client.RemoveSharedQueued(context.Background(), config, view.ID, instructionID); rmErr != nil {
+				return nil, rmErr
+			}
+			queued, err = s.client.QueueSharedFollowUp(context.Background(), config, view.ID, prompt)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	s.cacheQueued(view.ID, queued)
+	return queued, nil
+}
+
 // DequeueFollowUp takes a message back out of the queue before the agent
 // reaches it.
 func (s *Service) DequeueFollowUp(runID, instructionID string) ([]worker.QueuedInstruction, error) {
@@ -451,11 +520,12 @@ func (s *Service) DequeueFollowUp(runID, instructionID string) ([]worker.QueuedI
 func (s *Service) sharedRunConfig(runID string) (worker.Config, RunView, error) {
 	s.mu.RLock()
 	state := s.runs[strings.TrimSpace(runID)]
-	s.mu.RUnlock()
 	if state == nil {
+		s.mu.RUnlock()
 		return worker.Config{}, RunView{}, worker.RemoteError{Code: "mobile_run_not_found", Message: "run was not found on this device"}
 	}
 	view := copyRunView(state.view)
+	s.mu.RUnlock()
 	if !view.Shared {
 		return worker.Config{}, view, worker.RemoteError{Code: "mobile_run_not_shared", Message: "only a turn the desktop is running can hold a queue"}
 	}
@@ -560,6 +630,16 @@ func (s *Service) RefreshRuns() []RunView {
 	return s.runSummaries()
 }
 
+func runActivityTime(v RunView) time.Time {
+	if !v.UpdatedAt.IsZero() {
+		return v.UpdatedAt
+	}
+	if v.FinishedAt != nil && !v.FinishedAt.IsZero() {
+		return *v.FinishedAt
+	}
+	return v.StartedAt
+}
+
 func (s *Service) runSummaries() []RunView {
 	s.mu.RLock()
 	items := make([]RunView, 0, len(s.runs))
@@ -577,7 +657,13 @@ func (s *Service) runSummaries() []RunView {
 		items = append(items, view)
 	}
 	s.mu.RUnlock()
-	sort.Slice(items, func(i, j int) bool { return items[i].StartedAt.After(items[j].StartedAt) })
+	sort.SliceStable(items, func(i, j int) bool {
+		ti, tj := runActivityTime(items[i]), runActivityTime(items[j])
+		if !ti.Equal(tj) {
+			return ti.After(tj)
+		}
+		return items[i].StartedAt.After(items[j].StartedAt)
+	})
 	return items
 }
 
@@ -600,7 +686,11 @@ func (s *Service) runViewsLocked() []RunView {
 	for _, state := range s.runs {
 		items = append(items, copyRunView(state.view))
 	}
-	sort.Slice(items, func(i, j int) bool {
+	sort.SliceStable(items, func(i, j int) bool {
+		ti, tj := runActivityTime(items[i]), runActivityTime(items[j])
+		if !ti.Equal(tj) {
+			return ti.After(tj)
+		}
 		return items[i].StartedAt.After(items[j].StartedAt)
 	})
 	return items

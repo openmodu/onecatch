@@ -6,5 +6,6 @@
   "binary": "onecatch-keel",
   "icon": "build/keel/appicon.png",
   "icons": { "linux": "build/keel/linux.png" },
+  "ios": {"info_plist": {"NSBonjourServices": ["_onecatch._tcp"], "NSLocalNetworkUsageDescription": "连接同一局域网内已配对的 OneCatch 电脑，查看和管理任务。"}},
   "main": "./cmd/app"
 }

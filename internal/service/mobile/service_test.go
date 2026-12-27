@@ -324,12 +324,25 @@ func TestFollowUpKeepsConversationID(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// The terminal frame follows persistence. Wait for it before TempDir
+	// cleanup so the second turn cannot write into a disappearing directory.
+	finished := make(chan struct{}, 1)
+	service.SetEmitter(func(frame RunFrame) {
+		if frame.RunID != first.ID && frame.Result != nil {
+			finished <- struct{}{}
+		}
+	})
 	second, err := service.StartRun(context.Background(), StartRunInput{
 		WorkerID: "conversation-worker", WorkspaceID: "onecatch", ConversationID: first.ConversationID,
 		Runtime: "codex", Prompt: "follow up", ResumeSessionID: "session-mobile",
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	select {
+	case <-finished:
+	case <-time.After(3 * time.Second):
+		t.Fatal("follow-up did not finish")
 	}
 	if second.ConversationID != first.ConversationID {
 		t.Fatalf("follow-up conversation id = %q, want %q", second.ConversationID, first.ConversationID)

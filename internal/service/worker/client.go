@@ -395,7 +395,7 @@ func decodeRemoteError(response *http.Response) error {
 		// A route this worker has never heard of is an older OneCatch on the
 		// other end, not a network that is down. Saying "unreachable" there
 		// sends the reader to check Wi-Fi for a machine that just answered.
-		if response.StatusCode == http.StatusNotFound {
+		if response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusMethodNotAllowed {
 			return RemoteError{Code: "worker_unsupported", Message: "this worker is too old for that request"}
 		}
 		return RemoteError{Code: "worker_unavailable", Message: fmt.Sprintf("worker returned HTTP %d", response.StatusCode)}

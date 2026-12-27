@@ -77,7 +77,16 @@ OneCatch 的主要持久化数据默认写入 `~/.onecatch/`：
 
 ## 手机连接
 
-电脑端“设置 → 手机连接”保留 Worker 服务与配对能力，供兼容客户端接入。本仓库已移除旧移动客户端和移动端打包配置；共享远程协议仍保留。
+Keel 手机客户端为开发预览版。电脑与手机连入同一可信局域网，在桌面端「设置 → 手机连接」开启服务并生成一次性配对码。在手机上查找电脑或输入桌面显示的 HTTPS 地址（默认端口 9232），核对地址后输入配对码。手机会保存配对凭据、证书指纹和对话缓存。
+
+任务在电脑上执行，电脑需保持在线。手机可查看任务、选择项目与 Agent 发起可写任务、追加消息、中断或处理单次权限请求。任务列表手动刷新，打开的运行中对话约每 3 秒同步一次。复杂交互请在电脑端处理。
+
+配置好 Android SDK、NDK、JDK 后运行以下命令。开发签名 APK 位于 `dist/android/onecatch-keel.apk`。iOS 模拟器需在安装了 Xcode 的 Mac 上运行 `go tool keel build -target ios`。
+
+```bash
+go tool keel doctor -target android
+go tool keel build -target android -arch arm64
+```
 
 ## 远端 Worker（开发中）
 
@@ -107,7 +116,7 @@ node build/scripts/release-info.mjs --check
 node build/scripts/package-keel.mjs
 ```
 
-版本和发布说明取自 `CHANGELOG.md`。脚本使用 `go tool keel build` 生成原生桌面包，再输出到 `dist/`：macOS 为应用 ZIP，Windows 为便携 EXE ZIP，Linux 为包含安装脚本的 tar.gz。新构建不再生成 DMG、NSIS、AppImage 或移动端安装包；已发布的历史版本不受影响。
+版本和发布说明取自 `CHANGELOG.md`。脚本使用 `go tool keel build` 生成原生桌面包，再输出到 `dist/`：macOS 为应用 ZIP，Windows 为便携 EXE ZIP，Linux 为包含安装脚本的 tar.gz。桌面打包脚本不再生成 DMG、NSIS、AppImage 或移动端安装包；已发布的历史版本不受影响。
 
 macOS 默认 ad-hoc 签名，可通过 `SIGN_IDENTITY` 指定 Developer ID；公证需要另行执行。macOS 更新包继续使用固定公钥校验 Ed25519 签名，Windows 和 Linux 的便携包需手动替换。推送与 CHANGELOG 一致的版本标签后，CI 构建三个平台并发布产物、校验文件和 macOS 更新源。
 

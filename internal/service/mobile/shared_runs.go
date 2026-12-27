@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -124,91 +125,122 @@ func (s *Service) syncSharedRuns(ctx context.Context) {
 		return
 	}
 	for _, info := range workers {
-		config, err := s.enabledWorker(ctx, info.ID)
+		_, _ = s.syncHost(ctx, info.ID)
+	}
+}
+
+// HostSnapshot contains only projects and runs shared by the selected desktop.
+type HostSnapshot struct {
+	Projects []worker.WorkspaceMapping
+	Runtimes map[string]bool
+	Runs     []RunView
+}
+
+// RefreshHost reports connection errors so the UI can distinguish an offline
+// desktop from a successful sync with no conversations.
+func (s *Service) RefreshHost(ctx context.Context, id string) (HostSnapshot, error) {
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+	host, err := s.syncHost(ctx, id)
+	for _, run := range s.runSummaries() {
+		if run.WorkerID == id && run.Shared {
+			host.Runs = append(host.Runs, run)
+		}
+	}
+	return host, err
+}
+
+func (s *Service) syncHost(ctx context.Context, id string) (HostSnapshot, error) {
+	var host HostSnapshot
+	config, err := s.enabledWorker(ctx, id)
+	if err != nil {
+		return host, err
+	}
+	health, err := s.client.Health(ctx, config)
+	if err != nil {
+		return host, err
+	}
+	if !health.Capabilities["sharedRuns"] {
+		return host, errors.New("电脑未开启任务共享")
+	}
+	mappings, err := s.client.ListWorkspaces(ctx, config)
+	if err != nil {
+		return host, err
+	}
+	host.Runtimes = health.Runtimes
+	sharedWorkspaces := map[string]bool{}
+	for _, mapping := range mappings {
+		if mapping.Shared {
+			host.Projects = append(host.Projects, mapping)
+			sharedWorkspaces[mapping.ID] = true
+		}
+	}
+	// Upload historical phone-only runs once before adopting host history.
+	// A failed import leaves the original local record untouched for retry.
+	s.mu.RLock()
+	legacy := s.runViewsLocked()
+	s.mu.RUnlock()
+	for i := len(legacy) - 1; i >= 0; i-- {
+		view := legacy[i]
+		if view.Shared || view.WorkerID != config.ID || view.Status == "running" || !sharedWorkspaces[view.WorkspaceID] {
+			continue
+		}
+		imported, err := s.client.ImportSharedRun(ctx, config, view)
+		if err == nil {
+			s.cacheSharedRun(config, imported)
+		}
+	}
+	// Anything this device caches from here on — a turn the reader just
+	// started — is newer than the listing below and survives the sweep.
+	listedAt := time.Now()
+	views := []RunView{}
+	cursor := ""
+
+	for {
+		page, err := s.client.ListSharedRuns(ctx, config, cursor)
 		if err != nil {
-			continue
+			return host, err
 		}
-		health, err := s.client.Health(ctx, config)
-		if err != nil || !health.Capabilities["sharedRuns"] {
-			continue
+		views = append(views, page.Items...)
+		if page.NextCursor == "" {
+			break
 		}
-		mappings, err := s.client.ListWorkspaces(ctx, config)
-		if err != nil {
-			continue
+		if page.NextCursor == cursor {
+			return host, errors.New("重复的任务分页标记")
 		}
-		sharedWorkspaces := map[string]bool{}
-		for _, mapping := range mappings {
-			sharedWorkspaces[mapping.ID] = mapping.Shared
-		}
-		// Upload historical phone-only runs once before adopting host history.
-		// A failed import leaves the original local record untouched for retry.
-		s.mu.RLock()
-		legacy := s.runViewsLocked()
-		s.mu.RUnlock()
-		for i := len(legacy) - 1; i >= 0; i-- {
-			view := legacy[i]
-			if view.Shared || view.WorkerID != config.ID || view.Status == "running" || !sharedWorkspaces[view.WorkspaceID] {
+		cursor = page.NextCursor
+	}
+
+	s.mu.Lock()
+	changed := false
+	found := make(map[string]bool, len(views))
+	for _, view := range views {
+		view.WorkerID, view.Shared = config.ID, true
+		found[view.ID] = true
+		state := &runState{config: config, view: view}
+		if previous := s.runs[view.ID]; previous != nil {
+			// A listing carries no transcript, so the page the reader has
+			// open survives the sync that refreshes its metadata.
+			view.Events = previous.view.Events
+			view.EventsOffset, view.EventsTotal = previous.view.EventsOffset, previous.view.EventsTotal
+			view.Result = previous.view.Result
+			state.view = view
+			state.window, state.cachedAt = previous.window, previous.cachedAt
+			if sameRunMetadata(previous.view, view) {
 				continue
 			}
-			imported, err := s.client.ImportSharedRun(ctx, config, view)
-			if err == nil {
-				s.cacheSharedRun(config, imported)
-			}
 		}
-		// Anything this device caches from here on — a turn the reader just
-		// started — is newer than the listing below and survives the sweep.
-		listedAt := time.Now()
-		views := []RunView{}
-		cursor := ""
-		complete := false
-		for {
-			page, err := s.client.ListSharedRuns(ctx, config, cursor)
-			if err != nil {
-				break
-			}
-			views = append(views, page.Items...)
-			if page.NextCursor == "" {
-				complete = true
-				break
-			}
-			if page.NextCursor == cursor {
-				break
-			}
-			cursor = page.NextCursor
-		}
-		if !complete {
-			continue
-		} // An offline host never deletes cached history.
-		s.mu.Lock()
-		changed := false
-		found := make(map[string]bool, len(views))
-		for _, view := range views {
-			view.WorkerID, view.Shared = config.ID, true
-			found[view.ID] = true
-			state := &runState{config: config, view: view}
-			if previous := s.runs[view.ID]; previous != nil {
-				// A listing carries no transcript, so the page the reader has
-				// open survives the sync that refreshes its metadata.
-				view.Events = previous.view.Events
-				view.EventsOffset, view.EventsTotal = previous.view.EventsOffset, previous.view.EventsTotal
-				view.Result = previous.view.Result
-				state.view = view
-				state.window, state.cachedAt = previous.window, previous.cachedAt
-				if sameRunMetadata(previous.view, view) {
-					continue
-				}
-			}
-			s.runs[view.ID] = state
-			changed = true
-		}
-		if s.sweepStaleRunsLocked(config.ID, found, listedAt) {
-			changed = true
-		}
-		if changed {
-			_ = s.persistRunsLocked()
-		}
-		s.mu.Unlock()
+		s.runs[view.ID] = state
+		changed = true
 	}
+	if s.sweepStaleRunsLocked(config.ID, found, listedAt) {
+		changed = true
+	}
+	if changed {
+		_ = s.persistRunsLocked()
+	}
+	s.mu.Unlock()
+	return host, nil
 }
 
 // sweepStaleRunsLocked adopts the host's deletions. A run this device cached
@@ -230,7 +262,7 @@ func sameRunMetadata(left, right RunView) bool {
 	return left.ID == right.ID && left.ConversationID == right.ConversationID && left.WorkerID == right.WorkerID &&
 		slices.Equal(left.Attachments, right.Attachments) && left.WorkspaceID == right.WorkspaceID && left.Runtime == right.Runtime && left.Prompt == right.Prompt &&
 		left.Title == right.Title && left.TurnCount == right.TurnCount && left.Status == right.Status && left.Shared == right.Shared && left.Error == right.Error &&
-		left.StartedAt.Equal(right.StartedAt) && sameOptionalTime(left.FinishedAt, right.FinishedAt)
+		left.UpdatedAt.Equal(right.UpdatedAt) && left.StartedAt.Equal(right.StartedAt) && sameOptionalTime(left.FinishedAt, right.FinishedAt)
 }
 
 func sameOptionalTime(left, right *time.Time) bool {

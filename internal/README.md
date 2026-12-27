@@ -103,7 +103,7 @@ Task 是要做的事情，Workflow 是怎么做，Run 是某次执行，StepRun 
 | `lsp` | 语言服务器会话和工作区文档能力 |
 | `skillmanager` | Skill 文档、目录、同步目标和文件操作 |
 | `appupdate` | 更新检查、下载与校验等能力 |
-| `mobile` | 保留的远端 Worker 客户端服务和协议回归测试；当前 cmd 没有移动端入口 |
+| `mobile` | Keel 手机端的配对、远程任务与缓存服务，移动端入口见 `app/run_mobile.go` |
 
 `desktop` 不应继续吸收所有新规则。以功能切分用例，service 只保留调用编排、客户端返回结构，以及取消句柄、连接、事件 Hub 等资源管理。Worker 当前将协议 handler 与服务放在同一包，这也是尚未拆开的边界。
 

@@ -234,9 +234,20 @@ func (h *hostedRuns) Start(ctx context.Context, input worker.SharedRunInput) (wo
 		}
 		return h.Get(ctx, run.ID, worker.TranscriptWindow{})
 	}
+	input.WorktreeMode = strings.TrimSpace(input.WorktreeMode)
+	input.WorktreeID = strings.TrimSpace(input.WorktreeID)
+	input.Branch = strings.TrimSpace(input.Branch)
+	if input.Branch != "" && input.WorktreeID == "" && (input.WorktreeMode == "" || input.WorktreeMode == "project") {
+		if snap, err := h.app.GitStatus(ctx, input.WorkspaceID); err == nil && snap.IsRepo && snap.Branch != "" && snap.Branch != input.Branch {
+			if _, err := h.app.GitSwitchBranch(ctx, input.WorkspaceID, input.Branch); err != nil {
+				return worker.SharedRun{}, err
+			}
+		}
+	}
 	task, err := h.app.CreateTask(ctx, CreateTaskInput{WorkspaceID: input.WorkspaceID, Title: taskTitleFromPrompt(input.Prompt, "新建任务"), Prompt: input.Prompt,
 		WorkflowID: directAgentWorkflowID, Sandbox: string(agentrun.SandboxWorkspaceWrite), Harness: input.Runtime,
-		Model: input.Model, ReasoningEffort: input.ReasoningEffort, ServiceTier: input.ServiceTier})
+		Model: input.Model, ReasoningEffort: input.ReasoningEffort, ServiceTier: input.ServiceTier,
+		WorktreeMode: input.WorktreeMode, WorktreeID: input.WorktreeID})
 	if err != nil {
 		return worker.SharedRun{}, err
 	}
@@ -245,6 +256,98 @@ func (h *hostedRuns) Start(ctx context.Context, input worker.SharedRunInput) (wo
 		return worker.SharedRun{}, err
 	}
 	return h.Get(ctx, run.ID, worker.TranscriptWindow{})
+}
+
+func (h *hostedRuns) ComposeOptions(ctx context.Context, workspaceID, runtime string) (worker.ComposeOptions, error) {
+	workspaceID = strings.TrimSpace(workspaceID)
+	runtime = strings.TrimSpace(runtime)
+	opts := worker.ComposeOptions{Runtime: runtime}
+	if workspaceID != "" {
+		if err := h.workspace(ctx, workspaceID); err != nil {
+			return worker.ComposeOptions{}, err
+		}
+		if ws, err := h.app.GetWorkspace(ctx, workspaceID); err == nil {
+			opts.AutoWorktree = ws.AutoWorktree
+		}
+		if snap, err := h.app.GitStatus(ctx, workspaceID); err == nil && snap.IsRepo {
+			opts.IsGitRepo = true
+			opts.CurrentBranch = snap.Branch
+		}
+		if wts, err := h.app.GitListWorktrees(ctx, workspaceID); err == nil {
+			opts.Worktrees = wts
+		}
+		if branches, err := h.app.GitListBranches(ctx, workspaceID); err == nil {
+			opts.Branches = branches
+		}
+	}
+	if runtime != "" {
+		if cap, ok := domainharnesses.Find(runtime); ok {
+			opts.Efforts = append([]string(nil), cap.Efforts...)
+		}
+		settings, err := h.app.settings.Get(ctx)
+		if err == nil {
+			rtSettings := settings.Runtimes[runtime]
+			opts.DefaultModel = strings.TrimSpace(rtSettings.DefaultModel)
+			opts.DefaultEffort = strings.TrimSpace(rtSettings.ReasoningEffort)
+			wsPath := ""
+			if workspaceID != "" {
+				if ws, err := h.app.GetWorkspace(ctx, workspaceID); err == nil {
+					wsPath = ws.Path
+				}
+			}
+			probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+			defer cancel()
+			switch runtime {
+			case "codex":
+				if cfg, err := h.app.InspectCodexConfiguration(probeCtx, rtSettings, wsPath); err == nil {
+					if opts.DefaultModel == "" {
+						opts.DefaultModel = cfg.Model
+					}
+					if opts.DefaultEffort == "" {
+						opts.DefaultEffort = cfg.ReasoningEffort
+					}
+					for _, m := range cfg.Models {
+						if opts.DefaultModel == "" && m.IsDefault {
+							opts.DefaultModel = m.Model
+						}
+						opts.Models = append(opts.Models, agentrun.HarnessModel{
+							Model:         m.Model,
+							DisplayName:   m.DisplayName,
+							Description:   m.Description,
+							DefaultEffort: m.DefaultReasoningEffort,
+							Efforts:       m.ReasoningEfforts,
+						})
+					}
+				}
+			case "claude":
+				if cfg, err := h.app.InspectClaudeConfiguration(probeCtx, rtSettings, wsPath); err == nil {
+					if opts.DefaultModel == "" {
+						opts.DefaultModel = cfg.Model
+					}
+					if len(cfg.Efforts) > 0 {
+						opts.Efforts = cfg.Efforts
+					}
+					for _, m := range cfg.Models {
+						opts.Models = append(opts.Models, agentrun.HarnessModel{
+							Model:       m.Model,
+							DisplayName: m.DisplayName,
+						})
+					}
+				}
+			default:
+				if cfg, err := h.app.InspectHarnessConfiguration(probeCtx, runtime, rtSettings); err == nil {
+					if opts.DefaultModel == "" {
+						opts.DefaultModel = cfg.Model
+					}
+					if len(cfg.Efforts) > 0 {
+						opts.Efforts = cfg.Efforts
+					}
+					opts.Models = cfg.Models
+				}
+			}
+		}
+	}
+	return opts, nil
 }
 
 func (h *hostedRuns) Interrupt(ctx context.Context, id string) error {
@@ -321,6 +424,20 @@ func (h *hostedRuns) Queue(ctx context.Context, runID, prompt string) ([]worker.
 		return nil, err
 	}
 	if _, err := h.app.QueueFollowUp(ctx, strings.TrimSpace(runID), InstructionInput{Content: prompt}); err != nil {
+		return nil, err
+	}
+	return h.queued(ctx, runID)
+}
+
+func (h *hostedRuns) EditQueued(ctx context.Context, runID, instructionID, prompt string) ([]worker.QueuedInstruction, error) {
+	prompt = strings.TrimSpace(prompt)
+	if prompt == "" {
+		return nil, coded("instruction_empty", "a queued message needs text")
+	}
+	if err := h.runWorkspace(ctx, runID); err != nil {
+		return nil, err
+	}
+	if _, err := h.app.EditInstruction(ctx, strings.TrimSpace(runID), strings.TrimSpace(instructionID), prompt); err != nil {
 		return nil, err
 	}
 	return h.queued(ctx, runID)
