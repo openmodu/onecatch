@@ -110,9 +110,16 @@ type liveFrames struct {
 	scheduled bool
 }
 
-func newApp(b *backend) *app {
-	ctx, cancel := context.WithCancel(context.Background())
+func newConversation(parent context.Context, b *backend) *app {
+	ctx, cancel := context.WithCancel(parent)
 	a := &app{backend: b, ctx: ctx, cancel: cancel, tasks: make(map[string][]domaintasks.Task), transcript: newTranscript(), docs: make(map[string]*markdown.Doc), answers: make(map[string]string), pendingResponses: make(map[string]bool)}
+	// The Wails client's round arrow replaces the built-in latest pill.
+	a.scroller = kit.MessageScroller(nil, 140, a.message).LatestButton(false).OnReachTop(a.loadFullHistory)
+	return a
+}
+
+func newApp(b *backend) *app {
+	a := newConversation(context.Background(), b)
 	a.composerFocusPending = true
 	a.runtime = kit.Select("").Hint("选择 Agent").Appearance(false).MenuWidth(220).OnChange(func(id string) {
 		a.resetProfileSelection()
@@ -122,8 +129,7 @@ func newApp(b *backend) *app {
 	a.workflow = kit.Select("").Hint("单 Agent 完成").Appearance(false).MenuWidth(260)
 	a.workflow.SetValue("single_agent")
 	a.workflowEditor = kit.CodeEditor("").Language("json").Name("工作流定义").Fill()
-	// The Wails client's round arrow replaces the built-in latest pill.
-	a.scroller = kit.MessageScroller(nil, 140, a.message).LatestButton(false).OnReachTop(a.loadFullHistory)
+
 	a.projectDialog = kit.Dialog("添加项目").Width(440).CloseButton(true).OnClose(func() { a.project.Password = "" }).BeforeCancel(func() bool { return !a.project.Saving && !a.project.Picking }).Body(el.ViewFunc(a.projectForm)).Footer(
 		button("取消", func() {
 			if !a.project.Saving {
@@ -185,6 +191,7 @@ func newApp(b *backend) *app {
 }
 
 func (a *app) close() {
+	a.closeTeamTask()
 	if a.closed {
 		return
 	}

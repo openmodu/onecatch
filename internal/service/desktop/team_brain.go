@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -51,7 +52,7 @@ func (a *Service) teamChatWithRunner(ctx context.Context, req domain.BrainReques
 	workspaces, err := a.ListWorkspaces(ctx)
 	if err == nil && len(req.Workspaces) == 0 {
 		for _, w := range workspaces {
-			if w.Hidden {
+			if w.Hidden || w.RemoteFS != nil {
 				continue
 			}
 			req.Workspaces = append(req.Workspaces, domain.BrainWorkspace{
@@ -62,6 +63,15 @@ func (a *Service) teamChatWithRunner(ctx context.Context, req domain.BrainReques
 		}
 	}
 
+	// Noop includes the effective schedule in the brain context. Ordinary chat
+	// remains available if the local Noop runtime cannot load.
+	if rows, err := a.TeamRoutines(ctx); err == nil {
+		var b strings.Builder
+		for _, r := range rows {
+			fmt.Fprintf(&b, "- %q (%s, %s, enabled=%t)\n", r.Name, r.Every, r.Agent, r.Enabled)
+		}
+		req.RoutineContext = b.String()
+	}
 	runner := override
 	if runner == nil {
 		runner = a.resolveTeamBrainRunner(ctx, req.WorkspaceID)
@@ -82,7 +92,7 @@ func (a *Service) teamChatWithRunner(ctx context.Context, req domain.BrainReques
 			a.wg.Add(1)
 			go func() {
 				defer a.wg.Done()
-				_ = a.team.Tick(a.rootCtx)
+				_ = a.tickTeam(a.rootCtx)
 			}()
 		}
 	}

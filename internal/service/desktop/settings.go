@@ -358,6 +358,9 @@ func (a *Service) resolveRunSettings(ctx context.Context, taskID string) (domain
 	if err != nil {
 		return domainworkflows.Definition{}, workflowuc.RunResolution{}, mapError(err)
 	}
+	if a.archivedTask(task) {
+		return domainworkflows.Definition{}, workflowuc.RunResolution{}, coded("task_archived", "旧版团队任务只供查阅")
+	}
 	workspace, err := a.resolveTaskWorkspace(ctx, task)
 	if err != nil {
 		return domainworkflows.Definition{}, workflowuc.RunResolution{}, mapError(err)

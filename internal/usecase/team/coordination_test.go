@@ -266,3 +266,24 @@ func TestAutomaticRepairReservedOnceAcrossRestart(t *testing.T) {
 		t.Fatal("repair duplicated or lost after restart")
 	}
 }
+
+func TestPreviousRoutineExecution(t *testing.T) {
+	prev := domain.Job{ID: "one", Source: "routine:report", RoutineTask: "T-1", WorkspaceID: domain.RoutineWorkspace, RoutineAgent: "lead", Status: "completed", TaskID: "ts_first"}
+	j := prev
+	j.ID = "two"
+	j.RoutineTask = "T-2"
+	j.TaskID = ""
+	state := domain.State{Jobs: []domain.Job{j, prev}}
+	if got := executionContext(state, j).PreviousTaskID; got != prev.TaskID {
+		t.Fatal(got)
+	}
+	j.Source = "routine:other"
+	if got := executionContext(state, j).PreviousTaskID; got != "" {
+		t.Fatal(got)
+	}
+	j.Source = prev.Source
+	j.RoutineAgent = "other"
+	if got := executionContext(state, j).PreviousTaskID; got != "" {
+		t.Fatal(got)
+	}
+}

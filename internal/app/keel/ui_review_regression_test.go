@@ -20,9 +20,9 @@ import (
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/locale"
 	"github.com/dyike/keel/ui/theme"
+	"github.com/openmodu/onecatch/internal/app/keel/terminalview"
 	domain "github.com/openmodu/onecatch/internal/domain/team"
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
-	"github.com/openmodu/onecatch/internal/app/keel/terminalview"
 	desktopservice "github.com/openmodu/onecatch/internal/service/desktop"
 	"github.com/openmodu/onecatch/internal/service/skillmanager"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
@@ -454,23 +454,10 @@ func TestTeamWorkflowsIsolatedFromWorkbench(t *testing.T) {
 		t.Fatal("ephemeral team workflow leaked into workbench tab")
 	}
 
-	// Switch to Autonomous Team workflows tab.
-	teamTab, ok := findReviewNode(sems, "自主团队工作流")
-	if !ok {
-		t.Fatal("missing 自主团队工作流 tab in workflow library")
+	if _, ok := findReviewNode(sems, "自主团队工作流"); ok {
+		t.Fatal("team policies leaked into workbench settings")
 	}
-	reviewClick(root, &router, size, teamTab.Desc.Bounds)
-	teamSems := router.AppendSemantics(nil)
-	if _, ok := findReviewNodeContaining(teamSems, "自主团队：协调执行"); !ok {
-		t.Fatal("team_lead missing from 自主团队工作流 tab")
-	}
-	if _, ok := findReviewNode(teamSems, "实现与审查"); ok {
-		t.Fatal("workbench workflow leaked into 自主团队工作流 tab")
-	}
-	if _, ok := findReviewNodeContaining(teamSems, "自主团队 · reviewer"); ok {
-		t.Fatal("ephemeral per-job team copy should be hidden from 自主团队工作流 tab")
-	}
-
+	a.definitions = nil
 	// 3. Autonomous Team form picker only contains team workflows (isolated from workbench workflows).
 	a.team.workflow.SetValue("design_to_pr")
 	a.syncTeamPickers()
@@ -592,10 +579,10 @@ func TestTerminalResizeDoesNotTriggerBlinkWakeupStorm(t *testing.T) {
 func TestTerminalTitleShorteningAndHeader(t *testing.T) {
 	cases := map[string]string{
 		"ityike@workmuch:~/Work/code/go/src/github.com/openmodu/onecatch": "onecatch",
-		"user@host:~":               "~",
-		"/tmp/my-project/":          "my-project",
-		"zsh":                       "zsh",
-		"":                          "终端",
+		"user@host:~":      "~",
+		"/tmp/my-project/": "my-project",
+		"zsh":              "zsh",
+		"":                 "终端",
 	}
 	for in, want := range cases {
 		if got := shortTerminalTitle(in); got != want {

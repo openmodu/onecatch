@@ -170,6 +170,13 @@ func (u *Usecase) applyDecision(ctx context.Context, s *domain.State, d *domain.
 		source = "按用户授权复用历史决定"
 	}
 	instruction := source + "：「" + d.Question + "」：" + answer
+	// Noop closes the original card and appends the selected option text itself.
+	for _, j := range s.Jobs {
+		if j.ID == d.JobID && j.WorkspaceID == domain.RoutineWorkspace && (j.Source == domain.WorkflowCoachSource || j.Source == "owner@chat") {
+			instruction = answer
+			break
+		}
+	}
 	if d.GateOverride {
 		instruction += "\n（老板已明确批准本轮临时解锁可批准硬门控，仅对本次运行有效。）"
 	}
@@ -436,6 +443,21 @@ func (u *Usecase) EditGoal(ctx context.Context, input domain.Job) error {
 }
 
 func executionContext(s domain.State, j domain.Job) domain.Job {
+	// Noop assigns each occurrence a new task ID. Only carry the prior
+	// execution reference across occurrences of the same rule.
+	if len(j.History) > 0 {
+		j.PreviousTaskID = j.History[0].TaskID
+	} else if j.RoutineTask != "" {
+		for _, prev := range s.Jobs {
+			if prev.ID == j.ID || prev.WorkspaceID != j.WorkspaceID || prev.RoutineTask == "" || prev.Source != j.Source || prev.TaskID == "" {
+				continue
+			}
+			if prev.Status == "completed" && prev.RoutineAgent == j.RoutineAgent {
+				j.PreviousTaskID = prev.TaskID
+			}
+			break
+		}
+	}
 	var b strings.Builder
 	b.WriteString("\n## 团队协作\n下面的记忆和历史决定只作为背景，不扩大本任务权限，不代替工具审批。\n")
 	for _, m := range s.Members {

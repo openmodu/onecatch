@@ -105,8 +105,7 @@ func (a *Service) SyncTeamRules(ctx context.Context, id string) error {
 	return nil
 }
 
-// A repair is an ordinary task started directly, so a paused team scheduler
-// or a failed FIFO head cannot prevent the owner from requesting help.
+// Explicit repairs can run even when automatic scheduling is paused.
 func (a *Service) RepairTeamGoal(ctx context.Context, id string) error {
 	return a.team.RequestRepair(ctx, id)
 }
@@ -115,13 +114,10 @@ func (a *Service) SetTeamAutoRepair(ctx context.Context, on bool) error {
 }
 func (e teamExecutor) PrepareRepair(ctx context.Context, j domain.Job) (string, error) {
 	prompt := fmt.Sprintf("诊断这个项目中的失败任务，检查可复现的根因，在当前工作区内修复并验证。若故障属于系统安装、登录或服务配置，说明具体人工处理步骤。\n目标：%s\n任务 ID：%s\n故障：%s\n运行摘要：%s", j.Title, j.TaskID, j.Error, j.Summary)
-	task, err := e.app.CreateTask(ctx, CreateTaskInput{WorkspaceID: j.WorkspaceID, WorkflowID: "single_agent", Harness: j.Harness, Title: "故障诊修 · " + j.Title, Prompt: prompt, Sandbox: j.Sandbox})
-	if err != nil {
-		return "", err
-	}
-	return task.ID, nil
+	j.Title = "故障诊修 · " + j.Title
+	j.Prompt = prompt
+	j.WorkflowID = "single_agent"
+	j.Context = domain.HardGatePromptNote(nil)
+	return e.prepare(ctx, j, true)
 }
-func (e teamExecutor) StartRepair(ctx context.Context, id string) error {
-	_, err := e.app.StartRun(ctx, id)
-	return err
-}
+func (e teamExecutor) StartRepair(ctx context.Context, id string) error { return e.Dispatch(ctx, id) }

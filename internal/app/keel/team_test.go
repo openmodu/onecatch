@@ -13,7 +13,11 @@ import (
 	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/window"
 	domain "github.com/openmodu/onecatch/internal/domain/team"
+	"github.com/openmodu/onecatch/internal/domain/workspaces"
 	desktopservice "github.com/openmodu/onecatch/internal/service/desktop"
+	"github.com/openmodu/onecatch/internal/service/teamrun"
+	"github.com/openmodu/onecatch/internal/usecase/agentrun"
+	"os/exec"
 )
 
 func TestTeamModeSwitchPreservesWorkbenchDraft(t *testing.T) {
@@ -159,7 +163,6 @@ func TestTeamChannelRendersInlineDecisionCardAndSettingsTabs(t *testing.T) {
 	}
 	for _, sec := range []struct{ id, title string }{
 		{"team-members", "成员"},
-		{"team-routines", "例行任务"},
 		{"team-memory", "规则与记忆"},
 		{"team-policy", "自主与调度"},
 		{"team-activity", "周报与审计"},
@@ -259,18 +262,14 @@ func TestRenderTeamPreview(t *testing.T) {
 		}
 	}
 	a.team.snapshot.Jobs = append(a.team.snapshot.Jobs, domain.Job{ID: "monday", Title: "每周项目巡检", Prompt: "检查近期变更、测试状态和待处理风险，给出有证据的简报。", MemberID: "reviewer", WorkspaceID: "OneCatch", Calendar: domain.MondayMorning, IntervalMinutes: 10080, Enabled: true, Status: "scheduled", NextRun: (domain.Job{Calendar: domain.MondayMorning}).NextScheduledTime(time.Now())}, domain.Job{ID: "triage", Title: "整理待办", Prompt: "归纳本周待处理事项。", MemberID: "lead", WorkspaceID: "OneCatch", IntervalMinutes: 120, Status: "completed"})
-	a.openSettingsSection("team-routines")
+	loadTestRoutines(t, a)
+	a.team.view = "routine"
+	a.team.routineLoading = false
 	for _, width := range []int{1100, 480} {
 		if err := window.Screenshot(el.Root(a), width, 800, filepath.Join(dir, fmt.Sprintf("routines-%d.png", width))); err != nil {
 			t.Fatal(err)
 		}
 	}
-	a.team.beginRoutine(true)
-	if err := window.Screenshot(el.Root(a), 1100, 830, filepath.Join(dir, "routine-form.png")); err != nil {
-		t.Fatal(err)
-	}
-	a.team.closeRoutine()
-	a.closeSettings()
 	a.team.view = "tasks"
 	if err := window.Screenshot(el.Root(a), 1100, 900, filepath.Join(dir, "team-tasks.png")); err != nil {
 		t.Fatal(err)
@@ -324,8 +323,8 @@ func TestTeamSidebarJobNavigationPreservesDrafts(t *testing.T) {
 	a.prompt = "工作台草稿"
 	a.team.chatDraft = "频道草稿"
 	a.team.snapshot.Jobs = []domain.Job{
-		{ID: "a", Title: "检查测试", Status: "running", RunID: "run-a", Enabled: true},
-		{ID: "b", Title: "核对文档", Status: "completed", RunID: "run-b", Enabled: true},
+		{ID: "a", Title: "检查测试", Status: "running", RunID: "ts_a", Enabled: true},
+		{ID: "b", Title: "核对文档", Status: "completed", RunID: "ts_b", Enabled: true},
 		{ID: "c", Title: "等待派发", Status: "queued", Enabled: true},
 	}
 	a.team.snapshot.Decisions = []domain.Decision{{ID: "d", Question: "是否继续？", Options: []string{"确认继续", "停止"}}}
@@ -345,12 +344,12 @@ func TestTeamSidebarJobNavigationPreservesDrafts(t *testing.T) {
 	}
 	choose("排队")
 	choose("检查测试")
-	if a.team.view != "job" || a.team.detail || a.team.jobID != "a" || a.team.threads["run-a"] == nil {
+	if a.team.view != "job" || a.team.detail != nil || a.team.jobID != "a" || a.team.threads["ts_a"] == nil {
 		t.Fatal("job did not open inline")
 	}
-	a.team.threads["run-a"].draft = "追问 A"
+	a.team.threads["ts_a"].draft = "追问 A"
 	choose("核对文档")
-	if a.team.threads["run-b"] == nil || a.team.threads["run-b"].draft != "" {
+	if a.team.threads["ts_b"] == nil || a.team.threads["ts_b"].draft != "" {
 		t.Fatal("follow-up leaked between runs")
 	}
 	choose("是否继续？")
@@ -361,7 +360,7 @@ func TestTeamSidebarJobNavigationPreservesDrafts(t *testing.T) {
 		t.Fatal("decision action missing")
 	}
 	choose("返回主会话")
-	if a.team.view != "channel" || a.prompt != "工作台草稿" || a.team.chatDraft != "频道草稿" || a.team.threads["run-a"].draft != "追问 A" {
+	if a.team.view != "channel" || a.prompt != "工作台草稿" || a.team.chatDraft != "频道草稿" || a.team.threads["ts_a"].draft != "追问 A" {
 		t.Fatal("drafts changed across navigation")
 	}
 }
@@ -400,28 +399,185 @@ func TestTeamModeSwitchKeepsGeometry(t *testing.T) {
 	}
 }
 
-func TestTeamRoutineTemplatePreservesGoal(t *testing.T) {
+func TestTeamFullConversationWithoutWorkbenchCache(t *testing.T) {
 	applyPalette(false)
 	a := teamTestApp(t)
 	a.ui.Preferences.Mode = "team"
+	a.team.view = "job"
+	a.taskID, a.prompt = "workbench", "工作台草稿"
+	a.workflow.SetValue("parallel_review")
+	transcript := a.transcript
+	service := a.backend.service
+	w, err := service.AddWorkspace(a.ctx, desktopservice.AddWorkspaceInput{Path: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue := teamrun.New(a.ctx, service.DataRoot(), testEngine{}, nil)
+	defer queue.Close()
+	id, err := queue.Prepare(domain.Job{ID: "job", WorkspaceID: w.ID, Title: "Team", Prompt: "Say hello", WorkflowID: "single_agent", Harness: "codex", Sandbox: "read-only"}, w.Path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updates := make(chan func(), 100)
+	a.postUpdate = func(f func()) { updates <- f }
+	a.openTeamTask(id)
+	c := a.team.detail
+	drain := func() {
+		t.Helper()
+		select {
+		case f := <-updates:
+			f()
+		case <-time.After(5 * time.Second):
+			t.Fatal("team conversation timed out")
+		}
+		if a.team.log.err != "" {
+			t.Fatal(a.team.log.err)
+		}
+	}
+	drain()
+	if a.team.log.status != "ready" || c.runID != id {
+		t.Fatal("team session not available before dispatch")
+	}
+	if err = queue.Enqueue(a.ctx, id, "", false); err != nil {
+		t.Fatal(err)
+	}
+	queue.Close()
+	a.pollTeamConversation()
+	drain()
+	if a.team.log.status != "completed" || c.transcript == transcript || len(c.entries) < 2 {
+		t.Fatalf("team run not isolated: %+v", a.team.log)
+	}
+	router, frame, click := alignmentRouter(el.Root(a), 1100, 900, 1)
+	back, ok := alignmentButton(router.AppendSemantics(nil), "返回上一页")
+	if !ok {
+		t.Fatal("team navigation unavailable")
+	}
+	click(back.Bounds)
+	frame()
+	if !c.closed || a.team.detail != nil || a.team.view != "job" || a.taskID != "workbench" || a.prompt != "工作台草稿" || a.workflow.Value() != "parallel_review" || a.transcript != transcript {
+		t.Fatal("team conversation changed workbench or failed to close")
+	}
+}
+
+func loadTestRoutines(t *testing.T, a *app) {
+	t.Helper()
+	if _, err := exec.LookPath("bun"); err != nil {
+		t.Skip("requires Bun")
+	}
+	var err error
+	a.team.routineList, err = a.backend.service.TeamRoutines(a.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.team.routineLoading = true
+}
+func TestTeamRoutineControls(t *testing.T) {
+	applyPalette(false)
+	a := teamTestApp(t)
+	a.ui.Preferences.Mode = "team"
+	loadTestRoutines(t, a)
 	a.ui.Preferences.Collapsed = false
-	a.team.title = "未完成目标"
-	a.team.prompt = "已有草稿"
-	a.team.access.SetValue("workspace-write")
-	a.selectTeamPage("routine")
-	router, frame, click := alignmentRouter(el.Root(a), 1100, 800, 1)
-	for _, label := range []string{"添加每周项目巡检", "取消"} {
+	router, frame, click := alignmentRouter(el.Root(a), 1100, 900, 1)
+	choose := func(label string) {
+		t.Helper()
 		node, ok := alignmentButton(router.AppendSemantics(nil), label)
 		if !ok {
-			t.Fatalf("missing %s", label)
+			t.Fatal("missing " + label)
 		}
 		click(node.Bounds)
 		frame()
-		if label != "取消" && (!a.team.routineForm || a.team.frequency.Value() != domain.MondayMorning || a.team.access.Value() != "read-only") {
-			t.Fatal("incorrect weekly template defaults")
-		}
 	}
-	if a.team.title != "未完成目标" || a.team.prompt != "已有草稿" || a.team.access.Value() != "workspace-write" || a.team.frequency.Value() != "0" {
-		t.Fatal("routine overwrote goal draft")
+	choose("例行任务")
+	a.team.routineLoading = false
+	frame()
+	if a.team.view != "routine" || a.teamHeaderTitle() != "例行任务" || a.settingsPanel != nil {
+		t.Fatal("routines must open directly in team mode")
+	}
+	a.workspaces = []workspaces.Workspace{{ID: "app", Name: "App", Path: t.TempDir()}, {ID: "hidden", Hidden: true, Path: t.TempDir()}, {ID: "remote", Path: "/home", RemoteFS: &workspaces.RemoteFS{}}}
+	a.team.workspace.SetEntries(kit.SelectOption{Value: "app", Label: "App"})
+	a.team.workspace.SetValue("app")
+	choose("添加例行任务")
+	if a.team.routineDraft == nil || a.team.routineDraft.every() != domain.DailyMorning {
+		t.Fatal("missing routine form")
+	}
+	d := a.team.routineDraft
+	if d.project.Value() != domain.RoutineWorkspace || len(d.project.Entries()) != 2 {
+		t.Fatal("must default to team, list local projects only")
+	}
+	d.project.SetValue("app")
+	frame()
+	if d.project.Value() != "app" {
+		t.Fatal("lost project selection")
+	}
+	d.clock = "17:30"
+	d.period.SetValue("weekly FRI")
+	if d.every() != "weekly FRI 17:30" {
+		t.Fatal(d.every())
+	}
+	d.period.SetValue("15m")
+	if d.usesClock() || d.every() != "15m" {
+		t.Fatal(d.every())
+	}
+	frame()
+	choose("取消")
+	if a.team.routineDraft != nil {
+		t.Fatal("cancel did not discard draft")
+	}
+	c := a.team.routines["focus-check"]
+	if c == nil || !c.enabled.Value() || c.every.Value() != "weekly MON 09:30" || len(c.every.Entries()) != 7 {
+		t.Fatal("wrong default")
+	}
+	if len(routineIntervals("2h")) != 6 {
+		t.Fatal("duplicate interval")
+	}
+	choose("返回主会话")
+	if a.team.view != "channel" || a.settingsPanel != nil {
+		t.Fatal("did not return to team channel")
+	}
+}
+
+func TestRoutineRefreshAfterConfiguration(t *testing.T) {
+	j := domain.Job{ID: "coach", Source: domain.WorkflowCoachSource, WorkspaceID: domain.RoutineWorkspace, Status: "running"}
+	before := []domain.Job{j}
+	j.Status = "completed"
+	after := []domain.Job{j}
+	if !routineConfigFinished(before, after) || routineConfigFinished(after, after) {
+		t.Fatal("expected exactly one refresh")
+	}
+	j.Source = "routine:daily-report"
+	if routineConfigFinished(nil, []domain.Job{j}) {
+		t.Fatal("unrelated routine triggered reload")
+	}
+}
+
+func TestRoutineHarnessModelSelection(t *testing.T) {
+	a := teamTestApp(t)
+	a.runtimes = []desktopservice.RuntimeInfo{{ID: "codex", Name: "Codex", Enabled: true, Available: true}, {ID: "dsh", Name: "DSH", Enabled: true, Available: true}}
+	a.team.snapshot.Members = []domain.Member{{ID: "lead", Enabled: true, Harness: "codex"}}
+	a.openRoutineDraft()
+	d := a.team.routineDraft
+	if input := d.input(); input.Harness != "codex" || input.Model != "" || input.WorkspaceID != "" {
+		t.Fatalf("defaults: %+v", input)
+	}
+	d.setModels(agentrun.HarnessConfiguration{Models: []agentrun.HarnessModel{{Model: "first"}}}, "", nil)
+	d.model.SetValue("first")
+	if d.input().Model != "first" {
+		t.Fatal("selected model missing")
+	}
+	old := d.model
+	d.harness.SetValue("dsh")
+	a.loadRoutineModels(d)
+	if d.model == old || d.input().Model != "" || len(d.model.Entries()) != 1 {
+		t.Fatal("stale model after switching")
+	}
+	const model = `["provider","model"]`
+	d.setModels(agentrun.HarnessConfiguration{Models: []agentrun.HarnessModel{{Model: model, DisplayName: "Model"}}}, model, nil)
+	d.model.SetValue(model)
+	if input := d.input(); input.Model != model || input.Harness != "dsh" {
+		t.Fatalf("wrong harness/model pair: %+v", input)
+	}
+	d.model.SetValue(routineDefaultModel)
+	if d.input().Model != "" {
+		t.Fatal("sent a UI sentinel to the runtime")
 	}
 }

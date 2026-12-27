@@ -175,3 +175,28 @@ func TestBrainPlainTextAndOutcomeFeedQuietness(t *testing.T) {
 		t.Fatalf("expected 1 quiet result item in feed, got %d (%+v)", results, repo.s.Feed)
 	}
 }
+
+func TestBrainScheduleUsesOneConfigurationTask(t *testing.T) {
+	for _, sandbox := range []string{"read-only", "workspace-write"} {
+		repo := &memoryRepo{s: domain.State{Version: 1, Members: domain.DefaultMembers()}}
+		u := New(repo, &brainTestExecutor{})
+		brain := &fakeBrainRunner{reply: `{"actions":[{"type":"create_goal","intervalMinutes":30,"title":"检查项目","prompt":"定期检查项目","workspaceId":"project","sandbox":"workspace-write"}]}`}
+		_, err := u.Chat(context.Background(), domain.BrainRequest{Text: "每半小时检查项目", Sandbox: sandbox}, brain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sandbox == "read-only" {
+			if len(repo.s.Jobs) != 0 {
+				t.Fatal("read-only request escalated")
+			}
+			continue
+		}
+		if len(repo.s.Jobs) != 1 {
+			t.Fatal("configuration not delegated")
+		}
+		j := repo.s.Jobs[0]
+		if j.WorkspaceID != domain.RoutineWorkspace || j.IntervalMinutes != 0 || j.Source != "owner@chat" || !strings.Contains(j.Prompt, "每半小时检查项目") {
+			t.Fatalf("wrong job: %+v", j)
+		}
+	}
+}

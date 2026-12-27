@@ -17,15 +17,20 @@ import (
 	uiassets "github.com/openmodu/onecatch/internal/app/keel/assets"
 	domain "github.com/openmodu/onecatch/internal/domain/team"
 	desktopservice "github.com/openmodu/onecatch/internal/service/desktop"
+	"github.com/openmodu/onecatch/internal/service/nooproutines"
+	"github.com/openmodu/onecatch/internal/service/teamrun"
 )
 
 type teamState struct {
+	log                                             teamLog
 	selection                                       markdown.SelectionGroup
 	selectable                                      []*markdown.Doc
 	copyActions                                     copyActions
-	previousGoal                                    teamGoalDraft
 	routines                                        map[string]*routineControls
-	routineForm                                     bool
+	routineList                                     []nooproutines.Rule
+	routineDraft                                    *routineDraft
+	routineLoading                                  bool
+	routineError                                    string
 	menu                                            *kit.PopoverView
 	settings                                        *kit.SettingsView
 	settingsTab                                     string
@@ -41,7 +46,8 @@ type teamState struct {
 	snapshot                                        domain.State
 	livePerms                                       []desktopservice.TeamLivePermission
 	err                                             string
-	loading, busy, chatting, detail, form           bool
+	loading, busy, chatting, form                   bool
+	detail                                          *app
 	view                                            string
 	topicSlug                                       string
 	title, prompt, filter                           string
@@ -183,6 +189,9 @@ func teamPageHeader(title, subtitle string, dotColor *color.NRGBA, actions ...el
 }
 
 func (a *app) teamHeaderTitle() string {
+	if a.team.detail != nil {
+		return "完整对话"
+	}
 	switch a.team.view {
 	case "settings":
 		return "团队设置"
@@ -196,7 +205,8 @@ func (a *app) teamHeaderTitle() string {
 		return "简报"
 	case "tasks":
 		return "任务"
-
+	case "routine":
+		return "例行任务"
 	case "topic":
 		if name := a.teamChannelName(a.team.topicSlug); name != "" {
 			return "# " + name
@@ -218,7 +228,7 @@ func (a *app) initTeamUI() {
 			el.Text(entries[0].Label).TextSize(13).TextColor(theme.Text).MaxLines(1),
 		)
 	})
-	a.team.workflow = teamSelect("team_lead").Hint("执行工作流")
+	a.team.workflow = teamSelect("team_lead").Hint("执行策略")
 	a.team.harness = teamSelect("").Hint("选择 Agent")
 	a.team.access = teamSelect("workspace-write", kit.SelectOption{Value: "read-only", Label: "只读观察"}, kit.SelectOption{Value: "workspace-write", Label: "工作区读写"}).RenderValue(func(cx *el.Context, entries []kit.SelectOption) el.Element {
 		return el.Div().Row().Child(accessValue(cx, entries[0].Value, entries[0].Label))
@@ -236,6 +246,7 @@ func (a *app) initTeamUI() {
 				core.UpdateIf(func() bool {
 					if !a.closed && a.ui.Preferences.Mode == "team" {
 						a.loadTeam()
+						a.pollTeamConversation()
 					}
 					return false
 				})
@@ -244,16 +255,19 @@ func (a *app) initTeamUI() {
 	}()
 }
 
-func (a *app) teamHome() bool { return a.ui.Preferences.Mode == "team" && !a.team.detail }
+func (a *app) teamHome() bool { return a.ui.Preferences.Mode == "team" }
 
 func (a *app) switchMode(mode string) {
+	a.closeTeamTask()
 	a.ui.Preferences.Mode = mode
 	if mode == "team" {
-		a.team.detail = false
 		if a.team.view == "" {
 			a.team.view = "channel"
 		}
 		a.syncTeamPickers()
+		if a.team.view == "routine" {
+			a.loadRoutines()
+		}
 		a.loadTeam()
 	}
 	a.saveUIPreferences()
@@ -303,6 +317,9 @@ func (a *app) loadTeam() {
 			}
 			changed := !reflect.DeepEqual(a.team.snapshot, snapshot) || !reflect.DeepEqual(a.team.livePerms, perms) || a.team.loadErr != message
 			if changed {
+				if a.teamHome() && a.team.view == "routine" && routineConfigFinished(a.team.snapshot.Jobs, snapshot.Jobs) {
+					a.loadRoutines()
+				}
 				a.team.pruneTeamDocs(snapshot)
 			}
 			a.team.snapshot = snapshot
@@ -337,7 +354,6 @@ func (a *app) teamAction(action func(context.Context) error, onSuccess ...func()
 				}
 			}
 			a.loadTeam()
-			a.refresh()
 		})
 	}()
 }
@@ -351,9 +367,6 @@ func (a *app) sendTeamChat() {
 		return
 	}
 	wsID := a.team.workspace.Value()
-	if wsID == "" {
-		wsID = a.workspaceID
-	}
 	sandbox := a.team.access.Value()
 	if sandbox == "" {
 		sandbox = "workspace-write"
@@ -391,13 +404,12 @@ func (a *app) sendTeamChat() {
 				}
 			}
 			a.loadTeam()
-			a.refresh()
 		})
 	}()
 }
 
 func (a *app) syncTeamPickers() {
-	members := []kit.SelectOption{{Value: "workflow-default", Label: "使用工作流配置"}}
+	members := []kit.SelectOption{{Value: "workflow-default", Label: "手动选择 Agent"}}
 	for _, m := range a.team.snapshot.Members {
 		if m.Enabled {
 			members = append(members, kit.SelectOption{Value: m.ID, Label: m.Name})
@@ -406,26 +418,23 @@ func (a *app) syncTeamPickers() {
 	a.team.member.SetEntries(members...)
 	ws := []kit.SelectOption{}
 	for _, w := range a.workspaces {
-		if !w.Hidden {
+		if !w.Hidden && w.RemoteFS == nil {
 			ws = append(ws, kit.SelectOption{Value: w.ID, Label: w.Name})
 		}
 	}
 	a.team.workspace.SetEntries(ws...)
 	if a.team.workspace.Value() == "" && len(ws) > 0 {
-		a.team.workspace.SetValue(a.workspaceID)
-		if a.team.workspace.Value() == "" {
-			a.team.workspace.SetValue(ws[0].Value)
-		}
+		a.team.workspace.SetValue(ws[0].Value)
 	}
 	flows := []kit.SelectOption{}
 	selectedOK := false
-	for _, d := range a.definitions {
-		if !d.LoopEnabled && isTeamWorkflow(d.ID) && !isEphemeralTeamWorkflow(d.ID) &&
-			d.ID != "team_judge" && d.ID != "team_chief_of_staff" {
-			flows = append(flows, kit.SelectOption{Value: d.ID, Label: d.Name})
-			if d.ID == a.team.workflow.Value() {
-				selectedOK = true
-			}
+	for _, d := range teamrun.Policies() {
+		if d.ReadOnly {
+			continue
+		}
+		flows = append(flows, kit.SelectOption{Value: d.ID, Label: d.Name})
+		if d.ID == a.team.workflow.Value() {
+			selectedOK = true
 		}
 	}
 	a.team.workflow.SetEntries(flows...)
@@ -446,10 +455,9 @@ func (a *app) createTeamGoal() {
 	if a.team.busy {
 		return
 	}
-	interval, calendar := parseCadence(a.team.frequency.Value())
-	if a.team.routineForm && interval == 0 {
-		a.team.err = "请选择例行任务频率"
-		return
+	interval, calendar := 0, ""
+	if a.team.manage.editing != "" {
+		interval, calendar = parseCadence(a.team.frequency.Value())
 	}
 	j := domain.Job{
 		ID:              a.team.manage.editing,
@@ -463,7 +471,6 @@ func (a *app) createTeamGoal() {
 		IntervalMinutes: interval,
 		Calendar:        calendar,
 	}
-	routine := a.team.routineForm
 	a.team.busy = true
 	go func() {
 		var err error
@@ -482,35 +489,16 @@ func (a *app) createTeamGoal() {
 				return
 			}
 			a.team.err = ""
-			if routine {
-				a.team.closeRoutine()
-				a.loadTeam()
-				return
-			}
 			a.team.manage.editing = ""
 			a.team.title = ""
 			a.team.prompt = ""
 			a.team.frequency.SetEntries(cadenceOptions(0, true)...)
 			a.team.frequency.SetValue("0")
-			a.team.routineForm = false
+
 			a.team.form = false
 			a.loadTeam()
 		})
 	}()
-}
-
-func (a *app) openTeamTask(taskID string) {
-	for _, items := range a.tasks {
-		for _, task := range items {
-			if task.ID == taskID {
-				a.team.detail = true
-				a.openTask(task)
-				return
-			}
-		}
-	}
-	a.team.err = "任务列表尚未更新，请刷新后重试。"
-	a.refresh()
 }
 
 func teamNeedsAttention(j domain.Job) bool {
@@ -615,6 +603,9 @@ func (a *app) teamBriefingCount() int {
 }
 
 func (a *app) teamWorkspaceName(id string) string {
+	if id == domain.RoutineWorkspace {
+		return "团队级"
+	}
 	for _, w := range a.workspaces {
 		if w.ID == id {
 			return w.Name
@@ -633,6 +624,9 @@ func (a *app) teamChannelName(slug string) string {
 }
 
 func (a *app) teamPage(cx *el.Context) el.Element {
+	if a.team.detail != nil {
+		return a.teamConversation(cx)
+	}
 	clear(a.team.selectable)
 	a.team.selectable = a.team.selectable[:0]
 	if a.team.view != "channel" && a.team.view != "job" {
@@ -650,6 +644,8 @@ func (a *app) teamPage(cx *el.Context) el.Element {
 		return a.teamPendingPage(cx)
 	case "tasks":
 		return a.teamTasksPage(cx)
+	case "routine":
+		return a.teamRoutinesPage(cx)
 	case "briefing":
 		return a.teamBriefingPage(cx)
 	case "topic":
@@ -1297,7 +1293,7 @@ func (a *app) teamComposerWorkspacePicker(cx *el.Context) el.Element {
 			col.Child(el.Text(uiText("选择项目")).TextSize(11).TextColor(theme.Muted).Px(8).Py(4))
 			count := 0
 			for _, w := range a.workspaces {
-				if w.Hidden {
+				if w.Hidden || w.RemoteFS != nil {
 					continue
 				}
 				count++
@@ -1453,12 +1449,9 @@ func (a *app) teamTasksPage(cx *el.Context) el.Element {
 func (a *app) teamForm(cx *el.Context) el.Element {
 	s := &a.team
 	form := teamCard().ID("team-form").P(20).Gap(14)
-	heading, saveLabel := "新建目标 / 例行任务", "保存并启用"
-	if s.routineForm {
-		heading = "新建例行任务"
-	}
+	heading, saveLabel := "新建目标", "保存并启用"
 	if s.manage.editing != "" {
-		heading, saveLabel = "编辑目标 / 例行任务", "保存修改"
+		heading, saveLabel = "编辑目标", "保存修改"
 	}
 	form.Child(
 		el.Text(heading).TextSize(16).Medium(),
@@ -1466,15 +1459,18 @@ func (a *app) teamForm(cx *el.Context) el.Element {
 		textArea("team-prompt", "团队任务说明", &s.prompt, 3, 8).ReadOnly(s.busy).Placeholder("希望达成什么？有哪些约束和验收标准？").WFull(),
 	)
 	cols := 3
-	if width, _ := cx.ViewportSize(); s.routineForm || width > 0 && width < 760 {
+	if width, _ := cx.ViewportSize(); width > 0 && width < 760 {
 		cols = 2
 	}
 	grid := el.Div().Grid(cols).Gap(12).Items(el.Stretch)
 	for _, p := range []struct {
 		label      string
 		selectView *kit.SelectView
-	}{{"项目", s.workspace}, {"负责人", s.member}, {"工作流", s.workflow}, {"Agent（单 Agent 工作流）", s.harness}, {"权限", s.access}, {"频率", s.frequency}} {
-		p.selectView.SetDisabled(s.busy || p.selectView == s.harness && s.workflow.Value() != "single_agent")
+	}{{"项目", s.workspace}, {"负责人", s.member}, {"执行策略", s.workflow}, {"Agent", s.harness}, {"权限", s.access}, {"频率", s.frequency}} {
+		if p.selectView == s.frequency && (s.manage.editing == "" || s.frequency.Value() == "0") {
+			continue
+		}
+		p.selectView.SetDisabled(s.busy || p.selectView == s.harness && teamMemberValue(s.member.Value()) != "")
 		grid.Child(el.Div().Gap(5).Items(el.Stretch).Child(
 			el.Text(p.label).TextSize(12).TextColor(theme.Muted),
 			teamFieldBox(p.selectView.Render(cx)),
@@ -1485,7 +1481,7 @@ func (a *app) teamForm(cx *el.Context) el.Element {
 		el.Text("推荐使用「自主团队：协调执行（比例原则）」，小事一步闭环，复杂事按需拆子任务。").TextSize(12).TextColor(theme.Muted),
 		el.Div().Row().Gap(8).Child(
 			teamActionBtn(saveLabel, a.createTeamGoal, true).ID("team-create").Loading(s.busy).Render(cx),
-			teamActionBtn("取消", func() { s.form = false; s.closeRoutine() }, false).Loading(s.busy).Render(cx),
+			teamActionBtn("取消", func() { s.form = false }, false).Loading(s.busy).Render(cx),
 		),
 	)
 	return form
@@ -1557,7 +1553,7 @@ func (a *app) teamJobCard(cx *el.Context, j domain.Job) el.Element {
 			teamActionBtn("拒绝提案", func() { action("reject") }, false).Loading(a.team.busy).Render(cx),
 		)
 	}
-	if !domain.Busy(j.Status) {
+	if !domain.Busy(j.Status) && j.RoutineTask == "" {
 		controls.Child(teamActionBtn("编辑目标", func() {
 			a.syncTeamPickers()
 			a.team.manage.editing = j.ID
@@ -1572,7 +1568,11 @@ func (a *app) teamJobCard(cx *el.Context, j domain.Job) el.Element {
 			}
 			a.team.member.SetValue(value)
 			a.team.access.SetValue(j.Sandbox)
-			a.team.frequency.SetEntries(cadenceOptions(j.IntervalMinutes, true)...)
+			entries := cadenceOptions(j.IntervalMinutes, true)
+			if j.Calendar != "" && !slices.ContainsFunc(entries, func(o kit.SelectOption) bool { return o.Value == j.Calendar }) {
+				entries = append(entries, kit.SelectOption{Value: j.Calendar, Label: cadenceLabel(j)})
+			}
+			a.team.frequency.SetEntries(entries...)
 			a.team.frequency.SetValue(cadenceValue(j))
 			a.team.form = true
 		}, false).Render(cx))
@@ -1618,10 +1618,7 @@ func teamMemberValue(value string) string {
 func (a *app) selectTeamPage(id string) {
 	a.ui.SidebarPeek = false
 	a.ui.SidebarPeekBlocked = true
-	a.team.detail = false
-	if id != "routine" && id != "settings" {
-		a.team.closeRoutine()
-	}
+	a.closeTeamTask()
 	if strings.HasPrefix(id, "topic/") {
 		a.team.view = "topic"
 		a.team.topicSlug = strings.TrimPrefix(id, "topic/")
@@ -1640,13 +1637,13 @@ func (a *app) selectTeamPage(id string) {
 		a.team.view = "briefing"
 		a.team.form = false
 	case "tasks":
-		a.team.closeRoutine()
 		a.team.form = false
 		a.team.view = "tasks"
 		a.team.filter = ""
 	case "routine":
-		a.openSettingsSection("team-routines")
-		return
+		a.team.view = "routine"
+		a.team.form = false
+		a.loadRoutines()
 	case "settings":
 		a.openSettingsSection("team-members")
 		return

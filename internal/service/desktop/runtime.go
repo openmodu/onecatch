@@ -13,6 +13,8 @@ import (
 
 	domainharnesses "github.com/openmodu/onecatch/internal/domain/harnesses"
 	domainsettings "github.com/openmodu/onecatch/internal/domain/settings"
+	"github.com/openmodu/onecatch/internal/service/nooproutines"
+	"github.com/openmodu/onecatch/internal/service/teamrun"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 	"github.com/openmodu/onecatch/pkg/localfile"
 )
@@ -280,6 +282,9 @@ func (r *RuntimeRegistry) Run(ctx context.Context, request agentrun.Request, sin
 			return agentrun.Result{}, err
 		}
 		request.Environment = env
+		if home := nooproutines.New(r.dataRoot); r.dataRoot != "" && request.Workspace == home.Data() {
+			request.Environment = home.Environment(request.Environment)
+		}
 	}
 	if request.Runtime == agentrun.RuntimeModu {
 		provider := runtimeSettings.Provider
@@ -308,6 +313,13 @@ func (r *RuntimeRegistry) Run(ctx context.Context, request agentrun.Request, sin
 	return result, err
 }
 
+// Provider request IDs can repeat in unrelated CLI processes.
+func runtimeRequestKey(runID, id string) string {
+	if teamrun.IsSession(runID) {
+		return runID + "\x00" + id
+	}
+	return id
+}
 func (r *RuntimeRegistry) userInputSink(ctx context.Context, request agentrun.Request, sink agentrun.Sink) agentrun.Sink {
 	return func(event agentrun.Event) {
 		// Install the waiter before publishing the card. A fast click must not
@@ -317,10 +329,10 @@ func (r *RuntimeRegistry) userInputSink(ctx context.Context, request agentrun.Re
 		}
 		if event.Kind == agentrun.KindUserInputResolved && event.UserInput != nil {
 			r.userInputMu.Lock()
-			if pending := r.pendingUserInputs[event.UserInput.ID]; pending != nil {
+			if pending := r.pendingUserInputs[runtimeRequestKey(request.RunID, event.UserInput.ID)]; pending != nil {
 				pending.closeOnce.Do(func() { close(pending.closed) })
 			}
-			delete(r.pendingUserInputs, event.UserInput.ID)
+			delete(r.pendingUserInputs, runtimeRequestKey(request.RunID, event.UserInput.ID))
 			r.userInputMu.Unlock()
 		}
 		if sink != nil {
@@ -339,12 +351,12 @@ func (r *RuntimeRegistry) Close() error {
 func (r *RuntimeRegistry) awaitPermission(ctx context.Context, runID, stepRunID string, request agentrun.PermissionRequest) (agentrun.PermissionDecision, error) {
 	pending := &pendingPermission{runID: runID, stepRunID: stepRunID, request: request, response: make(chan agentrun.PermissionDecision, 1)}
 	r.permissionMu.Lock()
-	r.pendingPermissions[request.ID] = pending
+	r.pendingPermissions[runtimeRequestKey(runID, request.ID)] = pending
 	r.permissionMu.Unlock()
 	defer func() {
 		r.permissionMu.Lock()
-		if r.pendingPermissions[request.ID] == pending {
-			delete(r.pendingPermissions, request.ID)
+		if r.pendingPermissions[runtimeRequestKey(runID, request.ID)] == pending {
+			delete(r.pendingPermissions, runtimeRequestKey(runID, request.ID))
 		}
 		r.permissionMu.Unlock()
 	}()
@@ -361,7 +373,7 @@ func (r *RuntimeRegistry) awaitPermission(ctx context.Context, runID, stepRunID 
 // request belonging to another concurrently running workflow.
 func (r *RuntimeRegistry) ResolvePermission(runID, requestID, decision string) error {
 	r.permissionMu.Lock()
-	pending := r.pendingPermissions[requestID]
+	pending := r.pendingPermissions[runtimeRequestKey(runID, requestID)]
 	if pending == nil || pending.runID != runID {
 		r.permissionMu.Unlock()
 		return coded("permission_not_pending", "permission request is no longer pending")
@@ -402,11 +414,11 @@ func (r *RuntimeRegistry) registerUserInput(ctx context.Context, runID, stepRunI
 	if r.pendingUserInputs == nil {
 		r.pendingUserInputs = make(map[string]*pendingUserInput)
 	}
-	if pending := r.pendingUserInputs[request.ID]; pending != nil {
+	if pending := r.pendingUserInputs[runtimeRequestKey(runID, request.ID)]; pending != nil {
 		return pending
 	}
 	pending := &pendingUserInput{runID: runID, stepRunID: stepRunID, request: request, ctx: ctx, closed: make(chan struct{}), response: make(chan agentrun.UserInputResponse, 1)}
-	r.pendingUserInputs[request.ID] = pending
+	r.pendingUserInputs[runtimeRequestKey(runID, request.ID)] = pending
 	return pending
 }
 
@@ -420,8 +432,8 @@ func (r *RuntimeRegistry) awaitUserInput(ctx context.Context, runID, stepRunID s
 		if ctx.Err() != nil {
 			pending.closeOnce.Do(func() { close(pending.closed) })
 		}
-		if r.pendingUserInputs[request.ID] == pending && (!request.WaitForDelivery || ctx.Err() != nil) {
-			delete(r.pendingUserInputs, request.ID)
+		if r.pendingUserInputs[runtimeRequestKey(runID, request.ID)] == pending && (!request.WaitForDelivery || ctx.Err() != nil) {
+			delete(r.pendingUserInputs, runtimeRequestKey(runID, request.ID))
 		}
 		r.userInputMu.Unlock()
 	}()
@@ -437,7 +449,7 @@ func (r *RuntimeRegistry) awaitUserInput(ctx context.Context, runID, stepRunID s
 // question must have a non-empty answer unless the whole card was dismissed.
 func (r *RuntimeRegistry) ResolveUserInput(runID, requestID string, response agentrun.UserInputResponse) error {
 	r.userInputMu.Lock()
-	pending := r.pendingUserInputs[requestID]
+	pending := r.pendingUserInputs[runtimeRequestKey(runID, requestID)]
 	if pending == nil || pending.runID != runID || pending.answered || pending.ctx.Err() != nil {
 		r.userInputMu.Unlock()
 		return coded("user_input_not_pending", "user input request is no longer pending")

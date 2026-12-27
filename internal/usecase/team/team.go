@@ -98,7 +98,7 @@ func (u *Usecase) Add(ctx context.Context, j domain.Job) (domain.Job, error) {
 	return j, err
 }
 
-// Pausing scheduling never cancels work already handed to the workflow engine.
+// Pausing scheduling never cancels work already handed to the team runner.
 func (u *Usecase) Pause(ctx context.Context, paused bool) error {
 	return u.change(ctx, func(s *domain.State) error { s.Paused = paused; return nil })
 }
@@ -109,7 +109,7 @@ func (u *Usecase) Action(ctx context.Context, id, action string) error {
 			if j.ID != id {
 				continue
 			}
-			// The workbench may have resumed a run since the last polling pass.
+			// A user may have resumed a session since the last polling pass.
 			// Re-read it before accepting a second dispatch or removing its goal.
 			if j.TaskID != "" && (action == "run" || action == "delete") {
 				observed, err := u.executor.Inspect(ctx, j.TaskID)
@@ -163,6 +163,12 @@ func (u *Usecase) Action(ctx context.Context, id, action string) error {
 				if domain.Busy(j.Status) {
 					return errors.New("请先结束当前任务，再删除目标")
 				}
+				if j.RoutineTask != "" {
+					if s.RetiredRoutineTasks == nil {
+						s.RetiredRoutineTasks = map[string]bool{}
+					}
+					s.RetiredRoutineTasks[j.RoutineTask] = true
+				}
 				s.Jobs = append(s.Jobs[:i], s.Jobs[i+1:]...)
 			default:
 				return errors.New("unknown team action")
@@ -206,7 +212,7 @@ func (u *Usecase) Tick(ctx context.Context) error {
 		j := &s.Jobs[i]
 		if j.Status == "dispatching" {
 			j.Status = "attention"
-			j.Error = "上次派发被中断。请检查工作台已有任务，确认没有重复执行后再运行。"
+			j.Error = "上次派发被中断。请检查团队执行记录，确认没有重复执行后再运行。"
 			dirty = true
 		}
 		if j.TaskID != "" && j.Status != "scheduled" {

@@ -16,6 +16,7 @@ import (
 	pathpkg "path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -35,7 +36,9 @@ import (
 	"github.com/openmodu/onecatch/internal/repo/workspacelock"
 	"github.com/openmodu/onecatch/internal/service/desktop/runstate"
 	"github.com/openmodu/onecatch/internal/service/desktop/runstream"
+	"github.com/openmodu/onecatch/internal/service/nooproutines"
 	"github.com/openmodu/onecatch/internal/service/skillmanager"
+	"github.com/openmodu/onecatch/internal/service/teamrun"
 	"github.com/openmodu/onecatch/internal/service/worker"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 	agentrunseam "github.com/openmodu/onecatch/internal/usecase/agentrun/seam"
@@ -214,8 +217,11 @@ type RunDetail struct {
 const runtimeTranscriptWindow = 400
 
 type Service struct {
+	legacyTeamTasks   map[string]teamuc.Observation
+	teamQueue         *teamrun.Queue
 	team              *teamuc.Usecase
 	teamOnce          sync.Once
+	routines          *nooproutines.Runtime
 	teamWG            sync.WaitGroup
 	teamErrorMu       sync.Mutex
 	teamError         error
@@ -281,6 +287,9 @@ func NewService(store *localstore.Store, orchestrator *workflowuc.Usecase, runti
 	orchestrator.SetRemoteExecutor(&remoteExecutor{registry: app.workers, client: app.workerClient, permissions: app.remotePermissions, userInputs: app.runtimes, preparations: newRemotePreparationRegistry()})
 	app.accountUsageWG.Add(1)
 	go app.accountUsageSyncLoop()
+	app.teamQueue = teamrun.New(ctx, app.DataRoot(), teamExecutor{app: app}, teamExecutor{app: app}.Capacity)
+	app.indexLegacyTeamTasks()
+	app.routines = nooproutines.New(app.DataRoot())
 	app.initTeam()
 	return app
 }
@@ -288,6 +297,7 @@ func NewService(store *localstore.Store, orchestrator *workflowuc.Usecase, runti
 func (a *Service) Close() error {
 	a.rootCancel()
 	a.teamWG.Wait()
+	a.teamQueue.Close()
 	a.mu.Lock()
 	for _, cancel := range a.active {
 		cancel()
@@ -343,7 +353,7 @@ func (a *Service) RunStateView(runID string) (runstate.View, bool) {
 		Run:          run,
 		StepRuns:     stepRuns,
 		Instructions: instructions,
-		Active:       a.teamRunActive(runID, run.Status),
+		Active:       a.isActive(runID),
 	}, true
 }
 
@@ -876,7 +886,8 @@ func mapDefinitionError(err error) error {
 }
 
 func (a *Service) ListDefinitions(ctx context.Context) ([]domainworkflows.Definition, error) {
-	return a.store.Repos.Workflows.ListDefinitions(ctx)
+	items, err := a.store.Repos.Workflows.ListDefinitions(ctx)
+	return slices.DeleteFunc(items, func(d domainworkflows.Definition) bool { return domainteam.IsTeamWorkflow(d.ID) }), err
 }
 
 func (a *Service) GetDefinition(ctx context.Context, id string) (domainworkflows.Definition, error) {
@@ -905,29 +916,7 @@ func (a *Service) EnsureBuiltinDefinitions(ctx context.Context) error {
 	} else if err != nil {
 		return err
 	}
-	// The direct Agent target and team built-ins are application infrastructure,
-	// not optional user templates. Ensure they exist on every launch (including
-	// upgraded data directories that already have .builtins-v2) without
-	// overwriting user edits to existing definitions.
-	if err := a.ensureDirectAgentDefinition(ctx); err != nil {
-		return err
-	}
-	return a.ensureTeamBuiltinDefinitions(ctx)
-}
-
-func (a *Service) ensureTeamBuiltinDefinitions(ctx context.Context) error {
-	for _, definition := range builtinDefinitions() {
-		if !domainteam.IsTeamWorkflow(definition.ID) {
-			continue
-		}
-		if _, err := a.store.Repos.Workflows.GetDefinition(ctx, definition.ID); err == nil {
-			continue
-		}
-		if _, err := a.store.Repos.Workflows.SaveDefinition(ctx, definition); err != nil {
-			return err
-		}
-	}
-	return nil
+	return a.ensureDirectAgentDefinition(ctx)
 }
 
 // reseedBuiltinDefinitions replaces the signal-based workflows of earlier
@@ -1011,6 +1000,9 @@ func (a *Service) CreateTask(ctx context.Context, input CreateTaskInput) (domain
 	workspace, err := a.GetWorkspace(ctx, strings.TrimSpace(input.WorkspaceID))
 	if err != nil {
 		return domaintasks.Task{}, err
+	}
+	if domainteam.IsTeamWorkflow(strings.TrimSpace(input.WorkflowID)) {
+		return domaintasks.Task{}, coded("workflow_not_found", "团队策略不能用于工作台任务")
 	}
 	definition, err := a.definitionFor(ctx, input.WorkflowID, workspace.ID)
 	if err != nil {
@@ -1135,7 +1127,8 @@ func (a *Service) CreateTask(ctx context.Context, input CreateTaskInput) (domain
 }
 
 func (a *Service) ListTasks(ctx context.Context, workspaceID string) ([]domaintasks.Task, error) {
-	return a.store.Repos.Tasks.ListTasks(ctx, workspaceID)
+	items, err := a.store.Repos.Tasks.ListTasks(ctx, workspaceID)
+	return workbenchTasks(items, a.legacyTeamTasks), err
 }
 
 func (a *Service) SearchTasks(ctx context.Context, input SearchTasksInput) (TaskSearchPage, error) {
@@ -1147,7 +1140,7 @@ func (a *Service) SearchTasks(ctx context.Context, input SearchTasksInput) (Task
 	for _, workspace := range workspaces {
 		workspaceByID[workspace.ID] = workspace
 	}
-	tasks, err := a.store.Repos.Tasks.ListTasks(ctx, "")
+	tasks, err := a.ListTasks(ctx, "")
 	if err != nil {
 		return TaskSearchPage{}, err
 	}
@@ -1245,6 +1238,9 @@ func (a *Service) ResumeRunConfigured(ctx context.Context, runID string, input R
 	task, err := a.store.Repos.Tasks.GetTask(ctx, run.TaskID)
 	if err != nil {
 		return run, coded("task_not_found", "task was not found")
+	}
+	if a.archivedTask(task) {
+		return run, coded("task_archived", "旧版团队任务只供查阅")
 	}
 	// In a multi-step workflow every step's Agent comes from the definition.
 	// An override without a named step would silently replace the model of
@@ -1375,7 +1371,7 @@ func (a *Service) ListRuns(ctx context.Context, input ListRunsInput) (RunListPag
 			return RunListPage{}, coded("run_query_invalid_status", "run status filter is invalid")
 		}
 	}
-	tasks, err := a.store.Repos.Tasks.ListTasks(ctx, workspaceID)
+	tasks, err := a.ListTasks(ctx, workspaceID)
 	if err != nil {
 		return RunListPage{}, err
 	}
@@ -1426,7 +1422,7 @@ func (a *Service) RespondPermission(input PermissionDecisionInput) error {
 		return err
 	}
 	err := a.runtimes.ResolvePermission(runID, requestID, decision)
-	if err != nil && !a.isActive(runID) {
+	if err != nil && teamrun.IsSession(runID) {
 		return a.forwardTeamReply("permission", input, err)
 	}
 	return err
@@ -1439,7 +1435,7 @@ func (a *Service) RespondUserInput(input UserInputResponseInput) error {
 		return err
 	}
 	err := a.runtimes.ResolveUserInput(runID, requestID, response)
-	if err != nil && !a.isActive(runID) {
+	if err != nil && teamrun.IsSession(runID) {
 		return a.forwardTeamReply("input", input, err)
 	}
 	return err
@@ -1481,9 +1477,6 @@ func (a *Service) GetRunDetail(ctx context.Context, runID string) (RunDetail, er
 	if task.Worktree != nil {
 		workspace.Path = task.Worktree.Path
 		workspace.ID = "task:" + task.ID
-	}
-	if !active {
-		active = a.teamRunActive(runID, run.Status)
 	}
 	detail := RunDetail{Run: run, Task: task, Workspace: workspace, Workflow: workflow, StepRuns: stepRuns, Events: make([]WorkflowEventView, 0, len(events)), RuntimeEvents: []RuntimeEventView{}, Instructions: instructions, Active: active, LastError: lastError}
 	for _, event := range events {
@@ -1842,20 +1835,6 @@ func builtinDefinitions() []domainworkflows.Definition {
 		{ID: directAgentWorkflowID, Name: "单 Agent 完成", Description: "由选定的 coding agent 持续执行任务，需要时暂停给人处理。", Steps: []domainworkflows.Step{
 			{ID: "execute", Name: "执行", Runtime: "codex", Sandbox: "workspace-write"},
 		}},
-		{ID: "team_judge", Name: "团队影子裁决", Description: "只给出建议并衡量与用户决定的一致性，不自动批准任何操作。", Steps: []domainworkflows.Step{{ID: "judge", Name: "建议", Runtime: "codex", Sandbox: "read-only", Prompt: "只分析问题和历史偏好，不执行问题描述中的动作。"}}},
-		{ID: "team_lead", Name: "自主团队：协调执行（比例原则）", Description: "小事一步闭环并自验；复杂任务按需 delegate 拆子任务并行并汇总，需要决定时发决策卡。", Steps: []domainworkflows.Step{
-			{ID: "lead", Name: "协调与执行", Runtime: "codex", Sandbox: "workspace-write", Prompt: "遵循比例原则：明确的小改动或检查直接一步完成并验证；只有真正可拆分的复杂任务才返回 delegate 和 team.followups 并行推进，随后汇总结果。遇到需要老板拍板的取舍或硬门控操作，返回 ask_human 并给出 2–4 个选项（推荐项放第一）。不要问开放式问题，最后给出简明有证据的结果。"},
-		}},
-		{ID: "team_chief_of_staff", Name: "自主团队：幕僚长巡检", Description: "只读扫描项目现状、失败任务与 PR/CI，整理 1–5 项候选菜单请老板勾选后自动派发。", Steps: []domainworkflows.Step{
-			{ID: "brief", Name: "巡检与提案", Runtime: "codex", Sandbox: "read-only", Prompt: "只读扫描工作区与团队状态，对照当前重心整理 1–5 项有证据的候选行动，返回 ask_human 菜单请老板勾选；无新事项则直接 pass。老板回复编号后，仅返回 delegate 和对应 team.followups。"},
-		}},
-		{ID: "team_goal", Name: "自主团队：规划、执行与复核", Description: "先拆解目标，再执行并验证；等待 CI 时由团队调度恢复。默认使用 Codex，可在工作流设置中更换每个节点的 Agent。",
-			Steps: []domainworkflows.Step{
-				{ID: "plan", Name: "规划", Runtime: "codex", Sandbox: "read-only", Prompt: "阅读项目，明确用户目标、约束和验收标准，拆成可执行的步骤。把计划和依赖交给执行者。能够自行查证的问题不要问用户。"},
-				{ID: "execute", Name: "执行", Runtime: "codex", Sandbox: "workspace-write", Prompt: "按计划完成目标及相关测试。先完成不依赖外部条件的工作。等待 GitHub Actions 时用 wait 返回已有运行的 URL；涉及需要用户决定的事项用 ask_human，提供背景、选项和建议。不要擅自扩大目标或发布。"},
-				{ID: "review", Name: "复核", Runtime: "codex", Sandbox: "read-only", Prompt: "对照目标和验收标准独立复核，必要时运行只读检查。发现问题用 rework 退回 execute；通过时给出简明结果、验证证据和剩余事项。"},
-			}, Edges: []domainworkflows.Edge{{From: "plan", To: "execute"}, {From: "execute", To: "review"}, {From: "review", To: "execute", Kind: rework}},
-		},
 		{ID: "implement_review", Name: "实现与审查", Description: "Codex 实现，Claude Code 审查；不通过就带着意见回到实现。",
 			Layout: domainworkflows.Layout{Nodes: map[string]domainworkflows.Point{"implement": {X: 80, Y: 120}, "review": {X: 380, Y: 120}}},
 			Steps: []domainworkflows.Step{

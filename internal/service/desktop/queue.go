@@ -7,7 +7,6 @@ import (
 	"time"
 
 	domaintasks "github.com/openmodu/onecatch/internal/domain/tasks"
-	domainteam "github.com/openmodu/onecatch/internal/domain/team"
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
 )
 
@@ -38,7 +37,7 @@ func (a *Service) EnqueueTask(ctx context.Context, taskID, confirmationToken str
 }
 
 func (a *Service) QueueSnapshot(ctx context.Context, workspaceID string) ([]domaintasks.Task, error) {
-	tasks, err := a.store.Repos.Tasks.ListTasks(ctx, workspaceID)
+	tasks, err := a.ListTasks(ctx, workspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +83,7 @@ func (a *Service) reconcileWorkspaceQueue(workspaceID string) {
 	}
 	a.queueMu.Lock()
 	defer a.queueMu.Unlock()
-	tasks, err := a.store.Repos.Tasks.ListTasks(context.Background(), workspaceID)
+	tasks, err := a.ListTasks(context.Background(), workspaceID)
 	if err != nil {
 		return
 	}
@@ -96,13 +95,9 @@ func (a *Service) reconcileWorkspaceQueue(workspaceID string) {
 			_ = a.store.Repos.Tasks.SaveTask(context.Background(), *task)
 		}
 	}
-	shadowOnly := false
+
 	for _, task := range tasks {
 		if a.taskYieldsQueue(task) {
-			continue
-		}
-		if a.teamDecisionYieldsToJudge(task) {
-			shadowOnly = true
 			continue
 		}
 		if task.ExecutionMode == domaintasks.ExecutionImmediate && (task.Status == domaintasks.StatusRunning || task.Status == domaintasks.StatusPaused) {
@@ -117,9 +112,6 @@ func (a *Service) reconcileWorkspaceQueue(workspaceID string) {
 	}
 	var candidates []domaintasks.Task
 	for _, task := range tasks {
-		if shadowOnly && task.WorkflowID != "team_judge" {
-			continue
-		}
 		if task.Status == domaintasks.StatusQueued && task.ExecutionMode == domaintasks.ExecutionQueued && task.Queue != nil && task.Queue.State == domaintasks.QueueWaiting && task.Queue.Authorized {
 			candidates = append(candidates, task)
 		}
@@ -183,14 +175,4 @@ func (a *Service) taskYieldsQueue(task domaintasks.Task) bool {
 	}
 	runs, err := a.ListRunsByTask(context.Background(), task.ID)
 	return err == nil && len(runs) > 0 && runs[0].Status == domainworkflows.RunPaused && (runs[0].PauseReason == "delegated" || runs[0].PauseReason == "waiting") && !a.isActive(runs[0].ID)
-}
-
-// A team decision permits only a read-only shadow judge to pass it. Ordinary
-// queued work continues to wait for the user's answer.
-func (a *Service) teamDecisionYieldsToJudge(task domaintasks.Task) bool {
-	if task.Status != domaintasks.StatusPaused || !domainteam.IsTeamWorkflow(task.WorkflowID) {
-		return false
-	}
-	runs, err := a.ListRunsByTask(context.Background(), task.ID)
-	return err == nil && len(runs) > 0 && runs[0].Status == domainworkflows.RunPaused && runs[0].PauseReason == domainworkflows.PauseReasonAskHuman && !a.isActive(runs[0].ID)
 }

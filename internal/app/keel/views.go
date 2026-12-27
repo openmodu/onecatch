@@ -338,9 +338,6 @@ func (a *app) headerForPlatform(cx *el.Context, platform string) el.Element {
 	if a.teamHome() {
 		bar.Child(a.teamToolbar(cx))
 	}
-	if a.ui.Preferences.Mode == "team" && a.team.detail {
-		bar.Child(button("团队首页", func() { a.team.detail = false; a.loadTeam() }, kit.ButtonGhost).ID("team-home").Render(cx))
-	}
 	headerPill := func(id, name, iconName, text string, badge int, active bool, cb func()) el.Element {
 		fg, bg := theme.Muted, color.NRGBA{}
 		if active {

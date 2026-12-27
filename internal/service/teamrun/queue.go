@@ -1,0 +1,436 @@
+package teamrun
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/openmodu/onecatch/internal/domain/team"
+	repoteam "github.com/openmodu/onecatch/internal/repo/team"
+	"github.com/openmodu/onecatch/internal/repo/workspacelock"
+	"github.com/openmodu/onecatch/internal/usecase/agentrun"
+	"github.com/openmodu/onecatch/pkg/localfile"
+)
+
+type Queue struct {
+	root                 string
+	ctx                  context.Context
+	engine               Engine
+	config, transactions *repoteam.Store
+	leases               *workspacelock.Manager
+	capacity             func(int) int
+	mu                   sync.Mutex
+	closed               bool
+	wg                   sync.WaitGroup
+}
+
+func New(ctx context.Context, root string, engine Engine, capacity func(int) int) *Queue {
+	dir := filepath.Join(root, "team")
+	return &Queue{root: dir, ctx: ctx, engine: engine, capacity: capacity, config: repoteam.New(root), transactions: repoteam.New(dir), leases: workspacelock.New(filepath.Join(dir, "leases"))}
+}
+
+func (q *Queue) Close() {
+	q.mu.Lock()
+	q.closed = true
+	q.mu.Unlock()
+	q.wg.Wait()
+}
+
+func IsSession(id string) bool { return strings.HasPrefix(id, "ts_") && localfile.ValidID(id) }
+
+const projectSessionPrefix = "ts_p_"
+
+// Only the project ID is indexed globally. Old sessions and team-wide tasks
+// retain their flat paths. A missing project index never falls back to them.
+func (q *Queue) projectIndex(id string) string {
+	return filepath.Join(q.root, "session-index", id+".json")
+}
+
+func (q *Queue) sessionBase(id string) (base, project string, err error) {
+	if !IsSession(id) {
+		return "", "", errors.New("无效的团队会话")
+	}
+	if !strings.HasPrefix(id, projectSessionPrefix) {
+		return filepath.Join(q.root, "sessions", id), "", nil
+	}
+	if err := localfile.ReadJSON(q.projectIndex(id), &project); err != nil {
+		return "", "", err
+	}
+	if !localfile.ValidID(project) {
+		return "", "", errors.New("无效的团队项目")
+	}
+	return filepath.Join(q.root, "projects", project, "sessions", id), project, nil
+}
+
+func (q *Queue) marker(id string) string { return filepath.Join(q.root, "pending", id) }
+
+func (q *Queue) Read(id string) (Session, error) {
+	var s Session
+	base, project, err := q.sessionBase(id)
+	if err != nil {
+		return s, err
+	}
+	if err := localfile.ReadJSON(base+".json", &s); err != nil {
+		return s, err
+	}
+	if s.ID != id || project != "" && project != s.WorkspaceID {
+		return Session{}, errors.New("团队会话标识不匹配")
+	}
+	return s, nil
+}
+
+func (q *Queue) save(s Session) error {
+	s.Updated = time.Now().UTC()
+	base, _, err := q.sessionBase(s.ID)
+	if err != nil {
+		return err
+	}
+	return localfile.WriteJSONAtomic(base+".json", s)
+}
+
+func (q *Queue) Prepare(j team.Job, path string, repair bool) (string, error) {
+	if _, err := Lookup(j.WorkflowID); err != nil {
+		return "", err
+	}
+	if err := team.Validate(j); err != nil {
+		return "", err
+	}
+	if j.Harness == "" {
+		j.Harness = "codex"
+	}
+	if !agentrun.Runtime(j.Harness).Valid() || path == "" {
+		return "", errors.New("团队 Agent 或工作目录无效")
+	}
+	prefix := "ts_"
+	if j.WorkspaceID != team.RoutineWorkspace {
+		if !localfile.ValidID(j.WorkspaceID) {
+			return "", errors.New("无效的团队项目")
+		}
+		prefix = projectSessionPrefix
+	}
+	now := time.Now().UTC()
+	s := Session{ID: prefix + rand.Text(), JobID: j.ID, Title: j.Title, Goal: j.Prompt, WorkspaceID: j.WorkspaceID, Path: path, Policy: j.WorkflowID, Harness: j.Harness, Model: j.Model, Sandbox: j.Sandbox, Context: j.Context, Status: "ready", Created: now, Updated: now, Pending: []Turn{{Instruction: j.Prompt, At: now}}, Repair: repair}
+	// Keep separate dispatch logs while resuming the native Agent thread.
+	// Never transfer context across a runtime or permission change.
+	if !repair && IsSession(j.PreviousTaskID) {
+		prev, err := q.Read(j.PreviousTaskID)
+		sameRule := j.RoutineTask != "" && j.Source != "" && (prev.RoutineSource == j.Source || prev.RoutineSource == "" && j.WorkspaceID == team.RoutineWorkspace)
+		if err == nil && !prev.Repair && prev.Status == "completed" && len(prev.Pending) == 0 &&
+			prev.Path == s.Path && prev.WorkspaceID == s.WorkspaceID && prev.Policy == s.Policy &&
+			prev.Harness == s.Harness && prev.Model == s.Model && prev.Sandbox == s.Sandbox &&
+			(prev.JobID == s.JobID || sameRule) {
+			s.AgentSession = prev.AgentSession
+		}
+	}
+	if j.WorkspaceID == team.RoutineWorkspace {
+		if j.Source == team.WorkflowCoachSource {
+			s.ConfigurationTask = j.RoutineTask
+		}
+		if j.Source == "owner@chat" {
+			s.ConfigurationTask = j.ID
+		}
+	}
+	if j.RoutineTask != "" {
+		s.RoutineSource = j.Source
+	}
+	if prefix == projectSessionPrefix {
+		if err := localfile.WriteJSONExclusive(q.projectIndex(s.ID), j.WorkspaceID); err != nil {
+			return "", err
+		}
+	}
+	base, _, err := q.sessionBase(s.ID)
+	if err == nil {
+		err = localfile.WriteJSONExclusive(base+".json", s)
+	}
+	if err != nil && prefix == projectSessionPrefix {
+		_ = os.Remove(q.projectIndex(s.ID))
+	}
+	return s.ID, err
+}
+
+// The transaction covers metadata only. An agent holds a session lease, never
+// a project lock. Markers bound each scan to queued and running sessions.
+func (q *Queue) locked(ctx context.Context, fn func() error) error {
+	for {
+		release, err := q.transactions.Lock(ctx)
+		if err == nil {
+			defer release()
+			return fn()
+		}
+		if !errors.Is(err, workspacelock.ErrLocked) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(15 * time.Millisecond):
+		}
+	}
+}
+
+func (q *Queue) Enqueue(ctx context.Context, id, instruction string, override bool) error {
+	err := q.locked(ctx, func() error {
+		s, err := q.Read(id)
+		if err != nil {
+			return err
+		}
+		if instruction == "" {
+			if s.Status != "ready" {
+				return errors.New("任务已经派发")
+			}
+		} else {
+			if strings.TrimSpace(instruction) == "" || len(instruction) > 100000 || s.Status == "ready" {
+				return errors.New("无效的团队指令")
+			}
+			if override && s.Status != "paused" {
+				return errors.New("决定已失效")
+			}
+			next := Turn{instruction, override, time.Now().UTC()}
+			if s.Status == "running" || s.Status == "queued" {
+				s.Pending = append(s.Pending, next)
+			} else {
+				// Resolve a pause before delivering messages queued during the preceding turn.
+				s.Pending = append([]Turn{next}, s.Pending...)
+			}
+		}
+		if s.Status != "running" {
+			s.Status = "queued"
+		}
+		if err := localfile.WriteTextAtomic(q.marker(id), ""); err != nil {
+			return err
+		}
+		return q.save(s)
+	})
+	if err != nil {
+		return err
+	}
+	// The instruction is durable. A failed admission is retried on the next tick.
+	_ = q.Pump(ctx)
+	return nil
+}
+
+func (q *Queue) Pump(ctx context.Context) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.closed || q.ctx.Err() != nil {
+		return context.Canceled
+	}
+	return q.locked(ctx, func() error {
+		entries, err := os.ReadDir(filepath.Join(q.root, "pending"))
+		if errors.Is(err, os.ErrNotExist) || (len(entries) == 0 && err == nil) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		config, err := q.config.Load()
+		if err != nil {
+			return err
+		}
+		limit := config.MaxActive
+		if limit < 1 {
+			limit = 2
+		}
+		if q.capacity != nil {
+			limit = q.capacity(limit)
+		}
+		var waiting []Session
+		for _, entry := range entries {
+			id := entry.Name()
+			if !IsSession(id) {
+				continue
+			}
+			s, err := q.Read(id)
+			if err != nil {
+				return err
+			}
+			switch s.Status {
+			case "running":
+				release, err := q.leases.Acquire(ctx, id, q.root, id)
+				if errors.Is(err, workspacelock.ErrLocked) {
+					limit--
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				_ = release()
+				// Replaying after a crash could repeat side effects.
+				s.Status = "failed"
+				s.Summary = "执行被中断，请核对已有变更后再继续"
+				if len(s.Pending) > 0 {
+					s.Pending = s.Pending[1:]
+				}
+				if err = q.save(s); err != nil {
+					return err
+				}
+			case "queued":
+				if len(s.Pending) == 0 {
+					return errors.New("团队队列缺少指令")
+				}
+				if !config.Paused || s.Repair {
+					waiting = append(waiting, s)
+				}
+				continue
+			}
+			if err := os.Remove(q.marker(id)); err != nil {
+				return err
+			}
+		}
+		slices.SortStableFunc(waiting, func(a, b Session) int { return a.Pending[0].At.Compare(b.Pending[0].At) })
+		for _, s := range waiting {
+			if limit <= 0 {
+				break
+			}
+			release, err := q.leases.Acquire(ctx, s.ID, q.root, s.ID)
+			if err != nil {
+				return err
+			}
+			s.Status = "running"
+			s.Attempt++
+			if s.Attempt > 1 {
+				s.History = append(s.History, team.FeedItem{ID: fmt.Sprintf("turn/%s/%d", s.ID, s.Attempt), Kind: "owner", Text: s.Pending[0].Instruction, At: s.Pending[0].At})
+			}
+			s.Reports = nil
+			s.Wait = nil
+			if err = q.save(s); err != nil {
+				_ = release()
+				return err
+			}
+			limit--
+			q.wg.Add(1)
+			go func() {
+				defer q.wg.Done()
+				defer release()
+				q.execute(s, config.ExtraGates)
+			}()
+		}
+		return nil
+	})
+}
+
+func (q *Queue) execute(s Session, extra []string) {
+	req, err := s.request(extra)
+	var result agentrun.Result
+	if err == nil {
+		var f *os.File
+		var base string
+		base, _, err = q.sessionBase(s.ID)
+		if err == nil {
+			f, err = os.OpenFile(base+".jsonl", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+		}
+		if err == nil {
+			var mu sync.Mutex
+			var logErr error
+			var hasMessage bool
+			enc := json.NewEncoder(f)
+			write := func(owner bool, e agentrun.Event) {
+				mu.Lock()
+				defer mu.Unlock()
+				if logErr != nil {
+					return
+				}
+				if e.At.IsZero() {
+					e.At = time.Now().UTC()
+				}
+				if !owner && e.Kind == agentrun.KindMessage && e.Text != "" {
+					hasMessage = true
+				}
+				e.Raw = ""
+				if e.UserInputResponse != nil {
+					response := *e.UserInputResponse
+					response.Answers = map[string]string{}
+					if e.UserInput != nil {
+						for _, question := range e.UserInput.Questions {
+							if !question.IsSecret {
+								response.Answers[question.ID] = e.UserInputResponse.Answers[question.ID]
+							}
+						}
+					}
+					e.UserInputResponse = &response
+				}
+				logErr = enc.Encode(Record{s.Attempt, owner, e})
+			}
+			write(true, agentrun.Event{Kind: agentrun.KindMessage, Text: s.Pending[0].Instruction, At: s.Pending[0].At})
+			if logErr == nil {
+				result, err = q.engine.Run(q.ctx, req, func(e agentrun.Event) { write(false, e) })
+			}
+			if !hasMessage && result.FinalMessage != "" {
+				write(false, agentrun.Event{Kind: agentrun.KindMessage, Text: result.FinalMessage})
+			}
+			err = errors.Join(err, logErr, f.Close())
+		}
+	}
+	// New owner messages may have arrived while the agent was running.
+	_ = q.locked(context.Background(), func() error {
+		current, readErr := q.Read(s.ID)
+		if readErr != nil {
+			return readErr
+		}
+		current.finish(result, err)
+		current.History = append(current.History, team.FeedItem{ID: fmt.Sprintf("result/%s/%d", s.ID, s.Attempt), Kind: "result", Text: current.Summary, At: time.Now().UTC()})
+		// Keep the task preview bounded. The event log retains every turn.
+		if len(current.History) > 40 {
+			current.History = current.History[len(current.History)-40:]
+		}
+		current.Pending = current.Pending[1:]
+		if len(current.Pending) > 0 && current.Status == "completed" {
+			current.Status = "queued"
+		}
+		if saveErr := q.save(current); saveErr != nil {
+			return saveErr
+		}
+		if current.Status != "queued" {
+			return os.Remove(q.marker(s.ID))
+		}
+		return nil
+	})
+}
+
+func (q *Queue) Records(id string, offset int64) ([]Record, int64, error) {
+	if !IsSession(id) || offset < 0 {
+		return nil, offset, errors.New("无效的团队记录")
+	}
+	base, _, err := q.sessionBase(id)
+	if err != nil {
+		return nil, offset, err
+	}
+	f, err := os.Open(base + ".jsonl")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, offset, nil
+	}
+	if err != nil {
+		return nil, offset, err
+	}
+	defer f.Close()
+	if _, err = f.Seek(offset, io.SeekStart); err != nil {
+		return nil, offset, err
+	}
+	r := bufio.NewReader(f)
+	var records []Record
+	for {
+		line, err := r.ReadBytes('\n')
+		if err == io.EOF {
+			return records, offset, nil
+		}
+		if err != nil {
+			return nil, offset, err
+		}
+		var rec Record
+		if err = json.Unmarshal(line, &rec); err != nil {
+			return nil, offset, fmt.Errorf("团队记录损坏: %w", err)
+		}
+		records = append(records, rec)
+		offset += int64(len(line))
+	}
+}

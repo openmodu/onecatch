@@ -94,7 +94,6 @@ type uiState struct {
 	Executor                        *kit.PopoverView
 	Add                             *kit.MenuView
 	WorkflowSource                  bool
-	WorkflowScope                   string
 	SelectedWorkflow                string
 	WorkflowConfirm                 *kit.DialogView
 	WorkflowRaw                     bool

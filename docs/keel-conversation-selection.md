@@ -370,3 +370,11 @@ go vet ./internal/repo/workflows ./internal/usecase/workflows ./internal/service
 原先 `item/completed` 未处理 `imageGeneration` 和 `imageView`，工具结果也只提取文本。现在将本地图片转为独立的 Markdown 图片消息，复用异步加载和点击预览。内嵌图片保存到用户缓存目录下的 `onecatch/agent-images`。清理缓存或移动原文件后，相应历史预览可能失效。只有 fileId 且没有本地路径或图片字节时，显示无法预览的提示。
 
 验证覆盖 `TestCodexTurnAttachments`、`TestCodexNativeImageTurn`、`TestCodexImageNotifications`、`TestCodexInlineImages`，以及 `TestConversationMarkdownImageClickPreviewsLoadedPixels` 的 codex-file 分支。协议样例与离屏预览测试不代表已在安装客户端调用真实模型验证。
+
+## 自主团队完整对话与工作台会话
+
+截图显示排队任务打开“完整对话”时出现“任务列表尚未更新”。旧入口在工作台的 `a.tasks` 中查找任务，命中后调用 `openTask`，会替换工作台当前会话。截图无法确定当时任务未进入缓存的具体原因。
+
+新任务的完整对话按团队会话 ID 增量读取 `team/sessions` 下的事件日志。团队使用独立的消息列表、选区、滚动位置和跟进输入框。排队时先显示状态，执行后按文件偏移量接收完整事件。后台读取通过 `core.UpdateIf` 应用，关闭页面后丢弃过期回调。旧任务仅从归档入口读取。参见[自主团队模式](team-mode.md)。
+
+离屏回归 `TestTeamFullConversationWithoutWorkbenchCache` 在临时项目中用测试引擎模拟先打开团队任务、随后派发并读取事件，检查返回原页后工作台草稿、工作流与消息记录保持不变。`TestWorkbenchTasksExcludeTeamAndHistoricalRepairs` 覆盖旧团队任务和诊修记录。尚未在安装客户端验证真实排队、切换和选区复制。

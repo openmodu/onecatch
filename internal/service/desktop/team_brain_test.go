@@ -26,7 +26,7 @@ func (s *stubBrainRunner) Plan(_ context.Context, prompt string) (string, error)
 }
 
 func TestServiceTeamChatCreatesGoalAndPopulatesWorkspaces(t *testing.T) {
-	svc, _ := newStorageTestApp(t)
+	svc := newTeamTestApp(t)
 	ctx := context.Background()
 	if err := svc.InitializeSettings(ctx); err != nil {
 		t.Fatal(err)

@@ -16,6 +16,7 @@ import (
 	"github.com/dyike/keel/ui/theme"
 	domain "github.com/openmodu/onecatch/internal/domain/team"
 	desktopservice "github.com/openmodu/onecatch/internal/service/desktop"
+	"github.com/openmodu/onecatch/internal/service/teamrun"
 )
 
 // Rendered at 3x from huacnlee/noop app/avatars.ts. See assets/noop/LICENSE.
@@ -171,7 +172,7 @@ func (a *app) teamJobPage(cx *el.Context) el.Element {
 		}
 		timeline := el.Div().ID("team-task/" + j.ID).Grow().H(el.Dp(0)).ScrollY().Items(el.Center).P(24).Child(body)
 		root := el.Div().Grow().H(el.Dp(0)).Child(s.selectableTimeline(cx, timeline))
-		if j.RunID != "" && (j.Status == "running" || j.Status == "completed" || j.Status == "paused") {
+		if teamrun.IsSession(j.RunID) && (j.Status == "running" || j.Status == "completed" || j.Status == "paused") {
 			root.Child(a.teamFollowUp(cx, j.RunID))
 		}
 		return root
@@ -196,23 +197,21 @@ func (a *app) teamFollowUp(cx *el.Context, runID string) el.Element {
 		t.sending = true
 		t.err = ""
 		go func() {
-			persisted, err := a.backend.service.SubmitRunMessage(a.ctx, runID, desktopservice.RunMessageInput{Resume: desktopservice.ResumeRunInput{Instruction: draft}})
+			err := a.backend.service.SubmitTeamMessage(a.ctx, runID, draft)
 			core.Update(func() {
 				if a.closed {
 					return
 				}
 				t.sending = false
-				if err == nil || persisted {
+				if err == nil {
 					if t.draft == draft {
 						t.draft = ""
 					}
 				}
 				if err != nil {
 					t.err = err.Error()
-					if persisted {
-						t.err = "指令已保存，请勿重复发送。" + t.err
-					}
 				}
+				a.pollTeamConversation()
 				if a.teamHome() && a.team.view == "job" && a.team.history.runID == runID {
 					a.loadTeamHistory(true)
 				}
@@ -282,8 +281,15 @@ func (a *app) loadTeamHistory(force bool) {
 			return
 		}
 		go func() {
-			detail, err := a.backend.service.GetRunDetail(a.ctx, runID)
-			items := teamRunMessages(detail)
+			var items []domain.FeedItem
+			var err error
+			if teamrun.IsSession(runID) {
+				items, err = a.backend.service.TeamHistory(runID)
+			} else {
+				var detail desktopservice.RunDetail
+				detail, err = a.backend.service.ArchivedTeamConversation(a.ctx, job.TaskID)
+				items = teamRunMessages(detail)
+			}
 			core.UpdateIf(func() bool {
 				if a.closed || s.history.version != version {
 					return false

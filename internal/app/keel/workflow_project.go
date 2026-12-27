@@ -100,12 +100,6 @@ func (a *app) projectDefinitions() []domainworkflows.Definition {
 
 func isTeamWorkflow(id string) bool { return domainteam.IsTeamWorkflow(id) }
 
-func isEphemeralTeamWorkflow(id string) bool {
-	return strings.HasPrefix(id, "team-goal-") ||
-		strings.HasPrefix(id, "team-lead-") ||
-		strings.HasPrefix(id, "team-cos-")
-}
-
 // selectableDefinitions lists every workbench workflow a new task in this
 // project can use: project files first, then app workflows, excluding
 // autonomous team workflows so both domains stay cleanly separated.

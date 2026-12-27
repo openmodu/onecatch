@@ -44,12 +44,6 @@ func (a *Service) ServeTeamReplies(ctx context.Context) (func(), error) {
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128<<10))
 		var err error
 		switch r.URL.Path {
-		case "/active":
-			var id string
-			if dec.Decode(&id) != nil || !a.isActive(id) {
-				http.NotFound(w, r)
-			}
-			return
 		case "/health":
 			w.WriteHeader(http.StatusOK)
 			return

@@ -4,11 +4,13 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	domain "github.com/openmodu/onecatch/internal/domain/team"
+	"github.com/openmodu/onecatch/internal/service/teamrun"
 )
 
 func TestTeamMemoryMarkdownArchiveAndSnapshotPruning(t *testing.T) {
@@ -53,7 +55,7 @@ func TestTeamMemoryMarkdownArchiveAndSnapshotPruning(t *testing.T) {
 }
 
 func TestServiceRequestTeamBriefingAndSaveMemorySyncsArchive(t *testing.T) {
-	svc, _ := newStorageTestApp(t)
+	svc := newTeamTestApp(t)
 	ctx := context.Background()
 	if err := svc.InitializeSettings(ctx); err != nil {
 		t.Fatal(err)
@@ -83,7 +85,7 @@ func TestServiceRequestTeamBriefingAndSaveMemorySyncsArchive(t *testing.T) {
 	}
 }
 
-func TestEnsureBuiltinDefinitionsSeedsTeamWorkflowsForUpgradedUsers(t *testing.T) {
+func TestWorkbenchDoesNotSeedTeamPolicies(t *testing.T) {
 	svc, _ := newStorageTestApp(t)
 	ctx := context.Background()
 	if err := svc.InitializeSettings(ctx); err != nil {
@@ -100,8 +102,8 @@ func TestEnsureBuiltinDefinitionsSeedsTeamWorkflowsForUpgradedUsers(t *testing.T
 		t.Fatal(err)
 	}
 	for _, id := range []string{"team_lead", "team_chief_of_staff", "team_goal", "team_judge"} {
-		if _, err := svc.store.Repos.Workflows.GetDefinition(ctx, id); err != nil {
-			t.Fatalf("missing team builtin workflow %s after upgrade: %v", id, err)
+		if _, err := svc.store.Repos.Workflows.GetDefinition(ctx, id); err == nil {
+			t.Fatalf("unexpected team workflow %s after upgrade: %v", id, err)
 		}
 	}
 }
@@ -122,25 +124,20 @@ func TestExtraGatesAppliedOnFirstRunAndDecisionResumeDoesNotDeadlock(t *testing.
 	if err := svc.SetTeamExtraGates(ctx, []string{"Bash(docker push:*)"}); err != nil {
 		t.Fatal(err)
 	}
-	def, err := svc.store.Repos.Workflows.GetDefinition(ctx, "team_lead")
+	engine := &verdictEngine{}
+	svc.teamQueue = teamrun.New(svc.rootCtx, svc.DataRoot(), engine, nil)
+	e := teamExecutor{app: svc}
+	id, err := e.Prepare(ctx, domain.Job{ID: "goal", WorkspaceID: ws.ID, WorkflowID: "team_lead", Title: "测试首次门控", Prompt: "检查构建", Sandbox: "workspace-write"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, err := svc.CreateTask(ctx, CreateTaskInput{
-		WorkspaceID: ws.ID,
-		WorkflowID:  "team_lead",
-		Title:       "测试首次门控",
-		Prompt:      "检查构建",
-		Sandbox:     "workspace-write",
-	})
-	if err != nil {
+	if err = e.Dispatch(ctx, id); err != nil {
 		t.Fatal(err)
 	}
-	_, res, err := svc.resolveExecutionSettings(ctx, task, def)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(res.ExtraGates) != 1 || res.ExtraGates[0] != "Bash(docker push:*)" {
-		t.Fatalf("first run resolution missing ExtraGates: %+v", res.ExtraGates)
+	waitTeamSession(t, svc, id, "completed")
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	if len(engine.requests) != 1 || !slices.Contains(engine.requests[0].DisallowedTools, "Bash(docker push:*)") {
+		t.Fatal("missing first turn gates")
 	}
 }

@@ -28,10 +28,11 @@ type BrainWorkspace struct {
 }
 
 type BrainRequest struct {
-	Text        string           `json:"text"`
-	WorkspaceID string           `json:"workspaceId,omitempty"`
-	Sandbox     string           `json:"sandbox,omitempty"`
-	Workspaces  []BrainWorkspace `json:"workspaces,omitempty"`
+	RoutineContext string           `json:"-"`
+	Text           string           `json:"text"`
+	WorkspaceID    string           `json:"workspaceId,omitempty"`
+	Sandbox        string           `json:"sandbox,omitempty"`
+	Workspaces     []BrainWorkspace `json:"workspaces,omitempty"`
 }
 
 type BrainAction struct {

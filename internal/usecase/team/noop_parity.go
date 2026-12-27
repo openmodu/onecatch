@@ -247,7 +247,7 @@ func ownerAskedJob(j domain.Job) bool {
 	if j.ParentID != "" {
 		return false
 	}
-	if j.IntervalMinutes > 0 || j.Source == "routine" || j.Kind == "briefing" {
+	if j.IntervalMinutes > 0 || j.Source == "routine" || j.RoutineTask != "" || j.Kind == "briefing" {
 		return false
 	}
 	return j.Source == "" || j.Source == "owner" || j.Source == "owner@chat"
@@ -261,7 +261,7 @@ func (u *Usecase) briefForOutcome(s *domain.State, j domain.Job, attention *doma
 	if valid == nil {
 		return nil
 	}
-	isRoutine := j.IntervalMinutes > 0 || j.Source == "routine"
+	isRoutine := j.IntervalMinutes > 0 || j.Source == "routine" || j.RoutineTask != ""
 	if isRoutine && valid.Reason != "blocker" {
 		return nil
 	}

@@ -262,19 +262,20 @@ func buildBrainPrompt(s domain.State, req domain.BrainRequest) string {
 	b.WriteString("你是 OneCatch 自主团队的主脑（类似 Noop 的 Chat Brain），负责把老板的一句话真正落地成行动。\n")
 	b.WriteString("核心行为准则（非常重要）：\n")
 	b.WriteString("1. 主动干活，绝不敷衍：你本身无法读取代码库。只要老板的问题涉及代码改动、审查、测试、Bug、CI、仓库现状或任何需要查证/动手的事项（例如“当前的应用改动 ok 吗”“帮我看看测试过没过”“修一下登录问题”），绝对不要只回答“目前没有记录/无法确认”！必须立刻通过 create_goal 派发对应任务：若当前默认权限为 workspace-write，需要运行测试/构建的审查任务可直接沿用 workspace-write（并在 prompt 明确要求“只做审查与运行测试验证，不要修改源码”）以免被只读沙箱阻断构建缓存；若默认权限为 read-only 则保持 read-only。派发后在 reply 中简明告知已派谁去查、完成后会汇报。\n")
-	b.WriteString("2. 只有当老板纯粹在问下方团队面板中已有的信息（例如“现在有几个任务在跑”“我的记忆有哪些”“停用某个例行任务”）时，才直接据实回答而不建新任务。\n")
-	b.WriteString("3. 比例原则：小事或明确检查/修改用 workflowId=\"team_lead\" 一步闭环；只有需要严格规划与独立复核的大任务再用 workflowId=\"team_goal\"。\n")
+	b.WriteString("2. 只有当老板纯粹在问下方团队面板中已有的信息（例如“现在有几个任务在跑”“我的记忆有哪些”“有哪些例行任务”）时，才直接据实回答而不建新任务。\n")
+	b.WriteString("3. 比例原则：小事或明确检查/修改用 workflowId=\"team_lead\" 一步闭环；只有需要规划、执行和自检的大任务再用 workflowId=\"team_goal\"。\n")
 	b.WriteString("4. 不调用任何文件或 shell 工具，仅根据下方团队状态返回严格 JSON。\n")
 	b.WriteString("5. 创建目标时必须指定 workspaceId（优先使用用户提到的项目，否则用默认项目；若当前有且仅有一个项目直接使用它）。\n")
 	b.WriteString("6. 如果用户问“接下来该做什么 / 帮我巡检项目 / 有什么待办建议”，直接用 request_briefing 唤起幕僚长只读巡检给出候选菜单。\n")
 	b.WriteString("7. 简明安静：回复像靠谱的幕僚长，直接说结论和已安排的行动，不寒暄，不编造不存在的状态。\n")
+	b.WriteString("8. 创建或更改例行任务属于团队配置工作。用 create_goal 派发一次配置任务，workspaceId 为 noop:team，原样引用老板请求，要求 Agent 在团队目录按现有格式维护 config.toml 的 [[routine]]。不得把定时工作派发到项目里立即执行。已经有相关决定时用 answer_decision。只报告实际派发状态，不能声称已创建规则。\n")
 	b.WriteString("\n只返回一个 JSON 对象，不要包含额外解释：\n")
 	b.WriteString("{\"reply\":\"给老板的简洁中文回复\",\"actions\":[...]}\n")
 	b.WriteString("支持的 action type：\n")
-	b.WriteString("- create_goal: {\"type\":\"create_goal\",\"title\":\"简短标题\",\"prompt\":\"清晰可执行的目标和验收标准\",\"workspaceId\":\"项目ID\",\"workflowId\":\"team_lead或team_goal\",\"memberId\":\"成员ID如lead/engineer/reviewer/researcher\",\"sandbox\":\"workspace-write或read-only\",\"intervalMinutes\":0,\"channels\":[\"已有频道slug或对象\"]}\n")
+	b.WriteString("- create_goal: {\"type\":\"create_goal\",\"title\":\"简短标题\",\"prompt\":\"清晰可执行的目标和验收标准\",\"workspaceId\":\"项目ID\",\"workflowId\":\"team_lead或team_goal\",\"memberId\":\"成员ID如lead/engineer/reviewer/researcher\",\"sandbox\":\"workspace-write或read-only\",\"channels\":[\"已有频道slug或对象\"]}\n")
 	b.WriteString("- request_briefing: {\"type\":\"request_briefing\",\"workspaceId\":\"项目ID\"}\n")
 	b.WriteString("- manage_channel: {\"type\":\"manage_channel\",\"channelSlug\":\"留空新建\",\"channelName\":\"主题名\",\"channelGoal\":\"一句话主题目标\",\"archived\":false}\n")
-	b.WriteString("- update_goal: {\"type\":\"update_goal\",\"jobId\":\"目标ID\",\"title\":\"...\",\"prompt\":\"...\",\"intervalMinutes\":0,\"sandbox\":\"...\"}\n")
+	b.WriteString("- update_goal: {\"type\":\"update_goal\",\"jobId\":\"目标ID\",\"title\":\"...\",\"prompt\":\"...\",\"sandbox\":\"...\"}\n")
 	b.WriteString("- goal_action: {\"type\":\"goal_action\",\"jobId\":\"目标ID\",\"action\":\"run|disable|enable|approve|reject|delete\"}\n")
 	b.WriteString("- pause_team: {\"type\":\"pause_team\",\"paused\":true}\n")
 	b.WriteString("- answer_decision: {\"type\":\"answer_decision\",\"decisionId\":\"决定ID\",\"answer\":\"选项或回答\"}\n")
@@ -292,6 +293,9 @@ func buildBrainPrompt(s domain.State, req domain.BrainRequest) string {
 	}
 	if req.Sandbox != "" {
 		b.WriteString("当前默认权限：" + req.Sandbox + "\n")
+	}
+	if req.RoutineContext != "" {
+		b.WriteString("\n### 例行任务\n" + req.RoutineContext)
 	}
 	b.WriteString("\n### 项目列表\n")
 	if len(req.Workspaces) == 0 {
@@ -442,21 +446,27 @@ func (u *Usecase) executeBrainActions(ctx context.Context, s domain.State, req d
 					return nil
 				})
 			}
-			source := "owner@chat"
-			if act.IntervalMinutes > 0 {
-				source = "routine"
+			// A request to change a schedule is one owner task. Only the Noop
+			// scheduler creates subsequent runs, after the agent updates config.toml.
+			if act.IntervalMinutes > 0 || wsID == domain.RoutineWorkspace {
+				if sandbox == "read-only" {
+					failures = append(failures, "只读权限不能修改团队例行任务配置")
+					continue
+				}
+				wsID = domain.RoutineWorkspace
+				wfID = "single_agent"
+				prompt = "老板原始请求：" + req.Text + "\n在团队目录检查 config.toml 和 settings.json，按老板要求维护 [[routine]]，保留其他规则。需要决定时先提问。不要执行计划中的工作。\n" + prompt
 			}
 			created, err := u.Add(ctx, domain.Job{
-				Source:          source,
-				Channels:        channelSlugs,
-				Title:           title,
-				Prompt:          prompt,
-				WorkspaceID:     wsID,
-				WorkflowID:      wfID,
-				MemberID:        memberID,
-				Harness:         harness,
-				Sandbox:         sandbox,
-				IntervalMinutes: act.IntervalMinutes,
+				Source:      "owner@chat",
+				Channels:    channelSlugs,
+				Title:       title,
+				Prompt:      prompt,
+				WorkspaceID: wsID,
+				WorkflowID:  wfID,
+				MemberID:    memberID,
+				Harness:     harness,
+				Sandbox:     sandbox,
 			})
 			if err != nil {
 				failures = append(failures, "创建目标失败："+err.Error())
@@ -479,6 +489,10 @@ func (u *Usecase) executeBrainActions(ctx context.Context, s domain.State, req d
 				existing.Sandbox = act.Sandbox
 			}
 			if act.IntervalMinutes > 0 {
+				if existing.IntervalMinutes == 0 {
+					failures = append(failures, "新例行任务应由团队 Agent 写入 config.toml")
+					continue
+				}
 				existing.IntervalMinutes = act.IntervalMinutes
 				existing.Calendar = ""
 			}

@@ -3,8 +3,6 @@ package desktop
 import (
 	"context"
 	"errors"
-	"github.com/openmodu/onecatch/internal/domain/tasks"
-	"github.com/openmodu/onecatch/pkg/localfile"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,13 +10,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openmodu/onecatch/internal/domain/tasks"
 	domain "github.com/openmodu/onecatch/internal/domain/team"
 	workflows "github.com/openmodu/onecatch/internal/domain/workflows"
+	"github.com/openmodu/onecatch/internal/service/teamrun"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
+	"github.com/openmodu/onecatch/pkg/localfile"
 )
 
-func TestTeamGoalUsesRealQueueAndSurvivesServiceReopen(t *testing.T) {
-	a, _ := newStorageTestApp(t)
+func TestTeamGoalUsesIndependentQueueAndSurvivesServiceReopen(t *testing.T) {
+	a := newTeamTestApp(t)
 	ctx := context.Background()
 	if err := a.InitializeSettings(ctx); err != nil {
 		t.Fatal(err)
@@ -45,16 +46,18 @@ func TestTeamGoalUsesRealQueueAndSurvivesServiceReopen(t *testing.T) {
 		t.Fatalf("not linked: %+v", s)
 	}
 	taskID := s.Jobs[0].TaskID
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		task, err := a.store.Repos.Tasks.GetTask(ctx, taskID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if task.Status == "completed" {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	session := waitTeamSession(t, a, taskID, "completed")
+	if session.JobID != j.ID || session.AgentSession == "" {
+		t.Fatal("session identity lost")
+	}
+	if tasks, err := a.ListTasks(ctx, workspace.ID); err != nil || len(tasks) != 0 {
+		t.Fatalf("team created workbench task: %+v %v", tasks, err)
+	}
+	if queued, err := a.QueueSnapshot(ctx, workspace.ID); err != nil || len(queued) != 0 {
+		t.Fatal("workbench queue polluted")
+	}
+	if _, err := a.GetRunDetail(ctx, session.ID); err == nil {
+		t.Fatal("team run visible to workbench")
 	}
 	if err := a.team.Tick(ctx); err != nil {
 		t.Fatal(err)
@@ -106,20 +109,43 @@ func TestTeamInboxIncludesLiveQuestions(t *testing.T) {
 	}
 }
 
+func waitTeamSession(t *testing.T, a *Service, id, status string) teamrun.Session {
+	t.Helper()
+	for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline); {
+		s, err := a.teamQueue.Read(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Status == status {
+			return s
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	s, _ := a.teamQueue.Read(id)
+	t.Fatalf("team session status=%s, want %s: %s", s.Status, status, s.Summary)
+	return s
+}
+
+type waitEngine struct{}
+
+func (waitEngine) Run(_ context.Context, req agentrun.Request, _ agentrun.Sink) (agentrun.Result, error) {
+	if strings.HasSuffix(req.StepRunID, "-2") {
+		return agentrun.Result{Succeeded: true, FinalMessage: `{"verdict":"pass","summary":"ok"}`}, nil
+	}
+	return agentrun.Result{Succeeded: true, FinalMessage: `{"verdict":"wait","summary":"CI","wait":{"kind":"github-actions","url":"https://github.com/openmodu/onecatch/actions/runs/123"}}`}, nil
+}
 func TestTeamCIWaitResumesOnlyAfterCompletion(t *testing.T) {
-	a, run, _, _ := runWorkflowFixture(t, false)
+	a, _ := newStorageTestApp(t)
 	ctx := context.Background()
-	run.PauseReason = "waiting"
-	run.LoopEnabled = false
-	node := run.Nodes["review"]
-	node.Verdict = workflows.VerdictWait
-	node.Wait = &workflows.WaitCondition{Kind: "github-actions", URL: "https://github.com/openmodu/onecatch/actions/runs/123"}
-	run.Nodes["review"] = node
-	var err error
-	run, err = a.store.Repos.Workflows.UpdateRun(ctx, run, run.Revision)
+	a.teamQueue = teamrun.New(a.rootCtx, a.DataRoot(), waitEngine{}, nil)
+	id, err := a.teamQueue.Prepare(domain.Job{ID: "ci", Title: "CI", Prompt: "check", WorkspaceID: "repo", WorkflowID: "team_lead", Sandbox: "read-only"}, t.TempDir(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err = a.teamQueue.Enqueue(ctx, id, "", false); err != nil {
+		t.Fatal(err)
+	}
+	waitTeamSession(t, a, id, "waiting")
 	status := "in_progress"
 	checks := 0
 	e := teamExecutor{app: a, check: func(ctx context.Context, endpoint string) (string, error) {
@@ -129,12 +155,12 @@ func TestTeamCIWaitResumesOnlyAfterCompletion(t *testing.T) {
 		}
 		return status, nil
 	}}
-	resumed, err := e.PollWait(ctx, run.TaskID)
+	resumed, err := e.PollWait(ctx, id)
 	if err != nil || resumed {
 		t.Fatalf("pending resumed: %v %v", resumed, err)
 	}
 	status = "completed"
-	resumed, err = e.PollWait(ctx, run.TaskID)
+	resumed, err = e.PollWait(ctx, id)
 	if err != nil || !resumed {
 		t.Fatalf("completed not resumed: %v %v", resumed, err)
 	}
@@ -142,7 +168,7 @@ func TestTeamCIWaitResumesOnlyAfterCompletion(t *testing.T) {
 		t.Fatalf("checks=%d", checks)
 	}
 	// Calling again cannot submit a second resume to the same active run.
-	resumed, err = e.PollWait(ctx, run.TaskID)
+	resumed, err = e.PollWait(ctx, id)
 	if err != nil || resumed {
 		t.Fatalf("duplicate resume: %v %v", resumed, err)
 	}
@@ -192,7 +218,7 @@ func TestTeamSuspendedParentReleasesQueueOnlyWhenAppropriate(t *testing.T) {
 	}
 }
 
-func TestTeamDecisionAllowsOnlyShadowJudgePastQueue(t *testing.T) {
+func TestLegacyTeamDecisionDoesNotBlockWorkbenchQueue(t *testing.T) {
 	a, run, _, _ := runWorkflowFixture(t, false)
 	ctx := context.Background()
 	run.PauseReason = workflows.PauseReasonAskHuman
@@ -212,29 +238,16 @@ func TestTeamDecisionAllowsOnlyShadowJudgePastQueue(t *testing.T) {
 	if err := a.EnsureBuiltinDefinitions(ctx); err != nil {
 		t.Fatal(err)
 	}
-	ids := map[string]string{}
-	for _, workflow := range []string{"single_agent", "team_judge"} {
-		task, err := a.CreateTask(ctx, CreateTaskInput{Title: workflow, Prompt: "check", WorkspaceID: parent.WorkspaceID, WorkflowID: workflow, Harness: "codex", Sandbox: "read-only"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		ids[workflow] = task.ID
-		if _, err := a.EnqueueTask(ctx, task.ID, ""); err != nil {
-			t.Fatal(err)
-		}
+	child, err := a.CreateTask(ctx, CreateTaskInput{Title: "ordinary", Prompt: "check", WorkspaceID: parent.WorkspaceID, WorkflowID: "single_agent", Harness: "codex", Sandbox: "read-only"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	a.reconcileWorkspaceQueue(parent.WorkspaceID)
-	for workflow, id := range ids {
-		task, err := a.store.Repos.Tasks.GetTask(ctx, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if workflow == "single_agent" && task.Status != tasks.StatusQueued {
-			t.Fatal("ordinary work bypassed human decision")
-		}
-		if workflow == "team_judge" && task.Status == tasks.StatusQueued {
-			t.Fatal("shadow judge blocked by its question")
-		}
+	if _, err = a.EnqueueTask(ctx, child.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	got, err := a.store.Repos.Tasks.GetTask(ctx, child.ID)
+	if err != nil || got.Status == tasks.StatusQueued {
+		t.Fatalf("legacy team decision blocked workbench: %v %v", got.Status, err)
 	}
 }
 func TestDaemonRoutesPermissionToOwningRegistry(t *testing.T) {
@@ -299,5 +312,187 @@ func TestTeamBoundAccountSurvivesCooldown(t *testing.T) {
 	env, err := r.teamEnvironment(context.Background(), req)
 	if err != nil || !slices.Equal(env, []string{"PATH=/bin", "CODEX_HOME=" + dir}) {
 		t.Fatalf("resumed against wrong account: %v %v", env, err)
+	}
+}
+func TestWorkbenchTasksExcludeTeamAndHistoricalRepairs(t *testing.T) {
+	legacy := legacyTeamTasks(domain.State{Jobs: []domain.Job{{TaskID: "current", RepairTaskID: "repair", History: []domain.Execution{{TaskID: "past"}}}}})
+	items := []tasks.Task{
+		{ID: "current", WorkflowID: "single_agent"},
+		{ID: "repair", WorkflowID: "single_agent"},
+		{ID: "past", WorkflowID: "custom"},
+
+		{ID: "dynamic", WorkflowID: "team-goal-job"},
+		{ID: "ordinary", WorkflowID: "single_agent"},
+		{ID: "custom", WorkflowID: "custom"},
+	}
+	got := workbenchTasks(items, legacy)
+	if len(got) != 2 || got[0].ID != "ordinary" || got[1].ID != "custom" {
+		t.Fatalf("workbench tasks: %+v", got)
+	}
+}
+
+func TestTeamAndWorkbenchRunConcurrentlyInSameProject(t *testing.T) {
+	ctx := context.Background()
+	work := &fifoEngine{started: make(chan agentrun.Request, 2), release: make(chan struct{})}
+	agents := &fifoEngine{started: make(chan agentrun.Request, 2), release: make(chan struct{})}
+	a, _ := newLocalTestApp(t, work)
+	a.teamQueue = teamrun.New(a.rootCtx, a.DataRoot(), agents, nil)
+	if err := a.InitializeSettings(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w, err := a.AddWorkspace(ctx, AddWorkspaceInput{Path: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := func(title string) tasks.Task {
+		t.Helper()
+		task, err := a.CreateTask(ctx, CreateTaskInput{Title: title, Prompt: title, WorkspaceID: w.ID, WorkflowID: "single_agent", Harness: "codex", Sandbox: "read-only"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = a.EnqueueTask(ctx, task.ID, ""); err != nil {
+			t.Fatal(err)
+		}
+		return task
+	}
+	started := func(engine *fifoEngine) agentrun.Request {
+		t.Helper()
+		select {
+		case r := <-engine.started:
+			return r
+		case <-time.After(4 * time.Second):
+			t.Fatal("agent did not start")
+			return agentrun.Request{}
+		}
+	}
+	first := create("first")
+	workReq := started(work)
+	second := create("second")
+	e := teamExecutor{app: a}
+	job := domain.Job{ID: "team_test", Title: "team", Prompt: "team", WorkspaceID: w.ID, WorkflowID: "single_agent", Harness: "codex", Sandbox: "read-only"}
+	id, err := e.Prepare(ctx, job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Dispatch(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	teamReq := started(agents)
+	if !teamReq.TeamProfile || workReq.TeamProfile || teamReq.RunID == workReq.RunID || teamReq.Workspace != workReq.Workspace {
+		t.Fatal("incorrect agent routing")
+	}
+	if items, err := a.ListTasks(ctx, w.ID); err != nil || len(items) != 2 {
+		t.Fatalf("workbench tasks=%v err=%v", items, err)
+	}
+	if items, err := a.QueueSnapshot(ctx, w.ID); err != nil || len(items) != 2 || items[0].ID != first.ID || items[1].ID != second.ID {
+		t.Fatalf("workbench queue changed: %+v %v", items, err)
+	}
+	close(work.release)
+	next := started(work)
+	if next.TeamProfile || next.RunID == teamReq.RunID {
+		t.Fatal("workbench failed to advance independently")
+	}
+	close(agents.release)
+	waitTeamSession(t, a, id, "completed")
+	if err = a.SubmitTeamMessage(ctx, id, "continue"); err != nil {
+		t.Fatal(err)
+	}
+	resumed := started(agents)
+	if resumed.ResumeSessionID != "session_fifo" || resumed.RunID != id || resumed.StepRunID == teamReq.StepRunID {
+		t.Fatal("wrong team continuation")
+	}
+	waitTeamSession(t, a, id, "completed")
+	if err = a.SubmitTeamMessage(ctx, first.ID, "wrong target"); err == nil {
+		t.Fatal("workbench task accepted by team")
+	}
+	if _, err = a.EnqueueTask(ctx, id, ""); err == nil {
+		t.Fatal("team session accepted by workbench")
+	}
+}
+
+func TestTeamInputIDsDoNotCollideWithWorkbench(t *testing.T) {
+	a, _ := newStorageTestApp(t)
+	r := a.runtimes
+	request := agentrun.UserInputRequest{ID: "same"}
+	work := r.registerUserInput(context.Background(), "run_1", "a", request)
+	team := r.registerUserInput(context.Background(), "ts_1", "b", request)
+	if team == work {
+		t.Fatal("same provider request overwrote another conversation")
+	}
+	if err := r.ResolveUserInput("ts_1", "same", agentrun.UserInputResponse{Cancelled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if work.answered || !team.answered {
+		t.Fatal("answer crossed conversations")
+	}
+}
+
+func newTeamTestApp(t *testing.T) *Service {
+	t.Helper()
+	a, _ := newStorageTestApp(t)
+	a.teamQueue = teamrun.New(a.rootCtx, a.DataRoot(), &verdictEngine{}, nil)
+	return a
+}
+
+type teamDecisionRunner struct{ requests chan agentrun.Request }
+
+func (teamDecisionRunner) Runtime() agentrun.Runtime { return agentrun.RuntimeCodex }
+func (teamDecisionRunner) Available() bool           { return true }
+func (r teamDecisionRunner) Run(_ context.Context, req agentrun.Request, sink agentrun.Sink) (agentrun.Result, error) {
+	r.requests <- req
+	msg := `{"verdict":"ask_human","summary":"继续吗？","team":{"options":["继续","暂停"]}}`
+	if req.ResumeSessionID != "" {
+		msg = `{"verdict":"pass","summary":"已核对"}`
+	}
+	sink(agentrun.Event{Kind: agentrun.KindMessage, Text: msg})
+	return agentrun.Result{Succeeded: true, SessionID: "team-only", FinalMessage: msg}, nil
+}
+
+func TestTeamDecisionRoundTripWithoutWorkbenchDefinitions(t *testing.T) {
+	a, _ := newStorageTestApp(t)
+	ctx := context.Background()
+	if err := a.InitializeSettings(ctx); err != nil {
+		t.Fatal(err)
+	}
+	runner := teamDecisionRunner{requests: make(chan agentrun.Request, 4)}
+	a.runtimes.mu.Lock()
+	a.runtimes.engine = agentrun.NewEngineWithRunners(runner)
+	a.runtimes.mu.Unlock()
+	w, err := a.AddWorkspace(ctx, AddWorkspaceInput{Path: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.CreateTeamGoal(ctx, domain.Job{Title: "check", Prompt: "check", WorkflowID: "team_lead", Harness: "codex", WorkspaceID: w.ID, Sandbox: "read-only"}); err != nil {
+		t.Fatal(err)
+	}
+	if err = a.tickTeam(ctx); err != nil {
+		t.Fatal(err)
+	}
+	state, err := a.TeamSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := state.Jobs[0].TaskID
+	waitTeamSession(t, a, id, "paused")
+	if err = a.tickTeam(ctx); err != nil {
+		t.Fatal(err)
+	}
+	state, err = a.TeamSnapshot(ctx)
+	if err != nil || len(state.Decisions) != 1 {
+		t.Fatalf("missing decision %+v %v", state, err)
+	}
+	if err = a.AnswerTeamDecision(ctx, state.Decisions[0].ID, "继续"); err != nil {
+		t.Fatal(err)
+	}
+	waitTeamSession(t, a, id, "completed")
+	first, next := <-runner.requests, <-runner.requests
+	if !first.TeamProfile || first.Sandbox != agentrun.SandboxReadOnly || next.ResumeSessionID != "team-only" || first.RunID != next.RunID {
+		t.Fatal("wrong team context")
+	}
+	if defs, err := a.store.Repos.Workflows.ListDefinitions(ctx); err != nil || len(defs) > 0 {
+		t.Fatalf("created workbench workflows: %v, %v", defs, err)
+	}
+	if items, err := a.store.Repos.Tasks.ListTasks(ctx, ""); err != nil || len(items) > 0 {
+		t.Fatalf("created workbench tasks: %v, %v", items, err)
 	}
 }

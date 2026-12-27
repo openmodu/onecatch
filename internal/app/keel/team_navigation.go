@@ -85,7 +85,7 @@ func (a *app) teamSidebar(cx *el.Context, height float32, peek bool) el.Element 
 	s := &a.team
 	nav := el.Div().ID("team-navigation").Grow().H(el.Dp(0)).ScrollY().Gap(2).Py(6)
 	link := func(id, label, icon string) {
-		selected := !s.detail && (s.view == id || id == "topic/"+s.topicSlug && s.view == "topic")
+		selected := s.detail == nil && (s.view == id || id == "topic/"+s.topicSlug && s.view == "topic")
 		nav.Child(listOption(cx, "team-nav/"+id, label, uiassets.Lucide(cx, icon, 16, theme.Text), func() { a.selectTeamPage(id) }, selected, false))
 	}
 	section := func(name string, n int, fold *bool) {
@@ -135,7 +135,7 @@ func (a *app) teamSidebar(cx *el.Context, height float32, peek bool) el.Element 
 			c = accessWarningColor()
 			hint = teamStatus(j)
 		}
-		nav.Child(teamSideRow(cx, "job/"+j.ID, j.Title, hint, c, !s.detail && s.view == "job" && s.jobID == j.ID, func() { s.jobID = j.ID; a.selectTeamPage("job") }))
+		nav.Child(teamSideRow(cx, "job/"+j.ID, j.Title, hint, c, s.detail == nil && s.view == "job" && s.jobID == j.ID, func() { s.jobID = j.ID; a.selectTeamPage("job") }))
 	}
 	section("进行中", len(running), nil)
 	if len(running) == 0 {
@@ -176,6 +176,7 @@ func (a *app) teamSidebar(cx *el.Context, height float32, peek bool) el.Element 
 	}
 	link("briefing", label, "file-text")
 	link("tasks", "全部任务", "list-tree")
+	link("routine", "例行任务", "play")
 	link("memory", "记忆", "book-open")
 
 	return el.Div().ID("team-sidebar").W(el.Dp(a.sidebarWidth(cx))).H(el.Dp(height)).NoShrink().Bg(sidebarPanelColor(peek)).P(theme.SpaceLg).Gap(4).Child(
@@ -185,7 +186,9 @@ func (a *app) teamSidebar(cx *el.Context, height float32, peek bool) el.Element 
 func (a *app) teamToolbar(cx *el.Context) el.Element {
 	s := &a.team
 	row := el.Div().Row().Gap(6).Items(el.Center).Pr(12)
-	if s.view != "channel" && s.view != "" {
+	if s.detail != nil {
+		row.Child(button("返回上一页", a.closeTeamTask, kit.ButtonGhost).Compact(true).Size(28).Render(cx))
+	} else if s.view != "channel" && s.view != "" {
 		row.Child(button("返回主会话", func() { a.selectTeamPage("channel") }, kit.ButtonGhost).Compact(true).Size(28).Render(cx))
 	}
 	status, c := "调度中", theme.Success
@@ -213,9 +216,6 @@ func (a *app) teamToolbar(cx *el.Context) el.Element {
 			})
 			action("briefing", "幕僚长巡检", "sparkles", func() {
 				ws := s.workspace.Value()
-				if ws == "" {
-					ws = a.workspaceID
-				}
 				a.teamAction(func(ctx context.Context) error { _, err := a.backend.service.RequestTeamBriefing(ctx, ws); return err })
 			})
 			pause := !s.snapshot.Paused

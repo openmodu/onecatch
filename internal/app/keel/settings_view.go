@@ -209,8 +209,6 @@ func (p *settingsPage) settingsGroups(id string) []kit.SettingGroup {
 		return []kit.SettingGroup{{Items: []kit.SettingItem{{Label: "手机连接", Keywords: []string{"手机", "远程", "Worker", "配对", "二维码"}, Content: el.ViewFunc(p.mobileAccess)}}}}
 	case "team-members":
 		return p.app.teamSettingsMembersGroups()
-	case "team-routines":
-		return p.app.routineSettingsGroups()
 	case "team-memory":
 		return p.app.teamSettingsMemoryGroups()
 	case "team-policy":

@@ -38,6 +38,9 @@ type Job struct {
 	WorkflowID      string      `json:"workflowId"`
 	Harness         string      `json:"harness"`
 	Sandbox         string      `json:"sandbox"`
+	PreviousTaskID  string      `json:"-"` // Resolved from team history at dispatch only.
+	RoutineAgent    string      `json:"routineAgent,omitempty"`
+	RoutineTask     string      `json:"routineTask,omitempty"`
 	Calendar        string      `json:"calendar,omitempty"`
 	IntervalMinutes int         `json:"intervalMinutes"`
 	Enabled         bool        `json:"enabled"`
@@ -63,24 +66,25 @@ type ChannelPost struct {
 	At          time.Time `json:"at"`
 }
 type State struct {
-	ReportWeek     string                    `json:"reportWeek,omitempty"`
-	AutoBriefing   bool                      `json:"autoBriefing,omitempty"`
-	LastBriefingAt time.Time                 `json:"lastBriefingAt,omitempty"`
-	LastTickAt     time.Time                 `json:"lastTickAt,omitempty"`
-	Channels       []Channel                 `json:"channels,omitempty"`
-	Attention      AttentionBudget           `json:"attention,omitempty"`
-	ExtraGates     []string                  `json:"extraGates,omitempty"`
-	Feed           []FeedItem                `json:"feed,omitempty"`
-	Posts          []ChannelPost             `json:"posts,omitempty"`
-	Daily          map[string]map[string]int `json:"daily,omitempty"`
-	AutoRepair     bool                      `json:"autoRepair,omitempty"`
-	JudgeEnabled   bool                      `json:"judgeEnabled"`
-	Autonomy       string                    `json:"autonomy,omitempty"`
-	MaxActive      int                       `json:"maxActive,omitempty"`
-	Members        []Member                  `json:"members,omitempty"`
-	Memories       []Memory                  `json:"memories,omitempty"`
-	Decisions      []Decision                `json:"decisions,omitempty"`
-	Audit          []Audit                   `json:"audit,omitempty"`
+	RetiredRoutineTasks map[string]bool           `json:"retiredRoutineTasks,omitempty"`
+	ReportWeek          string                    `json:"reportWeek,omitempty"`
+	AutoBriefing        bool                      `json:"autoBriefing,omitempty"`
+	LastBriefingAt      time.Time                 `json:"lastBriefingAt,omitempty"`
+	LastTickAt          time.Time                 `json:"lastTickAt,omitempty"`
+	Channels            []Channel                 `json:"channels,omitempty"`
+	Attention           AttentionBudget           `json:"attention,omitempty"`
+	ExtraGates          []string                  `json:"extraGates,omitempty"`
+	Feed                []FeedItem                `json:"feed,omitempty"`
+	Posts               []ChannelPost             `json:"posts,omitempty"`
+	Daily               map[string]map[string]int `json:"daily,omitempty"`
+	AutoRepair          bool                      `json:"autoRepair,omitempty"`
+	JudgeEnabled        bool                      `json:"judgeEnabled"`
+	Autonomy            string                    `json:"autonomy,omitempty"`
+	MaxActive           int                       `json:"maxActive,omitempty"`
+	Members             []Member                  `json:"members,omitempty"`
+	Memories            []Memory                  `json:"memories,omitempty"`
+	Decisions           []Decision                `json:"decisions,omitempty"`
+	Audit               []Audit                   `json:"audit,omitempty"`
 
 	Version int   `json:"version"`
 	Paused  bool  `json:"paused"`
@@ -89,7 +93,7 @@ type State struct {
 
 func Validate(j Job) error {
 	if strings.TrimSpace(j.Title) == "" || strings.TrimSpace(j.Prompt) == "" || j.WorkspaceID == "" || j.WorkflowID == "" {
-		return errors.New("请填写目标名称、任务说明并选择项目和工作流")
+		return errors.New("请填写目标名称、任务说明并选择项目和执行策略")
 	}
 	if len([]rune(j.Title)) > 160 || len(j.Prompt) > 100000 {
 		return errors.New("目标名称或任务说明过长")
