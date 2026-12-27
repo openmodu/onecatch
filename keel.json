@@ -5,5 +5,6 @@
   "build": 1,
   "binary": "onecatch-keel",
   "icon": "build/keel/appicon.png",
+  "icons": { "linux": "build/keel/linux.png" },
   "main": "./cmd/app"
 }

@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/png"
 	"log"
+	"math"
 	"os"
 
 	"golang.org/x/image/draw"
@@ -31,15 +32,48 @@ func main() {
 		log.Fatal(err)
 	}
 	// 512px covers the runtime Dock/taskbar icon and the 22dp in-app logo.
-	// The packager continues using the full-resolution source independently.
 	resized := image.NewNRGBA(image.Rect(0, 0, 512, 512))
 	draw.CatmullRom.Scale(resized, resized.Bounds(), original, original.Bounds(), draw.Src, nil)
-	output, err := os.Create("internal/app/keel/appicon.png")
+	clipCorners(resized)
+	writeIcon("internal/app/keel/appicon.png", resized)
+
+	// A platform override is a finished icon. Match Keel's Linux plate
+	// (104/128 of the canvas), without applying its smaller corner radius.
+	linux := image.NewNRGBA(resized.Bounds())
+	draw.CatmullRom.Scale(linux, linux.Bounds().Inset(48), resized, resized.Bounds(), draw.Src, nil)
+	writeIcon("build/keel/linux.png", linux)
+}
+
+// The source artwork has opaque black outside its painted rounded rectangle.
+// Clip just inside the painted edge, with one pixel of antialiasing.
+func clipCorners(img *image.NRGBA) {
+	size := img.Bounds().Dx()
+	radius := 0.18 * float64(size)
+	for y := range size {
+		dy := radius - float64(min(y, size-1-y)) - 0.5
+		if dy <= 0 {
+			continue
+		}
+		for x := range size {
+			dx := radius - float64(min(x, size-1-x)) - 0.5
+			if dx <= 0 {
+				continue
+			}
+			coverage := min(1, max(0, radius+0.5-math.Hypot(dx, dy)))
+			c := img.NRGBAAt(x, y)
+			c.A = uint8(math.Round(float64(c.A) * coverage))
+			img.SetNRGBA(x, y, c)
+		}
+	}
+}
+
+func writeIcon(path string, img image.Image) {
+	output, err := os.Create(path)
 	if err != nil {
 		log.Fatal(err)
 	}
 	encoder := png.Encoder{CompressionLevel: png.BestCompression}
-	if err := encoder.Encode(output, resized); err != nil {
+	if err := encoder.Encode(output, img); err != nil {
 		output.Close()
 		log.Fatal(err)
 	}
