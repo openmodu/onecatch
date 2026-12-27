@@ -28,6 +28,7 @@ type libraryState struct {
 	UsageFilter       string
 	UsageChart        *kit.ChartView
 	UsageHeatmapReady string
+	UsageHeatmapGrab  float32
 	UsageChartKey     string
 	UsageVersion      uint64
 	UsageErrors       map[string]string

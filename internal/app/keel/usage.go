@@ -24,7 +24,6 @@ func (a *app) usagePage(cx *el.Context) el.Element {
 	}
 	scroll := el.Div().ID("usage-page").Grow().H(el.Dp(0)).ScrollY().P(padding).Items(el.Center)
 	root := el.Div().WFull().MaxW(el.Dp(960)).Gap(20)
-	contentWidth := min(float32(960), max(float32(320), width-2*padding))
 	refresh := iconButton("刷新", func() { a.loadUsage(true) }, kit.ButtonGhost, kit.IconRetry).Loading(a.library.UsageLoading)
 	filters := teamSegmentedBar()
 	filters.Child(teamSegmentedTab(cx, "usage-filter/all", "全部", a.library.UsageFilter == "", func() { a.library.UsageFilter = "" }))
@@ -55,16 +54,7 @@ func (a *app) usagePage(cx *el.Context) el.Element {
 	}
 	root.Child(metrics)
 	if len(aggregate.Daily) > 0 {
-		heatmapID := "usage-activity/" + a.library.UsageFilter
-		_, viewport, _ := cx.ScrollStateX(heatmapID)
-		if viewport == 0 {
-			a.library.UsageHeatmapReady = ""
-		}
-		if viewport > 0 && a.library.UsageHeatmapReady != heatmapID {
-			cx.ScrollToX(heatmapID, 1000000)
-			a.library.UsageHeatmapReady = heatmapID
-		}
-		root.Child(usageHeatmap(aggregate.Daily, now, contentWidth-34, heatmapID))
+		root.Child(a.usageHeatmap(cx, aggregate.Daily, now))
 	}
 	for _, usage := range a.library.Usage {
 		id := string(usage.Runtime)
@@ -239,12 +229,12 @@ func formatNumber(value int64) string {
 	}
 	return strings.Join(append([]string{raw}, groups...), ",")
 }
-func usageHeatmap(daily map[string]int64, now time.Time, width float32, id string) el.Element {
+func (a *app) usageHeatmap(cx *el.Context, daily map[string]int64, now time.Time) el.Element {
+	id := "usage-activity/" + a.library.UsageFilter
 	end := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	// Fill the card width symmetrically (up to 53 weeks, minimum ~42 weeks on
-	// standard desktop) so there is never an awkward half-empty card void.
-	weeks := max(26, min(53, int((width+4)/18)))
-	cellSize := max(float32(10), (width-float32(weeks-1)*4)/float32(weeks))
+	// Keep the same history when the sidebar or window changes width.
+	const weeks = 53
+	const cellSize = float32(14)
 	start := end.AddDate(0, 0, -(weeks-1)*7-int(end.Weekday()))
 	var visible []int64
 	for day := start; !day.After(end); day = day.AddDate(0, 0, 1) {
@@ -260,7 +250,7 @@ func usageHeatmap(daily map[string]int64, now time.Time, width float32, id strin
 	lastMonth := ""
 	lastLabelX := float32(-100)
 	for week := 0; week < weeks; week++ {
-		column := el.Div().Gap(4).Pb(4).NoShrink()
+		column := el.Div().Gap(4).NoShrink()
 		weekStart := start.AddDate(0, 0, week*7)
 		if m := weekStart.Format("1月"); m != lastMonth && !weekStart.After(end) {
 			x := float32(week) * step
@@ -293,9 +283,50 @@ func usageHeatmap(daily map[string]int64, now time.Time, width float32, id strin
 		}
 		columns.Child(column)
 	}
-	grid := el.Div().ID(id).ScrollX().Scrollbars(el.ScrollbarHover).Child(
+	grid := el.Div().ID(id).ScrollX().Scrollbars(el.ScrollbarHidden).Child(
 		el.Div().Gap(6).NoShrink().Child(monthRow, columns),
 	)
+	plot := el.Div().Gap(6).Child(grid)
+	offset, view, total := cx.ScrollStateX(id)
+	if view == 0 {
+		a.library.UsageHeatmapReady = ""
+	} else if a.library.UsageHeatmapReady != id {
+		offset = max(0, total-view)
+		cx.ScrollToX(id, offset)
+		a.library.UsageHeatmapReady = id
+	}
+	if view > 0 && total > view {
+		// Keep the full hit area below the cells. Use measured dimensions so
+		// rounding at fractional display scales cannot shift the endpoints.
+		thumbWidth := view * view / total
+		left := offset * view / total
+		thumb := el.Div().Absolute().Left(left).Top(8).W(el.Dp(thumbWidth)).H(el.Dp(8)).Rounded(4).Bg(theme.Muted)
+		travel := el.ScrollRange{Min: -offset, Max: total - view - offset}
+		track := el.Div().ID(id+"/track").Role("scrollbar").Name("横向滚动热力图").WFull().H(el.Dp(24)).CursorPointer().
+			OnScroll(travel, travel, func(e el.ScrollEvent) {
+				offset = min(total-view, max(0, offset+e.X+e.Y))
+				cx.ScrollToX(id, offset)
+			}).
+			OnDrag(func(e el.DragEvent) {
+				switch e.Kind {
+				case el.DragStart:
+					a.library.UsageHeatmapGrab = e.X - left
+					if e.X >= left && e.X <= left+thumbWidth {
+						return
+					}
+					a.library.UsageHeatmapGrab = thumbWidth / 2
+				case el.DragMove:
+				default:
+					return
+				}
+				x := (e.X - a.library.UsageHeatmapGrab) * total / view
+				cx.ScrollToX(id, min(total-view, max(0, x)))
+			}).Child(
+			el.Div().Absolute().Left(0).Right(0).Top(8).H(el.Dp(8)).Rounded(4).Bg(theme.Subtle),
+			thumb,
+		)
+		plot.Child(track)
+	}
 	legend := el.Div().Row().Items(el.Center).Gap(4).Child(el.Text("少").TextSize(10.5).TextColor(theme.Muted))
 	for level := 0; level <= 4; level++ {
 		c := theme.Subtle
@@ -315,7 +346,7 @@ func usageHeatmap(daily map[string]int64, now time.Time, width float32, id strin
 			el.Text("活跃热力图").TextSize(14).Medium().Grow(),
 			el.Text(fmt.Sprintf("近 %d 周 · 每日 Token", weeks)).TextSize(11.5).TextColor(theme.Muted),
 		),
-		grid,
+		plot,
 		footer,
 	)
 	return cardRing(cardBorderColor, 12, card)
