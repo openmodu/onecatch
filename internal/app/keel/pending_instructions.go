@@ -69,12 +69,25 @@ func applyInstructionAction(ctx context.Context, service *desktopservice.Service
 	return fmt.Errorf("unknown instruction action")
 }
 
+func (a *app) instructionSteerLabel() string {
+	if a.detail == nil {
+		return ""
+	}
+	if a.detail.Run.Status == domainworkflows.RunRunning && a.detail.Active {
+		return "调整方向"
+	}
+	if !a.detail.Active && (a.detail.Run.Status == domainworkflows.RunRunning || desktopservice.CanResumeQueuedInstruction(a.detail.Run)) {
+		return "恢复并发送"
+	}
+	return ""
+}
+
 func (a *app) actOnInstruction(id, kind string) {
 	item, found := a.pendingInstruction(id)
 	if !found || a.closed || a.busy || a.loading || a.instructionBusy() {
 		return
 	}
-	if kind != "remove" && (kind != "steer" || !item.FollowUp || a.detail.Run.Status != domainworkflows.RunRunning) {
+	if kind != "remove" && (kind != "steer" || !item.FollowUp || a.instructionSteerLabel() == "") {
 		return
 	}
 	action := instructionAction{a.runID, id, kind}
@@ -183,8 +196,8 @@ func (a *app) pendingInstructionList(cx *el.Context) el.Element {
 		remove := iconAction(cx, "remove-instruction/"+instruction.ID, "删除后续消息", "trash-2", func() { a.actOnInstruction(instruction.ID, "remove") }, false).(*el.DivEl)
 		remove.Disabled(busy)
 		actions := el.Div().Row().Items(el.Center).Gap(2).NoShrink()
-		if instruction.FollowUp {
-			steer := el.Div().ID("steer-instruction/"+instruction.ID).Role("button").Name("调整方向").Focusable(true).CursorPointer().Row().Items(el.Center).Gap(4).H(el.Dp(26)).Px(7).Rounded(6).Disabled(busy || a.detail.Run.Status != domainworkflows.RunRunning).OnClick(func() { a.actOnInstruction(instruction.ID, "steer") }).Hover(func(s *el.Style) { s.Bg(theme.Highlight) }).FocusStyle(neutralFocus).Child(uiassets.Lucide(cx, "corner-down-right", 14, theme.Muted), el.Text("调整方向").TextSize(11.5).Medium().TextColor(theme.Muted))
+		if label := a.instructionSteerLabel(); instruction.FollowUp && label != "" {
+			steer := el.Div().ID("steer-instruction/"+instruction.ID).Role("button").Name(uiText(label)).Focusable(true).CursorPointer().Row().Items(el.Center).Gap(4).H(el.Dp(26)).Px(7).Rounded(6).Disabled(busy).OnClick(func() { a.actOnInstruction(instruction.ID, "steer") }).Hover(func(s *el.Style) { s.Bg(theme.Highlight) }).FocusStyle(neutralFocus).Child(uiassets.Lucide(cx, "corner-down-right", 14, theme.Muted), el.Text(uiText(label)).TextSize(11.5).Medium().TextColor(theme.Muted))
 			actions.Child(steer)
 		}
 		edit := iconAction(cx, "edit-instruction/"+instruction.ID, "编辑后续消息", "square-pen", func() { a.beginInstructionEdit(instruction.ID) }, false).(*el.DivEl)

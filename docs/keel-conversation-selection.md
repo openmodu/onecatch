@@ -378,3 +378,11 @@ go vet ./internal/repo/workflows ./internal/usecase/workflows ./internal/service
 新任务的完整对话按团队会话 ID 增量读取 `team/sessions` 下的事件日志。团队使用独立的消息列表、选区、滚动位置和跟进输入框。排队时先显示状态，执行后按文件偏移量接收完整事件。后台读取通过 `core.UpdateIf` 应用，关闭页面后丢弃过期回调。旧任务仅从归档入口读取。参见[自主团队模式](team-mode.md)。
 
 离屏回归 `TestTeamFullConversationWithoutWorkbenchCache` 在临时项目中用测试引擎模拟先打开团队任务、随后派发并读取事件，检查返回原页后工作台草稿、工作流与消息记录保持不变。`TestWorkbenchTasksExcludeTeamAndHistoricalRepairs` 覆盖旧团队任务和诊修记录。尚未在安装客户端验证真实排队、切换和选区复制。
+
+## 重启后的待发送队列（2026-12-28）
+
+截图中有三条待发消息，点击“调整方向”后出现 `run_invalid_state: run is not actively executing`。本机记录显示执行状态仍为 running，但工作目录锁指向已经退出的旧进程。普通输入框走 `SubmitRunMessage`，队列按钮走 `SteerInstruction`。原队列路径先记录 `instruction.steered`，再尝试中断当前客户端没有接管的执行，失败后回滚队列。因此单看这条事件无法证明消息已发送。
+
+队列操作现在区分活动执行与中断恢复。活动时继续使用“调整方向”。未接管的 running 或因 interrupted 暂停时显示“恢复并发送”。对前者，服务在更改消息优先级前通过 `recoverBeforeSend` 检查同一执行的失效锁，并在恢复时重新取得工作目录锁。没有锁不能证明进程已退出。读取历史或打开队列不会自动发送消息。
+
+`TestSteerInstructionAfterDesktopCrash` 修复前复现原始报错，修复后检查活锁拒绝、失败不记录成功事件，以及恢复后仅选中消息进入本轮，另两条仍在队列。`TestPendingInstructionDeleteThroughNativeControlKeepsDraft` 覆盖离屏按钮状态。实际任务已单独备份并恢复到暂停，队列文件与备份逐字节一致。未在安装客户端发送真实队列消息。
