@@ -6,13 +6,15 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/openmodu/onecatch/internal/app/teamdaemon"
 	"os"
 	"os/signal"
 	"syscall"
 
 	"github.com/openmodu/onecatch/internal/app/askpass"
+	"github.com/openmodu/onecatch/internal/app/phonehost"
+	"github.com/openmodu/onecatch/internal/app/project"
 	"github.com/openmodu/onecatch/internal/app/shell"
+	"github.com/openmodu/onecatch/internal/app/teamdaemon"
 	"github.com/openmodu/onecatch/internal/app/updatehelper"
 	"github.com/openmodu/onecatch/internal/app/worker"
 	"github.com/openmodu/onecatch/internal/platform/processmode"
@@ -41,14 +43,27 @@ func Run() bool {
 		return false
 	}
 	switch os.Args[1] {
-	case "team-daemon", "team-doctor":
+	case "project", "config":
+		attachConsole()
+		run := project.Run
+		if os.Args[1] == "config" {
+			run = project.Config
+		}
+		if err := run(context.Background(), os.Args[2:], os.Stdin, os.Stdout, os.Stderr); err != nil && !errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	case "serve", "team-daemon", "team-doctor":
 		attachConsole()
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		var err error
-		if os.Args[1] == "team-doctor" {
+		switch os.Args[1] {
+		case "serve":
+			err = phonehost.Run(ctx, os.Args[2:], os.Stdout, os.Stderr)
+		case "team-doctor":
 			err = teamdaemon.Doctor(ctx, os.Args[2:], os.Stdout, os.Stderr)
-		} else {
+		case "team-daemon":
 			err = teamdaemon.Run(ctx, os.Args[2:], os.Stderr)
 		}
 		if err != nil && !errors.Is(err, flag.ErrHelp) {
@@ -61,7 +76,7 @@ func Run() bool {
 		worker.Run()
 	case "--help", "-h":
 		attachConsole()
-		fmt.Fprintln(os.Stdout, "Usage: onecatch [worker | team-daemon | team-doctor] [options]\n\nNo command opens the desktop. Use onecatch worker --help for server options.")
+		fmt.Fprintln(os.Stdout, "Usage: onecatch [config | project | serve | worker | team-daemon | team-doctor] [options]\n\nonecatch config          Configure permissions and default Agent\nonecatch project --help  Add, edit, list or remove projects\nonecatch serve --help    Phone access\nonecatch worker --help   Remote execution")
 	default:
 		return false
 	}

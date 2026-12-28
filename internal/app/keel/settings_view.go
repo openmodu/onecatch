@@ -184,10 +184,12 @@ func (p *settingsPage) settingsGroups(id string) []kit.SettingGroup {
 			p.settingsNumber("step-timeout", "单步超时（秒）", func() int { return p.draft.Execution.StepTimeoutSeconds }),
 			p.settingsNumber("max-concurrency", "最多并行步骤数", func() int { return p.draft.Execution.MaxConcurrency }),
 			p.settingsNumber("interrupt-grace", "中断宽限期（秒）", func() int { return p.draft.Execution.InterruptGraceSeconds }),
+			p.settingsChoice("default-runtime", "默认 Agent", func() string { return p.draft.Execution.DefaultRuntime }, domainharnesses.IDs()),
 			p.settingsChoice("default-sandbox", "默认访问权限", func() string { return p.draft.Execution.DefaultSandbox }, []string{"read-only", "workspace-write", "full"}),
 		}}}
 	case "security":
 		return []kit.SettingGroup{{Title: "授权", Items: []kit.SettingItem{
+			p.settingsChoice("phone-sandbox", "手机最高权限", func() string { return p.draft.Security.PhoneSandbox }, []string{"read-only", "workspace-write"}),
 			p.settingsToggle("allow-full", "允许完全访问", func() bool { return p.draft.Security.AllowFullSandbox }),
 			p.settingsToggle("confirm-full", "每次完全访问运行都需确认", func() bool { return p.draft.Security.ConfirmFullSandboxEveryRun }),
 		}}, {Title: "诊断", Items: []kit.SettingItem{

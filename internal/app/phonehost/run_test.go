@@ -1,0 +1,126 @@
+package phonehost
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/openmodu/onecatch/internal/app/project"
+	"github.com/openmodu/onecatch/internal/service/mobile"
+)
+
+func TestServePhone(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
+	listener.Close()
+	root, first, second := t.TempDir(), t.TempDir(), t.TempDir()
+	url := "https://127.0.0.1:" + port
+	phone, err := mobile.NewService(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer phone.Close()
+	var id string
+	for attempt := 0; attempt < 2; attempt++ {
+		func() {
+			args := []string{"--data-dir", root, "--port", port}
+			marker := "Certificate SHA-256:"
+			if attempt == 0 {
+				args = append(args, "--pair", "--project", first, "--project", first)
+				marker = "Pairing code:"
+			}
+			runCtx, stop := context.WithCancel(ctx)
+			reader, writer := io.Pipe()
+			done := make(chan error, 1)
+			go func() {
+				err := Run(runCtx, args, writer, io.Discard)
+				writer.CloseWithError(err)
+				done <- err
+			}()
+			defer func() {
+				stop()
+				reader.Close()
+				if err := <-done; err != nil {
+					t.Error(err)
+				}
+			}()
+			scanner := bufio.NewScanner(reader)
+			var value string
+			for scanner.Scan() {
+				if rest, ok := strings.CutPrefix(scanner.Text(), marker); ok {
+					value = strings.Fields(rest)[0]
+					break
+				}
+			}
+			if value == "" {
+				t.Fatalf("missing %s: %v", marker, scanner.Err())
+			}
+			if attempt == 0 {
+				info, err := phone.PairWorker(ctx, url, value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				id = info.ID
+				if _, err := phone.PairWorker(ctx, url, value); err == nil {
+					t.Fatal("pairing code accepted twice")
+				}
+				if err := project.Run(ctx, []string{"add", "--data-dir", root, second}, strings.NewReader("1\n"), io.Discard, io.Discard); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := project.Config(ctx, []string{"--data-dir", root}, strings.NewReader("\n\n\n1\nclaude\n"), io.Discard, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			host, err := phone.RefreshHost(ctx, id)
+			if err != nil || host.DefaultRuntime != "claude" {
+				t.Fatalf("default agent = %q, %v", host.DefaultRuntime, err)
+			}
+			items, err := phone.ListWorkspaces(ctx, id)
+			if err != nil || len(items) != 2 {
+				t.Fatalf("projects = %+v, err = %v", items, err)
+			}
+			for _, path := range []string{first, second} {
+				want, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				found := false
+				for _, item := range items {
+					if got, err := os.Stat(item.Path); err == nil && os.SameFile(want, got) && item.Shared {
+						found = true
+					}
+				}
+				if !found {
+					t.Errorf("missing %s in %+v", path, items)
+				}
+			}
+		}()
+	}
+	if _, err := os.Stat(root + "/host-worker/hosting.json"); !os.IsNotExist(err) {
+		t.Errorf("desktop auto-start preference changed: %v", err)
+	}
+}
+
+func TestServeInvalidArgs(t *testing.T) {
+	for i, args := range [][]string{{"--port", "0"}, {"--port", "65536"}, {"--project", " "}, {"unexpected"}} {
+		t.Run(fmt.Sprint(i), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			if err := Run(ctx, append([]string{"--data-dir", t.TempDir()}, args...), io.Discard, io.Discard); err == nil {
+				t.Fatal("accepted invalid arguments")
+			}
+		})
+	}
+}

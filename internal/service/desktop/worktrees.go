@@ -53,7 +53,7 @@ func (a *Service) resolveWorktreeContext(ctx context.Context, id string) (domain
 }
 
 func (a *Service) resolveTaskWorkspace(ctx context.Context, task domaintasks.Task) (domainworkspaces.Workspace, error) {
-	workspace, err := a.store.Repos.Tasks.GetWorkspace(ctx, task.WorkspaceID)
+	workspace, err := a.storedWorkspace(ctx, task.WorkspaceID)
 	if err != nil {
 		return domainworkspaces.Workspace{}, err
 	}

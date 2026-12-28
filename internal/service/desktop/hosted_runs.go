@@ -314,6 +314,33 @@ func (h *hostedRuns) stageUploadedImages(images []worker.UploadedImage) ([]strin
 	return paths, cleanup, nil
 }
 
+func (h *hostedRuns) DefaultRuntime(ctx context.Context) string {
+	cfg, err := h.app.GetSettings(ctx)
+	if err != nil {
+		return ""
+	}
+	return cfg.Execution.DefaultRuntime
+}
+
+// A phone may use a more restrictive project default, never full access.
+func (h *hostedRuns) ProjectSandbox(ctx context.Context, id string) (string, error) {
+	workspace, err := h.app.GetWorkspace(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if workspace.Hidden {
+		return "", coded("workspace_not_found", "project is no longer shared")
+	}
+	cfg, err := h.app.GetSettings(ctx)
+	if err != nil {
+		return "", err
+	}
+	if cfg.Security.PhoneSandbox == "read-only" || workspace.DefaultSandbox == string(agentrun.SandboxReadOnly) {
+		return string(agentrun.SandboxReadOnly), nil
+	}
+	return string(agentrun.SandboxWorkspaceWrite), nil
+}
+
 func (h *hostedRuns) Start(ctx context.Context, input worker.SharedRunInput) (worker.SharedRun, error) {
 	input.WorkspaceID = strings.TrimSpace(input.WorkspaceID)
 	input.Prompt = strings.TrimSpace(input.Prompt)
@@ -348,6 +375,9 @@ func (h *hostedRuns) Start(ctx context.Context, input worker.SharedRunInput) (wo
 		// Open desktop conversations receive instructions via run-state pushes.
 		// A text-only ResumeRunConfigured would put the prompt only in history.
 		runID := runs[0].ID
+		if err := h.checkRunAccess(ctx, runID, false); err != nil {
+			return worker.SharedRun{}, err
+		}
 		if _, err := h.app.SubmitRunMessage(ctx, runID, RunMessageInput{
 			Resume:          ResumeRunInput{Instruction: input.Prompt, Harness: input.Runtime, Model: input.Model, ReasoningEffort: input.ReasoningEffort, ServiceTier: input.ServiceTier},
 			AttachmentPaths: attachmentPaths,
@@ -356,18 +386,33 @@ func (h *hostedRuns) Start(ctx context.Context, input worker.SharedRunInput) (wo
 		}
 		return h.Get(ctx, runID, worker.TranscriptWindow{})
 	}
+	sandbox, err := h.ProjectSandbox(ctx, input.WorkspaceID)
+	if err != nil {
+		return worker.SharedRun{}, err
+	}
 	input.WorktreeMode = strings.TrimSpace(input.WorktreeMode)
 	input.WorktreeID = strings.TrimSpace(input.WorktreeID)
 	input.Branch = strings.TrimSpace(input.Branch)
+	if sandbox == "read-only" {
+		if input.WorktreeMode == "new" {
+			return worker.SharedRun{}, coded("phone_read_only", "read-only tasks cannot create a worktree")
+		}
+		if (input.WorktreeMode == "" || input.WorktreeMode == "default") && input.WorktreeID == "" {
+			input.WorktreeMode = "project"
+		}
+	}
 	if input.Branch != "" && input.WorktreeID == "" && (input.WorktreeMode == "" || input.WorktreeMode == "project") {
 		if snap, err := h.app.GitStatus(ctx, input.WorkspaceID); err == nil && snap.IsRepo && snap.Branch != "" && snap.Branch != input.Branch {
+			if sandbox == "read-only" {
+				return worker.SharedRun{}, coded("phone_read_only", "read-only tasks cannot switch branches")
+			}
 			if _, err := h.app.GitSwitchBranch(ctx, input.WorkspaceID, input.Branch); err != nil {
 				return worker.SharedRun{}, err
 			}
 		}
 	}
 	task, err := h.app.CreateTask(ctx, CreateTaskInput{WorkspaceID: input.WorkspaceID, Title: taskTitleFromPrompt(input.Prompt, "新建任务"), Prompt: input.Prompt,
-		WorkflowID: directAgentWorkflowID, Sandbox: string(agentrun.SandboxWorkspaceWrite), Harness: input.Runtime,
+		WorkflowID: directAgentWorkflowID, Sandbox: sandbox, Harness: input.Runtime,
 		Model: input.Model, ReasoningEffort: input.ReasoningEffort, ServiceTier: input.ServiceTier,
 		WorktreeMode: input.WorktreeMode, WorktreeID: input.WorktreeID, AttachmentPaths: attachmentPaths})
 	if err != nil {
@@ -389,7 +434,11 @@ func (h *hostedRuns) ComposeOptions(ctx context.Context, workspaceID, runtime st
 			return worker.ComposeOptions{}, err
 		}
 		if ws, err := h.app.GetWorkspace(ctx, workspaceID); err == nil {
-			opts.AutoWorktree = ws.AutoWorktree
+			maximum, err := h.ProjectSandbox(ctx, workspaceID)
+			if err != nil {
+				return opts, err
+			}
+			opts.AutoWorktree = ws.AutoWorktree && maximum != "read-only"
 		}
 		if snap, err := h.app.GitStatus(ctx, workspaceID); err == nil && snap.IsRepo {
 			opts.IsGitRepo = true
@@ -526,9 +575,7 @@ func (h *hostedRuns) conversationWorkspace(ctx context.Context, conversationID s
 }
 
 func (h *hostedRuns) RespondPermission(ctx context.Context, id, requestID, decision string) error {
-	// This used to guard itself with Get, which reads the run's whole
-	// transcript — megabytes — to answer one yes or no.
-	if err := h.runWorkspace(ctx, id); err != nil {
+	if err := h.checkRunAccess(ctx, id, decision != "deny"); err != nil {
 		return err
 	}
 	return h.app.RespondPermission(PermissionDecisionInput{RunID: id, RequestID: requestID, Decision: decision})
@@ -557,7 +604,7 @@ func (h *hostedRuns) sendInstruction(ctx context.Context, runID, prompt string, 
 	if prompt == "" && len(images) == 0 {
 		return nil, coded("instruction_empty", "a queued message needs text or an image")
 	}
-	if err := h.runWorkspace(ctx, runID); err != nil {
+	if err := h.checkRunAccess(ctx, runID, false); err != nil {
 		return nil, err
 	}
 	paths, cleanup, err := h.stageUploadedImages(images)
@@ -580,7 +627,7 @@ func (h *hostedRuns) EditQueued(ctx context.Context, runID, instructionID, promp
 	if prompt == "" {
 		return nil, coded("instruction_empty", "a queued message needs text")
 	}
-	if err := h.runWorkspace(ctx, runID); err != nil {
+	if err := h.checkRunAccess(ctx, runID, false); err != nil {
 		return nil, err
 	}
 	if _, err := h.app.EditInstruction(ctx, strings.TrimSpace(runID), strings.TrimSpace(instructionID), prompt); err != nil {
@@ -590,7 +637,7 @@ func (h *hostedRuns) EditQueued(ctx context.Context, runID, instructionID, promp
 }
 
 func (h *hostedRuns) SteerQueued(ctx context.Context, runID, instructionID string) ([]worker.QueuedInstruction, error) {
-	if err := h.runWorkspace(ctx, runID); err != nil {
+	if err := h.checkRunAccess(ctx, runID, false); err != nil {
 		return nil, err
 	}
 	if _, err := h.app.SteerInstruction(ctx, runID, instructionID); err != nil {
@@ -600,7 +647,7 @@ func (h *hostedRuns) SteerQueued(ctx context.Context, runID, instructionID strin
 }
 
 func (h *hostedRuns) Dequeue(ctx context.Context, runID, instructionID string) ([]worker.QueuedInstruction, error) {
-	if err := h.runWorkspace(ctx, runID); err != nil {
+	if err := h.checkRunAccess(ctx, runID, false); err != nil {
 		return nil, err
 	}
 	if err := h.app.RemoveInstruction(ctx, strings.TrimSpace(runID), strings.TrimSpace(instructionID)); err != nil {
@@ -630,9 +677,9 @@ func pendingInstructions(items []domainworkflows.Instruction) []worker.QueuedIns
 	return queued
 }
 
-// runWorkspace is the cheap guard: it answers whether this run belongs to a
-// workspace this desktop shares, without reading a line of its transcript.
-func (h *hostedRuns) runWorkspace(ctx context.Context, runID string) error {
+// Check the saved run before injecting messages into an existing agent session.
+// Lowering a project or phone limit cannot downgrade a running agent in place.
+func (h *hostedRuns) checkRunAccess(ctx context.Context, runID string, approving bool) error {
 	run, err := h.app.store.Repos.Workflows.GetRun(ctx, strings.TrimSpace(runID))
 	if err != nil {
 		return coded("run_not_found", "run was not found")
@@ -641,5 +688,24 @@ func (h *hostedRuns) runWorkspace(ctx context.Context, runID string) error {
 	if err != nil {
 		return coded("task_not_found", "conversation was not found")
 	}
-	return h.workspace(ctx, task.WorkspaceID)
+	if err := h.workspace(ctx, task.WorkspaceID); err != nil {
+		return err
+	}
+	maximum, err := h.ProjectSandbox(ctx, task.WorkspaceID)
+	if err != nil {
+		return err
+	}
+	if approving && maximum == "read-only" {
+		return coded("phone_read_only", "只读权限无法批准额外操作")
+	}
+	definition, err := h.app.store.Repos.Workflows.GetRunDefinition(ctx, run.ID)
+	if err != nil {
+		return err
+	}
+	for _, step := range definition.Steps {
+		if step.Sandbox == "full" || maximum == "read-only" && (step.Sandbox != "read-only" || step.Kind == domainworkflows.StepCommand) {
+			return coded("phone_sandbox_exceeded", "此对话的权限高于手机或项目上限，请新建任务")
+		}
+	}
+	return nil
 }

@@ -9,9 +9,11 @@ import (
 	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	domaintasks "github.com/openmodu/onecatch/internal/domain/tasks"
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
 	"github.com/openmodu/onecatch/internal/service/mobile"
 	"github.com/openmodu/onecatch/internal/service/worker"
@@ -94,6 +96,23 @@ func TestHostedRunsShareDesktopExecutionAndSurvivePhoneDisconnect(t *testing.T) 
 	detail, err := app.GetRunDetail(ctx, started.ID)
 	if err != nil || detail.Task.ID != started.ConversationID || detail.Task.Prompt != "run pwd" {
 		t.Fatalf("same desktop run = %+v, %v", detail, err)
+	}
+	// A newly lowered phone limit must also cover active, writable sessions.
+	cfg, err := app.GetSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Security.PhoneSandbox = "read-only"
+	cfg, err = app.UpdateSecuritySettings(ctx, cfg.Security, cfg.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := options.SharedRuns.Queue(ctx, started.ID, "continue"); err == nil || !strings.Contains(err.Error(), "phone_sandbox_exceeded") {
+		t.Fatalf("queue after lowering phone limit: %v", err)
+	}
+	cfg.Security.PhoneSandbox = "workspace-write"
+	if _, err = app.UpdateSecuritySettings(ctx, cfg.Security, cfg.Revision); err != nil {
+		t.Fatal(err)
 	}
 	phone.Close()
 	restarted, err := mobile.NewService(root)
@@ -719,4 +738,68 @@ func TestHostedRunsImageUploadStartAndQueue(t *testing.T) {
 	awaitHostedRequest(t, engine)
 	engine.release <- struct{}{}
 	awaitHostedStatus(t, phone, started.ID, "succeeded")
+}
+
+func TestHostedNewTaskUsesReadOnlyProject(t *testing.T) {
+	ctx := t.Context()
+	engine := &fifoEngine{started: make(chan agentrun.Request, 1), release: make(chan struct{})}
+	app, _ := newLocalTestApp(t, engine)
+	defer close(engine.release)
+	binary, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.runtimes.engine = agentrun.NewEngine(agentrun.Config{ModuIntegration: "cli", Binaries: map[string]string{"modu": binary}})
+	ws, err := app.AddWorkspace(ctx, AddWorkspaceInput{Path: t.TempDir(), DefaultSandbox: "read-only"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := &hostedRuns{app: app}
+	_, err = runs.Start(ctx, worker.SharedRunInput{WorkspaceID: ws.ID, Runtime: "modu", Prompt: "inspect"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req := awaitHostedRequest(t, engine); req.Sandbox != agentrun.SandboxReadOnly {
+		t.Fatalf("sandbox = %s", req.Sandbox)
+	}
+}
+
+func TestPhoneLimitAndProjectInheritance(t *testing.T) {
+	ctx := t.Context()
+	app, _ := newLocalTestApp(t, &fifoEngine{})
+	runs := &hostedRuns{app: app}
+	w, err := app.AddWorkspace(ctx, AddWorkspaceInput{Path: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixed, err := app.AddWorkspace(ctx, AddWorkspaceInput{Path: t.TempDir(), DefaultSandbox: "workspace-write"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := app.GetSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Execution.DefaultSandbox = "read-only"
+	cfg, err = app.UpdateAccessSettings(ctx, cfg.Execution, cfg.Security, cfg.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := app.resolveTaskWorkspace(ctx, domaintasks.Task{WorkspaceID: w.ID})
+	if err != nil || resolved.DefaultSandbox != "read-only" {
+		t.Fatalf("workspace = %+v %v", resolved, err)
+	}
+	if got, err := runs.ProjectSandbox(ctx, fixed.ID); err != nil || got != "workspace-write" {
+		t.Fatalf("explicit workspace = %s %v", got, err)
+	}
+	cfg.Security.PhoneSandbox = "read-only"
+	if _, err = app.UpdateAccessSettings(ctx, cfg.Execution, cfg.Security, cfg.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := runs.ProjectSandbox(ctx, fixed.ID); err != nil || got != "read-only" {
+		t.Fatalf("phone limit = %s %v", got, err)
+	}
+	if _, err := runs.Start(ctx, worker.SharedRunInput{WorkspaceID: fixed.ID, Runtime: "modu", Prompt: "test", WorktreeMode: "new"}); err == nil || !strings.Contains(err.Error(), "phone_read_only") {
+		t.Fatalf("new worktree = %v", err)
+	}
 }

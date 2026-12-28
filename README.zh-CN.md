@@ -79,7 +79,35 @@ OneCatch 的主要持久化数据默认写入 `~/.onecatch/`：
 
 Keel 手机客户端为开发预览版。电脑与手机连入同一可信局域网，在桌面端「设置 → 手机连接」开启服务并生成一次性配对码。在手机上查找电脑或输入桌面显示的 HTTPS 地址（默认端口 9232），核对地址后输入配对码。手机会保存配对凭据、证书指纹和对话缓存。
 
-任务在电脑上执行，电脑需保持在线。手机可查看任务、选择项目与 Agent 发起可写任务、追加消息、中断或处理单次权限请求。任务列表手动刷新，打开的运行中对话约每 3 秒同步一次。复杂交互请在电脑端处理。
+任务在电脑上执行，电脑需保持在线。手机可查看任务、选择项目与 Agent 发起任务、追加消息、中断或处理单次权限请求。任务列表手动刷新，打开的运行中对话约每 3 秒同步一次。复杂交互请在电脑端处理。
+
+### 无界面运行
+
+在可信局域网内，可直接用 `onecatch serve` 连接手机。以下示例构建无图形依赖的版本，使用独立的数据目录并添加当前项目。请先在主机上配置好 Agent CLI。
+
+```bash
+go build -tags onecatch_headless,onecatch_worker -o bin/headless/onecatch ./cmd/app
+./bin/headless/onecatch config --data-dir ~/.onecatch-phone
+./bin/headless/onecatch project add --data-dir ~/.onecatch-phone .
+./bin/headless/onecatch serve --data-dir ~/.onecatch-phone --pair
+```
+
+`onecatch config` 交互配置默认项目权限、完全访问开关、每次完全访问前确认、手机最高权限和默认 Agent。新配置默认使用 Codex、工作区读写、禁用完全访问并开启二次确认。已有项目保留明确设置。独立数据目录需在各条命令中指定相同的 `--data-dir`。
+
+| 命令 | 用途 |
+| --- | --- |
+| `onecatch project add .` | 解析符号链接，将当前目录的绝对路径加入项目列表 |
+| `onecatch project list` | 查看路径、权限和继承状态 |
+| `onecatch project edit .` | 修改已有本地项目的权限 |
+| `onecatch project remove .` | 确认后从列表移除，保留源码和历史 |
+
+项目权限可选 `0` 继承全局设置（新项目默认）、`1` 只读、`2` 工作区读写或 `3` 完全访问（需全局允许）。回车沿用显示值，`q` 取消。服务运行时可在另一终端管理项目，手机刷新后即可看到变化。
+
+手机 Agent 任务受项目和手机两者中更严格的权限限制，最高为工作区读写。降低权限不会中断正在运行的任务。原会话权限超过新上限时，手机可查看记录，继续工作需新建任务。只读限制针对 Agent 执行，OneCatch 仍会保存任务和附件。
+
+在手机上选择电脑或输入终端打印的 HTTPS 地址，核对后输入一次性配对码。保持命令运行，按 Ctrl+C 停止。再次启动只需 `./bin/headless/onecatch serve --data-dir ~/.onecatch-phone`。更换手机或配对码过期时，重新加上 `--pair`。服务监听所有网络接口，默认端口 9232，可用 `--port` 修改。
+
+`--project` 可重复使用，会持久添加目录。**手机可访问该数据目录中的全部可见项目和任务**。省略 `--data-dir` 时复用桌面端的 `~/.onecatch`、配置和配对身份，请先完全退出桌面端。命令不会更改桌面端的手机连接开关。无界面构建使用 Modu CLI。
 
 配置好 Android SDK、NDK、JDK 后运行以下命令。开发签名 APK 位于 `dist/android/onecatch-keel.apk`。iOS 模拟器需在安装了 Xcode 的 Mac 上运行 `go tool keel build -target ios`。
 

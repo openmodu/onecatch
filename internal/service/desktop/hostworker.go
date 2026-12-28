@@ -291,3 +291,11 @@ func (a *Service) refreshHostedWorkspaces(ctx context.Context) {
 		host.RefreshSharedWorkspaces(ctx)
 	}
 }
+
+// NewPhoneHost shares the desktop identity and history without changing the
+// desktop's auto-start preference. The caller stops the host before Close.
+func (a *Service) NewPhoneHost(port int) *hosting.Host {
+	options := a.hostWorkerOptions(filepath.Join(a.DataRoot(), "host-worker"))
+	options.Port = port
+	return hosting.New(options)
+}

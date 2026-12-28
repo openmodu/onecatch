@@ -5,12 +5,10 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	gitrepo "github.com/openmodu/onecatch/internal/repo/git"
-	"github.com/openmodu/onecatch/internal/repo/localstore"
-	"github.com/openmodu/onecatch/internal/repo/workspacelock"
-	"github.com/openmodu/onecatch/internal/service/desktop"
-	workflow "github.com/openmodu/onecatch/internal/usecase/workflows"
 	"io"
+
+	"github.com/openmodu/onecatch/internal/app/headless"
+	"github.com/openmodu/onecatch/internal/repo/localstore"
 )
 
 func Run(ctx context.Context, args []string, stderr io.Writer) error {
@@ -33,21 +31,11 @@ func Run(ctx context.Context, args []string, stderr io.Writer) error {
 		return err
 	}
 	defer restore()
-	runtimes, err := desktop.NewRuntimeRegistry(store.Data.Paths.Root)
+	service, err := headless.Open(ctx, store)
 	if err != nil {
-		store.Close()
 		return err
 	}
-	git := gitrepo.New("")
-	engine := workflow.NewUsecase(store.Repos.Tasks, store.Repos.Workflows, runtimes, workspacelock.New(store.Data.Paths.Locks), git)
-	service := desktop.NewService(store, engine, runtimes, git)
 	defer service.Close()
-	if err := service.InitializeSettings(ctx); err != nil {
-		return err
-	}
-	if err := service.EnsureBuiltinDefinitions(ctx); err != nil {
-		return err
-	}
 	closeReplies, err := service.ServeTeamReplies(ctx)
 	if err != nil {
 		return err

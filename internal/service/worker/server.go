@@ -44,6 +44,7 @@ const defaultMaxConcurrency = 4
 var runIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
 type Server struct {
+	refreshShared     func(context.Context)
 	sharedRuns        SharedRuns
 	id                string
 	name              string
@@ -292,7 +293,16 @@ func (s *Server) workspaceGit(writer http.ResponseWriter, request *http.Request)
 	writeJSON(writer, http.StatusOK, snapshot)
 }
 
+// SetWorkspaceRefresh installs a callback before serving requests so projects
+// added by another process are visible on the next authenticated list.
+func (s *Server) SetWorkspaceRefresh(refresh func(context.Context)) {
+	s.refreshShared = refresh
+}
+
 func (s *Server) listWorkspaces(writer http.ResponseWriter, request *http.Request) {
+	if s.refreshShared != nil {
+		s.refreshShared(request.Context())
+	}
 	stored := map[string]WorkspaceMapping{}
 	if s.workspaceRegistry != nil {
 		items, err := s.workspaceRegistry.List(request.Context())
@@ -576,8 +586,25 @@ func (s *Server) authorize(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func (s *Server) health(writer http.ResponseWriter, _ *http.Request) {
-	writeJSON(writer, http.StatusOK, s.healthValue())
+// Both the shared conversation and legacy execution endpoints must respect
+// the same limits for a hosted project. Standalone workers own their mappings.
+func (s *Server) permitsSharedAccess(ctx context.Context, id string, sandbox agentrun.Sandbox) bool {
+	host, ok := s.sharedRuns.(interface {
+		ProjectSandbox(context.Context, string) (string, error)
+	})
+	if !ok {
+		return true
+	}
+	maximum, err := host.ProjectSandbox(ctx, id)
+	return err == nil && (sandbox == agentrun.SandboxReadOnly || sandbox == agentrun.SandboxWorkspaceWrite && maximum == "workspace-write")
+}
+
+func (s *Server) health(writer http.ResponseWriter, request *http.Request) {
+	health := s.healthValue()
+	if host, ok := s.sharedRuns.(interface{ DefaultRuntime(context.Context) string }); ok {
+		health.DefaultRuntime = host.DefaultRuntime(request.Context())
+	}
+	writeJSON(writer, http.StatusOK, health)
 }
 
 func (s *Server) healthValue() Health {
@@ -608,6 +635,10 @@ func (s *Server) execute(writer http.ResponseWriter, request *http.Request) {
 	workspace, workspaceLock, ok := s.workspaceState(input.WorkspaceID)
 	if !ok {
 		writeError(writer, http.StatusConflict, "worker_workspace_unmapped", "workspace is not mapped on this worker")
+		return
+	}
+	if _, shared := s.sharedWorkspace(input.WorkspaceID); shared && !s.permitsSharedAccess(request.Context(), input.WorkspaceID, input.Sandbox) {
+		writeError(writer, http.StatusForbidden, "shared_sandbox_exceeded", "request exceeds the shared project's access limit")
 		return
 	}
 	if !s.engine.Available(input.Runtime) {
@@ -865,6 +896,17 @@ func (s *Server) respondPermission(writer http.ResponseWriter, request *http.Req
 		return
 	}
 	runID, requestID := request.PathValue("runID"), request.PathValue("requestID")
+	if input.Decision != "deny" && s.sharedRuns != nil {
+		s.mu.Lock()
+		active := s.running[runID]
+		s.mu.Unlock()
+		if active != nil {
+			if _, shared := s.sharedWorkspace(active.workspaceID); shared && !s.permitsSharedAccess(request.Context(), active.workspaceID, agentrun.SandboxWorkspaceWrite) {
+				writeError(writer, http.StatusForbidden, "shared_sandbox_exceeded", "cannot approve operations on a read-only project")
+				return
+			}
+		}
+	}
 	s.mu.Lock()
 	state := s.running[runID]
 	var pending *pendingPermission

@@ -254,7 +254,7 @@ func (p *settingsPage) choice(cx *el.Context, id, value string, values []string)
 	s := p.selects[id]
 	if s == nil {
 		s = kit.Select("").Hint("默认").Appearance(false).Size(36)
-		if id == "default-sandbox" {
+		if id == "default-sandbox" || id == "phone-sandbox" {
 			s = newAccessSelect().MenuAlign(el.End)
 		}
 
@@ -274,7 +274,9 @@ func (p *settingsPage) choice(cx *el.Context, id, value string, values []string)
 		options = append(options, kit.SelectOption{Value: value, Label: label})
 	}
 	s.SetEntries(options...)
-
+	if id == "default-sandbox" {
+		s.SetOptionDisabled("full", !p.draft.Security.AllowFullSandbox)
+	}
 	return s.Render(cx).(*el.DivEl).Bg(theme.Subtle).Rounded(8)
 }
 func (p *settingsPage) value(id string, fallback string) string {
@@ -331,8 +333,10 @@ func (p *settingsPage) draftForSave() (domainsettings.Settings, error) {
 				return d, err
 			}
 		}
+		d.Execution.DefaultRuntime = p.selected("default-runtime", d.Execution.DefaultRuntime)
 		d.Execution.DefaultSandbox = p.selected("default-sandbox", d.Execution.DefaultSandbox)
 	case "security":
+		d.Security.PhoneSandbox = p.selected("phone-sandbox", d.Security.PhoneSandbox)
 		d.Security.AllowFullSandbox = p.on("allow-full", d.Security.AllowFullSandbox)
 		d.Security.ConfirmFullSandboxEveryRun = p.on("confirm-full", d.Security.ConfirmFullSandboxEveryRun)
 		d.Security.DiagnosticsIncludePrompt = p.on("diagnostics-prompt", d.Security.DiagnosticsIncludePrompt)
@@ -439,7 +443,7 @@ func settingsOptionLabel(id, value string) string {
 	if value == "" {
 		return uiText("默认")
 	}
-	if id == "default-sandbox" {
+	if id == "default-sandbox" || id == "phone-sandbox" {
 		switch value {
 		case "read-only":
 			return uiText("只读")

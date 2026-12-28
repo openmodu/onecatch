@@ -61,6 +61,7 @@ type TerminalSettings struct {
 }
 
 type ExecutionSettings struct {
+	DefaultRuntime         string `json:"defaultRuntime"`
 	MaxReworkRounds        int    `json:"maxReworkRounds"`
 	MaxConsecutiveFailures int    `json:"maxConsecutiveFailures"`
 	StepTimeoutSeconds     int    `json:"stepTimeoutSeconds"`
@@ -70,10 +71,11 @@ type ExecutionSettings struct {
 }
 
 type SecuritySettings struct {
-	AllowFullSandbox            bool `json:"allowFullSandbox"`
-	ConfirmFullSandboxEveryRun  bool `json:"confirmFullSandboxEveryRun"`
-	DiagnosticsIncludePrompt    bool `json:"diagnosticsIncludePrompt"`
-	DiagnosticsIncludeRawEvents bool `json:"diagnosticsIncludeRawEvents"`
+	PhoneSandbox                string `json:"phoneSandbox"`
+	AllowFullSandbox            bool   `json:"allowFullSandbox"`
+	ConfirmFullSandboxEveryRun  bool   `json:"confirmFullSandboxEveryRun"`
+	DiagnosticsIncludePrompt    bool   `json:"diagnosticsIncludePrompt"`
+	DiagnosticsIncludeRawEvents bool   `json:"diagnosticsIncludeRawEvents"`
 }
 
 type StorageSettings struct {
@@ -119,9 +121,9 @@ func Defaults() Settings {
 		Terminal:      TerminalSettings{Theme: "system"},
 		Execution: ExecutionSettings{
 			MaxReworkRounds: 3, MaxConsecutiveFailures: 3, StepTimeoutSeconds: 1800,
-			MaxConcurrency: 4, InterruptGraceSeconds: 10, DefaultSandbox: "workspace-write",
+			MaxConcurrency: 4, InterruptGraceSeconds: 10, DefaultSandbox: "workspace-write", DefaultRuntime: "codex",
 		},
-		Security: SecuritySettings{ConfirmFullSandboxEveryRun: false},
+		Security: SecuritySettings{ConfirmFullSandboxEveryRun: true, PhoneSandbox: "workspace-write"},
 		Storage: StorageSettings{
 			CompletedRunRetentionDays: 0, LogLevel: "info", LogMaxSizeMB: 20, LogMaxBackups: 5, LogMaxAgeDays: 14,
 		},
@@ -189,6 +191,12 @@ func Normalize(input Settings) (Settings, error) {
 	}
 	if input.Execution.InterruptGraceSeconds == 0 {
 		input.Execution.InterruptGraceSeconds = defaults.Execution.InterruptGraceSeconds
+	}
+	if input.Security.PhoneSandbox == "" {
+		input.Security.PhoneSandbox = defaults.Security.PhoneSandbox
+	}
+	if input.Execution.DefaultRuntime == "" {
+		input.Execution.DefaultRuntime = defaults.Execution.DefaultRuntime
 	}
 	if input.Execution.DefaultSandbox == "" {
 		input.Execution.DefaultSandbox = defaults.Execution.DefaultSandbox
@@ -319,6 +327,14 @@ func Validate(input Settings) error {
 	if e.InterruptGraceSeconds < 1 || e.InterruptGraceSeconds > 60 {
 		return errors.New("interruptGraceSeconds must be between 1 and 60")
 	}
+	if e.DefaultRuntime != "" {
+		if _, ok := domainharnesses.Find(e.DefaultRuntime); !ok {
+			return errors.New("unknown default runtime")
+		}
+	}
+	if input.Security.PhoneSandbox != "" && input.Security.PhoneSandbox != "read-only" && input.Security.PhoneSandbox != "workspace-write" {
+		return errors.New("phoneSandbox must be read-only or workspace-write")
+	}
 	if e.DefaultSandbox != "read-only" && e.DefaultSandbox != "workspace-write" && e.DefaultSandbox != "full" {
 		return errors.New("defaultSandbox must be read-only, workspace-write or full")
 	}
@@ -338,6 +354,16 @@ func Validate(input Settings) error {
 		return errors.New("logMaxAgeDays must be between 1 and 365")
 	}
 	return nil
+}
+
+// ProjectSandbox resolves inheritance without granting full access when it
+// is disabled globally or unsupported by a remote filesystem.
+func (s Settings) ProjectSandbox(remote bool) string {
+	value := s.Execution.DefaultSandbox
+	if value == "" || value == "full" && (remote || !s.Security.AllowFullSandbox) {
+		return "workspace-write"
+	}
+	return value
 }
 
 // HarnessEnabled is the durable user choice for whether a harness may be used

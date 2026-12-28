@@ -16,6 +16,7 @@ var (
 )
 
 type Workspace struct {
+	InheritSandbox bool      `json:"inheritSandbox,omitempty"`
 	AutoWorktree   bool      `json:"autoWorktree"`
 	LockID         string    `json:"-"`
 	ID             string    `json:"id"`

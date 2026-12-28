@@ -308,12 +308,22 @@ func (a *app) updatePickers() {
 	}
 	a.runtime.SetEntries(opts...)
 	if a.runtime.Value() == "" {
+		candidate := ""
 		for _, r := range a.runtimes {
-			if r.Enabled && r.Available {
-				a.runtime.SetValue(r.ID)
-				a.resetProfileSelection()
+			if !r.Enabled || !r.Available {
+				continue
+			}
+			if candidate == "" {
+				candidate = r.ID
+			}
+			if r.ID == a.settings.Execution.DefaultRuntime {
+				candidate = r.ID
 				break
 			}
+		}
+		if candidate != "" {
+			a.runtime.SetValue(candidate)
+			a.resetProfileSelection()
 		}
 	}
 	a.syncWorkflowEntries()

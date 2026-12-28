@@ -26,6 +26,7 @@ func TestProjectAccessWholeRowAndKeyboard(t *testing.T) {
 	}
 	a := conversationFixture(t)
 	a.newProject()
+	a.project.Access.SetValue("workspace-write")
 	a.settings.Security.AllowFullSandbox = true
 	root := el.Root(a)
 	var router input.Router

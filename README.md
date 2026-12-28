@@ -61,7 +61,35 @@ See [harness integrations](docs/harness-integrations.md) and [data compatibility
 
 Build the ARM64 Android development APK with `go tool keel build -target android -arch arm64` (Android SDK, NDK and JDK required). For the iOS simulator, use `go tool keel build -target ios` on macOS with Xcode. The mobile UI currently uses Chinese.
 
-On a trusted LAN, enable **Settings → Connect from your phone** on the desktop and generate a pairing code. Find the computer on the phone or enter its HTTPS address, verify the address and enter the code. The phone stores credentials, a certificate fingerprint and cached history. The desktop must stay online to run tasks. New tasks can write to the selected workspace. Refresh the task list manually. Open running conversations sync about every three seconds.
+On a trusted LAN, enable **Settings → Connect from your phone** on the desktop and generate a pairing code. Find the computer on the phone or enter its HTTPS address, verify the address and enter the code. The phone stores credentials, a certificate fingerprint and cached history. The host must stay online to run tasks. New tasks use the project’s default sandbox, capped at workspace write. Refresh the task list manually. Open running conversations sync about every three seconds.
+
+### Phone access without a desktop window
+
+On a trusted LAN, configure your agent CLI on the host. To build without graphics dependencies and add the current project to a separate data directory, run
+
+```bash
+go build -tags onecatch_headless,onecatch_worker -o bin/headless/onecatch ./cmd/app
+./bin/headless/onecatch config --data-dir ~/.onecatch-phone
+./bin/headless/onecatch project add --data-dir ~/.onecatch-phone .
+./bin/headless/onecatch serve --data-dir ~/.onecatch-phone --pair
+```
+
+Run `onecatch config` to choose the default project access, full access switch, confirmation for each full-access run, phone limit and preferred agent. Fresh settings select Codex and workspace write, disable full access and enable confirmation. Existing projects retain their explicit settings. Use the same `--data-dir` on each command for a separate store.
+
+| Command | Effect |
+| --- | --- |
+| `onecatch project add .` | Resolve symlinks and register the absolute path |
+| `onecatch project list` | Show paths, permissions and inheritance |
+| `onecatch project edit .` | Change access for an existing local project |
+| `onecatch project remove .` | Confirm removal from the list, keeping files and history |
+
+Choose `0` to follow global settings (the default for new projects), `1` for read-only, `2` for workspace write or `3` for full access when enabled globally. Press Enter for the displayed choice or `q` to cancel. Manage projects in another terminal while serving and refresh the project list on the phone.
+
+Phone agent tasks use the stricter of the phone and project limits, up to workspace write. Lowering a limit does not interrupt active tasks. If an existing session exceeds the new limit, view its history and start a new task to continue from the phone. Read-only applies to agent execution. OneCatch still stores tasks and attachments.
+
+Select the computer on the phone or enter the printed HTTPS address, verify it and enter the one-time code. Keep the command running. Press Ctrl+C to stop. Restart with `./bin/headless/onecatch serve --data-dir ~/.onecatch-phone`. Add `--pair` again for a new phone or an expired code. The server listens on all interfaces on port 9232 by default. Use `--port` to change it.
+
+Repeat `--project` to register more directories persistently. **The phone can access all visible projects and tasks in the data directory.** Omit `--data-dir` to reuse the desktop's `~/.onecatch` settings and pairing identity after fully quitting the desktop. The command leaves the desktop's phone access preference unchanged. The headless build uses the Modu CLI.
 
 ## Local data and security boundaries
 

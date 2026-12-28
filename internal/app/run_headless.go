@@ -13,6 +13,6 @@ func Run() {
 	if command.Run() {
 		return
 	}
-	fmt.Fprintln(os.Stderr, "This build has no desktop. Use onecatch worker --help.")
+	fmt.Fprintln(os.Stderr, "This build has no desktop. Use onecatch --help for available commands.")
 	os.Exit(2)
 }

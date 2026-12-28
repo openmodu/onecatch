@@ -56,6 +56,10 @@ func (p *settingsPage) languageSetting() kit.SettingItem {
 }
 
 var englishUI = map[string]string{
+	"默认 Agent":   "Default agent",
+	"手机最高权限":     "Phone access limit",
+	"继承全局设置":     "Use global default",
+	"随全局默认权限变化":  "Follow the global access setting",
 	"版本、更新说明与安装": "Version, release notes and installation",
 	"检查更新…":      "Check for updates…",
 	"发现新版本 %s":   "Version %s is available",

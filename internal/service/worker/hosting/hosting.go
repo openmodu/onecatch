@@ -108,6 +108,7 @@ func (h *Host) Start(ctx context.Context) (Status, error) {
 	}
 	service := worker.NewServer(h.options.ID, h.options.Name, token, nil, h.options.Engine, h.options.MaxConcurrency)
 	service.SetSharedRuns(h.options.SharedRuns)
+	service.SetWorkspaceRefresh(h.RefreshSharedWorkspaces)
 	if err := service.SetWorkspaceRegistry(ctx, worker.NewWorkspaceRegistry(workspaceRegistryPath(h.options.Root))); err != nil {
 		return Status{}, fmt.Errorf("load workspace mappings: %w", err)
 	}

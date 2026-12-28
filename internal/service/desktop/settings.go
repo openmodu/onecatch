@@ -68,6 +68,12 @@ func (a *Service) UpdateRuntimeSettings(ctx context.Context, value map[string]do
 func (a *Service) UpdateTerminalSettings(ctx context.Context, value domainsettings.TerminalSettings, expected int64) (domainsettings.Settings, error) {
 	return a.updateSettings(ctx, expected, func(current *domainsettings.Settings) { current.Terminal = value })
 }
+
+// UpdateAccessSettings saves both sections against one settings revision.
+func (a *Service) UpdateAccessSettings(ctx context.Context, execution domainsettings.ExecutionSettings, security domainsettings.SecuritySettings, expected int64) (domainsettings.Settings, error) {
+	return a.updateSettings(ctx, expected, func(s *domainsettings.Settings) { s.Execution = execution; s.Security = security })
+}
+
 func (a *Service) UpdateExecutionSettings(ctx context.Context, value domainsettings.ExecutionSettings, expected int64) (domainsettings.Settings, error) {
 	return a.updateSettings(ctx, expected, func(current *domainsettings.Settings) { current.Execution = value })
 }

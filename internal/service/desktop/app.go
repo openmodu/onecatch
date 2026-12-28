@@ -608,12 +608,13 @@ func (a *Service) saveWorkspace(ctx context.Context, input AddWorkspaceInput, up
 		name = pathpkg.Base(filepath.ToSlash(workspacePath))
 	}
 	sandbox := strings.TrimSpace(input.DefaultSandbox)
-	if sandbox == "" {
+	inherit := sandbox == "" || sandbox == "inherit"
+	if inherit {
 		settings, settingsErr := a.settings.Get(ctx)
 		if settingsErr != nil {
 			return domainworkspaces.Workspace{}, mapSettingsError(settingsErr)
 		}
-		sandbox = settings.Execution.DefaultSandbox
+		sandbox = settings.ProjectSandbox(remoteFS != nil)
 	}
 	if sandbox == string(agentrun.SandboxFull) {
 		if remoteFS != nil {
@@ -632,7 +633,7 @@ func (a *Service) saveWorkspace(ctx context.Context, input AddWorkspaceInput, up
 	if updateID != "" {
 		id = updateID
 	}
-	workspace := domainworkspaces.Workspace{ID: id, Name: name, Path: workspacePath, RemoteFS: remoteFS, DefaultSandbox: sandbox, CreatedAt: now, LastOpenedAt: now}
+	workspace := domainworkspaces.Workspace{InheritSandbox: inherit, ID: id, Name: name, Path: workspacePath, RemoteFS: remoteFS, DefaultSandbox: sandbox, CreatedAt: now, LastOpenedAt: now}
 	oldCredentialID := ""
 	if current, getErr := a.store.Repos.Tasks.GetWorkspace(ctx, workspace.ID); getErr == nil {
 		workspace.CreatedAt = current.CreatedAt
@@ -684,7 +685,25 @@ func canonicalRemoteFSRoot(ctx context.Context, remote domainworkspaces.RemoteFS
 }
 
 func (a *Service) ListWorkspaces(ctx context.Context) ([]domainworkspaces.Workspace, error) {
-	return a.store.Repos.Tasks.ListWorkspaces(ctx)
+	items, err := a.store.Repos.Tasks.ListWorkspaces(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var settings *domainsettings.Settings
+	for i := range items {
+		if !items[i].InheritSandbox {
+			continue
+		}
+		if settings == nil {
+			current, err := a.GetSettings(ctx)
+			if err != nil {
+				return nil, err
+			}
+			settings = &current
+		}
+		items[i].DefaultSandbox = settings.ProjectSandbox(items[i].RemoteFS != nil)
+	}
+	return items, nil
 }
 
 func (a *Service) OpenWorkspace(ctx context.Context, id string) (domainworkspaces.Workspace, error) {
@@ -736,9 +755,20 @@ func (a *Service) GetWorkspace(ctx context.Context, id string) (domainworkspaces
 		}
 		return a.resolveTaskWorkspace(ctx, task)
 	}
+	return a.storedWorkspace(ctx, id)
+}
+
+func (a *Service) storedWorkspace(ctx context.Context, id string) (domainworkspaces.Workspace, error) {
 	workspace, err := a.store.Repos.Tasks.GetWorkspace(ctx, id)
 	if err != nil {
 		return workspace, coded("workspace_not_found", "workspace was not found")
+	}
+	if workspace.InheritSandbox {
+		settings, err := a.GetSettings(ctx)
+		if err != nil {
+			return domainworkspaces.Workspace{}, err
+		}
+		workspace.DefaultSandbox = settings.ProjectSandbox(workspace.RemoteFS != nil)
 	}
 	return workspace, nil
 }

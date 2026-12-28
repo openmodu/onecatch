@@ -273,11 +273,8 @@ func (a *Service) DebugSkill(ctx context.Context, input SkillDebugInput) (SkillD
 	if !moduSettings.Enabled {
 		return SkillDebugResult{}, coded("runtime_disabled", "Modu is disabled in Settings")
 	}
-	runner := agentrun.NewModuSDKRunner(agentrun.ModuSDKOptions{
-		ConfigPath: config.ModuConfigPath,
-		AgentDir:   filepath.Dir(manager.Root()),
-	})
-	if !runner.Available() {
+	runner := skillDebugRunner(config.ModuConfigPath, filepath.Dir(manager.Root()))
+	if runner == nil || !runner.Available() {
 		return SkillDebugResult{}, coded("skill_debug_unavailable", "configure the Modu native SDK and a model before debugging skills")
 	}
 

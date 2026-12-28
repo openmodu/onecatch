@@ -11,7 +11,6 @@ import (
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
 	repoworkflows "github.com/openmodu/onecatch/internal/repo/workflows"
 	"github.com/openmodu/onecatch/internal/service/worker"
-	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 	"github.com/openmodu/onecatch/pkg/localfile"
 )
 
@@ -53,7 +52,11 @@ func (h *hostedRuns) Import(ctx context.Context, input worker.SharedRun) (worker
 	definition.Steps[0].Runtime = string(input.Runtime)
 	// Imported history now belongs to the regular coding workflow. Any next
 	// turn uses the same workspace policy as a newly created shared task.
-	definition.Steps[0].Sandbox = string(agentrun.SandboxWorkspaceWrite)
+	sandbox, err := h.ProjectSandbox(ctx, input.WorkspaceID)
+	if err != nil {
+		return worker.SharedRun{}, err
+	}
+	definition.Steps[0].Sandbox = sandbox
 	finished := input.StartedAt
 	if input.FinishedAt != nil {
 		finished = *input.FinishedAt
@@ -68,7 +71,7 @@ func (h *hostedRuns) Import(ctx context.Context, input worker.SharedRun) (worker
 	if taskErr != nil {
 		task = domaintasks.Task{ID: input.ConversationID, WorkspaceID: input.WorkspaceID, WorkflowID: definition.ID,
 			Title: taskTitleFromPrompt(input.Prompt, "移动端任务"), Prompt: input.Prompt, Harness: string(input.Runtime),
-			Sandbox: string(agentrun.SandboxWorkspaceWrite), Status: domaintasks.StatusCompleted, ExecutionMode: domaintasks.ExecutionImmediate,
+			Sandbox: sandbox, Status: domaintasks.StatusCompleted, ExecutionMode: domaintasks.ExecutionImmediate,
 			CreatedAt: input.StartedAt, UpdatedAt: finished}
 		if input.Status == "failed" {
 			task.Status = domaintasks.StatusPaused

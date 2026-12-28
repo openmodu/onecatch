@@ -80,6 +80,7 @@ type Info struct {
 }
 
 type Health struct {
+	DefaultRuntime  string          `json:"defaultRuntime,omitempty"`
 	WorkerID        string          `json:"workerId"`
 	Name            string          `json:"name"`
 	ProtocolVersion int             `json:"protocolVersion"`

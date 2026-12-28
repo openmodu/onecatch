@@ -32,8 +32,9 @@ func (a *app) initProjects() {
 	a.project.Kind = kit.Select("").Hint("项目位置").Appearance(false).Size(32)
 	a.project.Kind.SetEntries(kit.SelectOption{Value: "local", Label: "本地目录"}, kit.SelectOption{Value: "remote", Label: "远端文件系统"})
 	a.project.Access = newAccessSelect().MenuWidth(0)
+	a.project.Access.SetEntries(kit.SelectOption{Value: "inherit", Label: "继承全局设置"}, kit.SelectOption{Value: "read-only", Label: "只读访问"}, kit.SelectOption{Value: "workspace-write", Label: "工作区访问"}, kit.SelectOption{Value: "full", Label: "完全访问"})
 	a.project.Kind.SetValue("local")
-	a.project.Access.SetValue("workspace-write")
+	a.project.Access.SetValue("inherit")
 	a.project.Auto = newFilledToggle("新任务默认创建 Worktree", false, true)
 	a.project.Menus = map[string]*kit.MenuView{}
 	a.project.MenuPinned = map[string]bool{}
@@ -58,7 +59,7 @@ func (a *app) newProject() {
 	a.projectPath, a.projectName = "", ""
 	a.project.Password = ""
 	a.project.Kind.SetValue("local")
-	a.project.Access.SetValue("workspace-write")
+	a.project.Access.SetValue("inherit")
 	a.project.Auto.SetValue(false)
 	a.projectDialog.SetTitle("添加项目")
 	a.projectDialog.SetValue(true)
@@ -78,7 +79,9 @@ func (a *app) editProject(id string) {
 	a.project.Password = ""
 	a.project.Kind.SetValue("local")
 	access := w.DefaultSandbox
-	if access == "" {
+	if w.InheritSandbox {
+		access = "inherit"
+	} else if access == "" {
 		access = "workspace-write"
 	}
 	a.project.Access.SetValue(access)
@@ -96,7 +99,7 @@ func (a *app) projectForm(cx *el.Context) el.Element {
 	p := &a.project
 	p.Kind.SetDisabled(p.Saving || p.ID != "")
 	p.Access.SetDisabled(p.Saving)
-	p.Access.SetOptionDisabled("full", !a.settings.Security.AllowFullSandbox)
+	p.Access.SetOptionDisabled("full", !a.settings.Security.AllowFullSandbox || p.Kind.Value() == "remote")
 	p.Auto.SetDisabled(p.Saving || p.Kind.Value() == "remote")
 	column := el.Div().Gap(12).Child(el.Text("设置工作目录和新任务的默认执行方式。").TextSize(13).TextColor(theme.Muted), el.Div().Bg(theme.Subtle).Rounded(8).Child(p.Kind.Render(cx)), field("project-name", "项目名称（可选）", &a.projectName).ReadOnly(p.Saving))
 	if p.Kind.Value() == "remote" {

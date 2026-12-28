@@ -695,7 +695,9 @@ func (a *client) openCompose(defaultProject string) {
 	a.harness = ""
 	if names := a.runtimes(); len(names) > 0 {
 		a.harness = names[0]
-		if a.prefs.LastHarness != "" && slices.Contains(names, a.prefs.LastHarness) {
+		if slices.Contains(names, a.host.DefaultRuntime) {
+			a.harness = a.host.DefaultRuntime
+		} else if a.prefs.LastHarness != "" && slices.Contains(names, a.prefs.LastHarness) {
 			a.harness = a.prefs.LastHarness
 		}
 	}

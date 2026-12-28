@@ -15,6 +15,8 @@ func newAccessSelect() *kit.SelectView {
 		tint, secondary := theme.Text, theme.Muted
 		icon, description := "lock", "仅查看文件，不允许修改"
 		switch item.Option.Value {
+		case "inherit":
+			icon, description = "shield-check", uiText("随全局默认权限变化")
 		case "workspace-write":
 			icon, description = "shield-check", "允许修改当前工作区内的文件"
 		case "full":

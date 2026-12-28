@@ -136,9 +136,10 @@ func (s *Service) syncSharedRuns(ctx context.Context) {
 
 // HostSnapshot contains only projects and runs shared by the selected desktop.
 type HostSnapshot struct {
-	Projects []worker.WorkspaceMapping
-	Runtimes map[string]bool
-	Runs     []RunView
+	DefaultRuntime string
+	Projects       []worker.WorkspaceMapping
+	Runtimes       map[string]bool
+	Runs           []RunView
 }
 
 // RefreshHost reports connection errors so the UI can distinguish an offline
@@ -173,6 +174,7 @@ func (s *Service) syncHost(ctx context.Context, id string) (HostSnapshot, error)
 		return host, err
 	}
 	host.Runtimes = health.Runtimes
+	host.DefaultRuntime = health.DefaultRuntime
 	sharedWorkspaces := map[string]bool{}
 	for _, mapping := range mappings {
 		if mapping.Shared {
