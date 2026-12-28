@@ -19,7 +19,7 @@ type stepChecklistItem struct {
 
 func normalizeStepStatus(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "done", "completed", "complete", "finished":
+	case "done", "completed", "complete", "finished", "passed", "succeeded", "success":
 		return "done"
 	case "in_progress", "in-progress", "inprogress", "running", "active":
 		return "in_progress"
@@ -339,6 +339,8 @@ func (a *app) liveStepsDock(cx *el.Context) el.Element {
 		)
 	if current != "" {
 		header.Child(el.Text(current).TextSize(12).TextColor(theme.Muted).MaxLines(1).Grow().W(el.Dp(0)))
+	} else if done == total && total > 0 && failed == 0 {
+		header.Child(el.Text("已全部完成").TextSize(12).TextColor(theme.Muted).MaxLines(1).Grow().W(el.Dp(0)))
 	} else {
 		header.Child(el.Div().Grow().W(el.Dp(0)))
 	}

@@ -70,6 +70,8 @@ const (
 type client struct {
 	service                 *mobile.Service
 	win                     *window.Window
+	prefsPath               string
+	prefs                   mobilePrefs
 	nearby                  []landiscovery.Candidate
 	searching               bool
 	page                    screen
@@ -99,10 +101,14 @@ type client struct {
 	toolRowOpen             map[string]bool
 	toolRowToggled          map[string]bool
 	liveStepsCollapsed      map[string]bool
+	stepsCollapsed          map[string]bool
 	fullTools               map[string]bool
 	toolDocs                map[string]*markdown.Doc
 	pressers                map[string]*longPressRecognizer
 	taps                    map[string]*reliableTapState
+	inputCtrls              map[string]*inputTouchCtrl
+	inputMenu               inputMenuState
+	inputScrub              inputScrubState
 	dismissSel              dismissTapRecognizer
 	selection               touchSelectionState
 	runMenu                 runMenuState
@@ -110,12 +116,17 @@ type client struct {
 	toast                   string
 	toastTimer              *time.Timer
 	opening                 bool
+	pendingImages           []pendingImage
+	remoteImages            map[string]*remoteImageState
+	imagePreview            imagePreviewState
 	scroll                  *kit.MessageScrollerView
 	poll                    *time.Timer
+	pollFailures            int
 	generation              uint64
 }
 
 func Run(root string) {
+	syncLocalTimezone()
 	s, err := mobile.NewService(root)
 	if err != nil {
 		log.Fatal(err)
@@ -123,15 +134,31 @@ func Run(root string) {
 	locale.Apply(locale.Chinese())
 	loadMobileFonts()
 	el.SetScrollbarDefault(el.ScrollbarHover)
-	dark := window.SystemAppearance() == window.AppearanceDark
+	prefs := loadMobilePrefs(root)
+	dark := resolveDarkTheme(prefs.Theme, window.SystemAppearance() == window.AppearanceDark)
 	applyTheme(dark)
-	a := &client{service: s, dark: dark}
+	a := &client{
+		service:           s,
+		prefsPath:         mobilePrefsPath(root),
+		prefs:             prefs,
+		dark:              dark,
+		collapsedProjects: prefs.CollapsedProjects,
+	}
 	a.devices, err = s.ListWorkers(context.Background())
 	if err != nil {
 		a.problem = "无法读取已配对的电脑"
 	}
 	if len(a.devices) > 0 {
-		a.selectHost(a.devices[0])
+		selected := a.devices[0]
+		if prefs.LastDeviceID != "" {
+			for _, d := range a.devices {
+				if d.ID == prefs.LastDeviceID {
+					selected = d
+					break
+				}
+			}
+		}
+		a.selectHost(selected)
 	}
 	a.win = window.Open(window.Options{Title: "OneCatch", Width: 390, Height: 820, Content: &mobileRoot{a, el.Root(a)}})
 	syncSystemBars(a.win, ui.canvas)
@@ -147,10 +174,18 @@ type mobileRoot struct {
 
 func (m *mobileRoot) Layout(gtx core.C) core.D {
 	a := m.client
-	if a.composePicker != composePickerNone || a.queuedEdit.open || a.runMenu.open || a.selection.active || a.page == conversation || a.page == compose || a.page == pairing && a.device.ID != "" {
+	if a.inputMenu.open || a.imagePreview.open || a.composePicker != composePickerNone || a.queuedEdit.open || a.runMenu.open || a.selection.active || a.page == conversation || a.page == compose || a.page == pairing && a.device.ID != "" {
 		if ev, ok := gtx.Event(key.Filter{Name: key.NameBack}); ok {
 			if k, ok := ev.(key.Event); ok && k.State == key.Press {
 				core.Call(gtx, func() {
+					if a.inputMenu.open {
+						a.closeInputMenu()
+						return
+					}
+					if a.imagePreview.open {
+						a.closeImagePreview()
+						return
+					}
 					if a.composePicker != composePickerNone {
 						a.composePicker = composePickerNone
 						return
@@ -217,6 +252,7 @@ func (a *client) request(work func(context.Context) (commit, error)) {
 
 func (a *client) stopPoll() {
 	a.generation++
+	a.pollFailures = 0
 	if a.poll != nil {
 		a.poll.Stop()
 		a.poll = nil
@@ -231,18 +267,23 @@ func (a *client) navigate(p screen) {
 	a.confirmStop = false
 	a.stale = false
 	a.draft = ""
+	a.pendingImages = nil
 	a.composePicker = composePickerNone
 	a.closeRunMenu()
 	a.closeQueuedEdit()
+	a.closeImagePreview()
+	a.closeInputOverlays()
 	a.selection.clear()
 	if p != conversation {
 		a.scroll = nil
 		a.run = mobile.RunView{}
 		a.messages = nil
+		a.remoteImages = nil
 		a.expanded = nil
 		a.toolRowOpen = nil
 		a.toolRowToggled = nil
 		a.liveStepsCollapsed = nil
+		a.stepsCollapsed = nil
 		a.fullTools = nil
 		a.toolDocs = nil
 		a.pressers = nil
@@ -313,6 +354,10 @@ func (a *client) selectHost(device worker.Info) {
 	a.navigate(inbox)
 	a.device = device
 	a.host = mobile.HostSnapshot{}
+	if device.ID != "" && a.prefs.LastDeviceID != device.ID {
+		a.prefs.LastDeviceID = device.ID
+		a.savePrefs()
+	}
 	a.refresh()
 }
 
@@ -334,6 +379,12 @@ func (a *client) back() {
 
 func (a *client) toggleTheme() {
 	a.dark = !a.dark
+	if a.dark {
+		a.prefs.Theme = "dark"
+	} else {
+		a.prefs.Theme = "light"
+	}
+	a.savePrefs()
 	applyTheme(a.dark)
 	syncSystemBars(a.win, ui.canvas)
 }
@@ -372,30 +423,44 @@ func (a *client) read(earlier bool) {
 
 func (a *client) show(view mobile.RunView) {
 	a.stale = false
+	a.pollFailures = 0
 	a.run = view
 	a.setMessages()
 	if a.opening {
 		a.opening = false
 		a.scroll.ScrollToEnd()
 	}
+	if a.poll != nil {
+		a.poll.Stop()
+		a.poll = nil
+	}
 	if view.Status != "running" {
 		return
 	}
-	generation, id := a.generation, view.ID
+	a.schedulePoll(view.ID, a.generation, 1500*time.Millisecond)
+}
+
+func (a *client) schedulePoll(id string, generation uint64, delay time.Duration) {
 	// Only one request in flight. An unchanged snapshot does not wake the UI.
-	a.poll = time.AfterFunc(3*time.Second, func() {
+	a.poll = time.AfterFunc(delay, func() {
 		fresh, err := a.service.GetRun(id)
 		core.UpdateIf(func() bool {
 			if generation != a.generation {
 				return false
 			}
 			if err != nil {
+				a.pollFailures++
+				if a.pollFailures < 2 {
+					a.schedulePoll(id, generation, 2*time.Second)
+					return false
+				}
 				a.stale = true
 				a.problem = "同步中断，请刷新重试"
 				return true
 			}
+			a.pollFailures = 0
 			if reflect.DeepEqual(a.run, fresh) {
-				a.poll.Reset(3 * time.Second)
+				a.schedulePoll(id, generation, 1500*time.Millisecond)
 				return false
 			}
 			a.show(fresh)
@@ -409,15 +474,20 @@ func (a *client) send() {
 		return
 	}
 	prompt := strings.TrimSpace(a.draft)
-	if prompt == "" {
-		a.problem = "请填写任务内容"
+	images := a.pendingUploadImages()
+	if prompt == "" && len(images) == 0 {
+		a.problem = "请填写任务内容或添加图片"
 		return
+	}
+	if prompt == "" && len(images) > 0 {
+		prompt = "请查看附件图片"
 	}
 	input := mobile.StartRunInput{
 		WorkerID:        a.device.ID,
 		WorkspaceID:     a.project,
 		Runtime:         a.harness,
 		Prompt:          prompt,
+		Images:          images,
 		Model:           strings.TrimSpace(a.model),
 		ReasoningEffort: strings.TrimSpace(a.reasoningEffort),
 		WorktreeMode:    strings.TrimSpace(a.worktreeMode),
@@ -428,12 +498,13 @@ func (a *client) send() {
 		run := a.run
 		if run.Status == "running" {
 			a.request(func(context.Context) (commit, error) {
-				queue, err := a.service.QueueFollowUp(run.ID, prompt)
+				queue, err := a.service.QueueFollowUp(run.ID, prompt, images...)
 				if err != nil {
 					return func() { a.stale = true }, errors.New("未能确认入队，请刷新后检查待发消息")
 				}
 				return func() {
 					a.draft = ""
+					a.pendingImages = nil
 					run.Queued = queue
 					a.show(run)
 					a.scroll.ScrollToEnd()
@@ -455,7 +526,10 @@ func (a *client) send() {
 		if err != nil {
 			return nil, errors.New("未能确认任务启动，请刷新任务列表并检查电脑上的 Agent")
 		}
-		return func() { a.open(view) }, nil
+		return func() {
+			a.pendingImages = nil
+			a.open(view)
+		}, nil
 	})
 }
 
@@ -465,6 +539,9 @@ func (a *client) openCompose(defaultProject string) {
 	a.harness = ""
 	if names := a.runtimes(); len(names) > 0 {
 		a.harness = names[0]
+		if a.prefs.LastHarness != "" && slices.Contains(names, a.prefs.LastHarness) {
+			a.harness = a.prefs.LastHarness
+		}
 	}
 	a.model = ""
 	a.reasoningEffort = ""

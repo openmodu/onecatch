@@ -18,6 +18,7 @@ import (
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
 
 	"github.com/openmodu/onecatch/internal/platform/processexec"
+	workflowuc "github.com/openmodu/onecatch/internal/usecase/workflows"
 )
 
 const (
@@ -327,20 +328,44 @@ func (a *Service) InterruptAndInsert(ctx context.Context, runID string, input In
 	return instruction, nil
 }
 
-// SteerInstruction promotes an existing queued follow-up in place, then ends
-// the active turn and resumes with that instruction first.
+// CanResumeQueuedInstruction excludes pauses that require a separate decision.
+func CanResumeQueuedInstruction(run domainworkflows.Run) bool {
+	return run.Status == domainworkflows.RunPaused && run.PauseReason == workflowuc.PauseReasonInterrupted
+}
+
+// SteerInstruction promotes one pending message, keeping its ID and attachments.
 func (a *Service) SteerInstruction(ctx context.Context, runID, instructionID string) (domainworkflows.Instruction, error) {
 	a.followUpMu.Lock()
 	defer a.followUpMu.Unlock()
-	instruction, err := a.store.Repos.Workflows.UpdateInstructionMode(ctx, strings.TrimSpace(runID), strings.TrimSpace(instructionID), true, false)
+	runID, instructionID = strings.TrimSpace(runID), strings.TrimSpace(instructionID)
+	active := a.isActive(runID)
+	if !active {
+		// Verify the previous owner before mutating queue order or recording a steer.
+		if err := a.recoverBeforeSend(ctx, runID); err != nil {
+			return domainworkflows.Instruction{}, err
+		}
+		run, err := a.store.Repos.Workflows.GetRun(ctx, runID)
+		if err != nil {
+			return domainworkflows.Instruction{}, mapError(err)
+		}
+		if !CanResumeQueuedInstruction(run) && run.Status != domainworkflows.RunCompleted {
+			return domainworkflows.Instruction{}, coded("run_invalid_state", "请先处理当前任务状态，再发送队列消息。")
+		}
+	}
+	instruction, err := a.store.Repos.Workflows.UpdateInstructionMode(ctx, runID, instructionID, true, false)
 	if err != nil {
 		return instruction, mapError(err)
 	}
-	_, _ = a.store.Repos.Workflows.AppendEvent(ctx, domainworkflows.WorkflowEvent{RunID: runID, Type: "instruction.steered", Payload: localEventPayload(map[string]any{"instructionId": instruction.ID}), At: time.Now().UTC()})
-	if err := a.interruptAndResume(ctx, runID); err != nil {
+	if active {
+		err = a.interruptAndResume(ctx, runID)
+	} else {
+		_, err = a.ResumeRun(ctx, runID, "")
+	}
+	if err != nil {
 		_, _ = a.store.Repos.Workflows.UpdateInstructionMode(context.Background(), runID, instruction.ID, false, true)
 		return instruction, err
 	}
+	_, _ = a.store.Repos.Workflows.AppendEvent(ctx, domainworkflows.WorkflowEvent{RunID: runID, Type: "instruction.steered", Payload: localEventPayload(map[string]any{"instructionId": instruction.ID}), At: time.Now().UTC()})
 	return instruction, nil
 }
 

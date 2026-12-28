@@ -11,6 +11,7 @@ import (
 	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/window"
 	"github.com/dyike/keel/ui/window/windowtest"
+	"github.com/openmodu/onecatch/internal/domain/workspaces"
 	"github.com/openmodu/onecatch/internal/service/mobile"
 	"github.com/openmodu/onecatch/internal/service/worker"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
@@ -111,7 +112,7 @@ func TestDesktopArtifactsAndApprovalStaySeparate(t *testing.T) {
 		{Kind: agentrun.KindMessage, Text: "有结果了"},
 	}}
 	rows := transcript(r)
-	if len(rows) != 3 || len(rows[0].tools) != 2 || rows[1].permission != "request" || !rows[2].assistant {
+	if len(rows) != 4 || len(rows[0].tools) != 1 || !rows[1].assistant || rows[2].permission != "request" || !rows[3].assistant {
 		t.Fatalf("unexpected group: %+v", rows)
 	}
 }
@@ -250,8 +251,19 @@ func TestAgyLiveStepsDockAndDeduplication(t *testing.T) {
 	ui.Want("检查日志")
 
 	a.run.Status = "succeeded"
+	a.run.Model = "gpt-5.4"
+	a.run.ReasoningEffort = "high"
+	a.run.Branch = "onecatch/task_agy"
+	a.run.Worktree = &workspaces.Worktree{Branch: "onecatch/task_agy", Path: "/tmp/wt/task_agy", Root: "/tmp/wt/task_agy"}
 	a.setMessages()
 	ui.WantNot("执行步骤 1/2 · 验证修复")
+	// Settled steps remain expanded by default and session header shows worktree/model/effort metadata.
+	ui.Want("onecatch/task_agy · Worktree · gpt-5.4 · 思考·高")
+	ui.Want("检查日志")
+	ui.Click("执行步骤 1/2")
+	ui.WantNot("检查日志")
+	ui.Click("执行步骤 1/2")
+	ui.Want("检查日志")
 }
 
 func TestRunMenuRenameAndDeleteFlow(t *testing.T) {
@@ -327,5 +339,119 @@ func TestProjectAndSessionActivityOrdering(t *testing.T) {
 	ordered := a.orderedProjects()
 	if len(ordered) != 2 || ordered[0].ID != "beta" || ordered[1].ID != "alpha" {
 		t.Fatalf("orderedProjects = %+v", ordered)
+	}
+}
+
+func TestRunActivityUsesLatestTimestampAndFormatsHumanStamp(t *testing.T) {
+	base := time.Date(2026, 12, 27, 21, 0, 0, 0, time.Local)
+	fin := base.Add(30 * time.Minute)
+	evAt := base.Add(45 * time.Minute)
+	qAt := base.Add(65 * time.Minute)
+	r := mobile.RunView{
+		StartedAt:  base,
+		UpdatedAt:  base.Add(10 * time.Minute),
+		FinishedAt: &fin,
+		Events:     []agentrun.Event{{Kind: agentrun.KindMessage, Text: "done", At: evAt}},
+		Queued:     []worker.QueuedInstruction{{ID: "q1", Text: "next", CreatedAt: qAt}},
+	}
+	if got := runActivity(r); !got.Equal(qAt) {
+		t.Fatalf("runActivity = %v, want %v", got, qAt)
+	}
+	now := time.Date(2026, 12, 27, 23, 20, 0, 0, time.Local)
+	if got := formatActivityStamp(qAt, now); got != "今天 22:05" {
+		t.Fatalf("today stamp = %q, want %q", got, "今天 22:05")
+	}
+	if got := formatActivityStamp(now.AddDate(0, 0, -1), now); got != "昨天 23:20" {
+		t.Fatalf("yesterday stamp = %q, want %q", got, "昨天 23:20")
+	}
+	if got := formatActivityStamp(time.Date(2026, 12, 20, 9, 5, 0, 0, time.Local), now); got != "12/20 09:05" {
+		t.Fatalf("same-year stamp = %q, want %q", got, "12/20 09:05")
+	}
+}
+
+func TestStepChecklistProgressUpdatesLiveAndSettlesPerStepScope(t *testing.T) {
+	a := &client{
+		page:   conversation,
+		device: worker.Info{ID: "mac", Name: "MacBook Pro"},
+		run: mobile.RunView{
+			ID: "r-steps", Title: "Steps", Status: "running", Runtime: "agy", WorkspaceID: "p1",
+			Prompt: "fix steps",
+			Events: []agentrun.Event{
+				{Kind: agentrun.KindToolUse, StreamID: "step1:t1", Text: `Tool {"description":"Run update_steps","steps":[{"status":"in_progress","title":"One"},{"status":"pending","title":"Two"}]}`},
+			},
+		},
+	}
+	a.scroll = kit.MessageScroller(nil, 92, a.row)
+	a.setMessages()
+
+	key, items := a.activeRunSteps()
+	done, total, current, _ := stepChecklistProgress(items)
+	if key == "" || done != 0 || total != 2 || current != "One" {
+		t.Fatalf("initial live steps = key=%q %d/%d current=%q", key, done, total, current)
+	}
+
+	// Update steps in-place to 2/2 done within the same turn.
+	a.run.Events = append(a.run.Events,
+		agentrun.Event{Kind: agentrun.KindToolUse, StreamID: "step1:t2", Text: `Tool {"description":"Run update_steps","steps":[{"status":"done","title":"One"},{"status":"done","title":"Two"}]}`},
+	)
+	a.setMessages()
+	_, items = a.activeRunSteps()
+	done, total, current, _ = stepChecklistProgress(items)
+	if done != 2 || total != 2 || current != "" {
+		t.Fatalf("updated live steps = %d/%d current=%q, want 2/2", done, total, current)
+	}
+
+	// Once the final assistant reply arrives, live dock releases and settled card remains inline.
+	a.run.Events = append(a.run.Events,
+		agentrun.Event{Kind: agentrun.KindMessage, StreamID: "step1:m1", Text: "全部完成了"},
+	)
+	a.setMessages()
+	if dockKey, dockItems := a.activeRunSteps(); dockKey != "" || len(dockItems) != 0 {
+		t.Fatalf("expected live dock cleared after final reply, got %q (%d)", dockKey, len(dockItems))
+	}
+
+	// A subsequent step scope (step2) must not wipe out step1's completed checklist.
+	a.run.Events = append(a.run.Events,
+		agentrun.Event{Kind: agentrun.KindToolUse, StreamID: "step2:t1", Text: `Tool {"description":"Run update_steps","steps":[{"status":"in_progress","title":"Next"}]}`},
+	)
+	a.setMessages()
+	stepCards := 0
+	for _, m := range a.messages {
+		if len(m.steps) > 0 {
+			stepCards++
+		}
+	}
+	if stepCards != 2 {
+		t.Fatalf("expected both step1 and step2 checklists preserved, got %d", stepCards)
+	}
+}
+
+func TestMobilePrefsPersistAndRestore(t *testing.T) {
+	dir := t.TempDir()
+	a := &client{
+		prefsPath:         mobilePrefsPath(dir),
+		dark:              false,
+		collapsedProjects: map[string]bool{"proj-a": true},
+	}
+	a.toggleTheme()
+	a.prefs.LastDeviceID = "mac-2"
+	a.prefs.LastHarness = "claude"
+	a.savePrefs()
+
+	loaded := loadMobilePrefs(dir)
+	if loaded.Theme != "dark" || !resolveDarkTheme(loaded.Theme, false) {
+		t.Fatalf("restored theme = %q, want dark", loaded.Theme)
+	}
+	if loaded.LastDeviceID != "mac-2" || loaded.LastHarness != "claude" {
+		t.Fatalf("restored prefs = %+v", loaded)
+	}
+	if !loaded.CollapsedProjects["proj-a"] {
+		t.Fatalf("restored collapsedProjects = %+v", loaded.CollapsedProjects)
+	}
+	if resolveDarkTheme("light", true) {
+		t.Fatal("explicit light preference must override dark system appearance")
+	}
+	if !resolveDarkTheme("", true) || resolveDarkTheme("", false) {
+		t.Fatal("empty preference must follow system appearance")
 	}
 }

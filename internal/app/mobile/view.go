@@ -122,12 +122,21 @@ func spinningIconButton(cx *el.Context, name, label string, spinning bool, fn fu
 	return btn
 }
 
-func styledInput(id, name, placeholder string, bind *string, readOnly bool) *el.InputEl {
-	return el.Input().
+func (a *client) styledInput(cx *el.Context, id, name, placeholder string, bind *string, readOnly bool) *el.InputEl {
+	inp := el.Input().
 		ID(id).Name(name).Bind(bind).ReadOnly(readOnly).Placeholder(placeholder).
 		TextSize(bodySize).TextColor(ui.ink).
 		H(el.Dp(48)).Px(14).Rounded(12).Bg(ui.canvas).Border(1, ui.border).
 		FocusStyle(func(s *el.Style) { s.BorderColor(ui.accent).Bg(ui.surface) })
+	return a.attachInputTouch(cx, inp, inputTouchConfig{
+		id:         id,
+		multiline:  false,
+		readOnly:   readOnly,
+		padLeftDp:  14,
+		padRightDp: 14,
+		padTopDp:   12,
+		fontSizeSp: bodySize,
+	})
 }
 
 func (a *client) errorBanner(cx *el.Context) el.Element {
@@ -181,6 +190,21 @@ func (a *client) Render(cx *el.Context) el.Element {
 	if a.queuedEdit.open {
 		root.Child(a.renderQueuedEditSheet(cx))
 	}
+	if a.imagePreview.open {
+		if ov := a.renderImagePreviewOverlay(cx); ov != nil {
+			root.Child(ov)
+		}
+	}
+	if a.inputScrub.active {
+		if ov := a.renderInputScrubOverlay(cx); ov != nil {
+			root.Child(ov)
+		}
+	}
+	if a.inputMenu.open {
+		if ov := a.renderInputMenuOverlay(cx); ov != nil {
+			root.Child(ov)
+		}
+	}
 	if a.toast != "" {
 		root.Child(
 			el.Div().Absolute().Left(0).Right(0).Bottom(84).Items(el.Center).Child(
@@ -212,13 +236,75 @@ func (a *client) renderRunMenu(cx *el.Context) el.Element {
 	r := a.runMenu.run
 	switch a.runMenu.mode {
 	case runMenuActions:
-		sheet.Child(
-			el.Div().Gap(4).Pb(2).Child(
-				el.Text(title(r)).Bold().TextSize(taskTitleSize).MaxLines(2).TextColor(ui.ink),
-				el.Text(a.projectName(r.WorkspaceID)+" · "+agentName(string(r.Runtime))).TextSize(captionSize).TextColor(ui.muted),
-			),
-			rule(),
+		subParts := []string{a.projectName(r.WorkspaceID), agentName(string(r.Runtime))}
+		if m := strings.TrimSpace(r.Model); m != "" {
+			subParts = append(subParts, m)
+		}
+		if e := strings.TrimSpace(r.ReasoningEffort); e != "" {
+			subParts = append(subParts, "思考 · "+effortDisplayLabel(e))
+		}
+		headerCol := el.Div().Gap(4).Pb(2).Child(
+			el.Text(title(r)).Bold().TextSize(taskTitleSize).MaxLines(2).TextColor(ui.ink),
+			el.Text(strings.Join(subParts, " · ")).TextSize(captionSize).TextColor(ui.muted),
 		)
+		sheet.Child(headerCol)
+
+		// Structured copyable workspace / branch / worktree context card.
+		branch := strings.TrimSpace(r.Branch)
+		wtPath := ""
+		isWorktree := false
+		if r.Worktree != nil {
+			if branch == "" {
+				branch = strings.TrimSpace(r.Worktree.Branch)
+			}
+			if !r.Worktree.Main {
+				isWorktree = true
+				wtPath = strings.TrimSpace(r.Worktree.Path)
+			}
+		}
+		if branch != "" || wtPath != "" {
+			infoRow := func(iconName, label, value, copyVal string, accent bool) el.Element {
+				iconClr := ui.muted
+				valClr := ui.ink
+				if accent {
+					iconClr = ui.accentInk
+				}
+				rEl := row().Gap(8).Px(12).Py(9).Child(
+					assets.Lucide(cx, iconName, 14, iconClr),
+					el.Text(label).TextSize(microSize).TextColor(ui.muted).NoShrink(),
+					el.Text(value).Mono().TextSize(microSize).TextColor(valClr).MaxLines(1).Grow().W(el.Dp(0)),
+				)
+				if copyVal != "" {
+					cv, lb := copyVal, label
+					rEl.Child(assets.Lucide(cx, "copy", 13, ui.faint))
+					rEl.Active(func(s *el.Style) { s.Bg(ui.subtle) }).OnClick(func() {
+						el.WriteClipboard(cv)
+						a.showToast("已复制" + lb)
+					})
+				}
+				return rEl
+			}
+			infoCard := el.Div().Rounded(12).Bg(ui.canvas).Border(1, ui.seam)
+			first := true
+			if branch != "" {
+				branchIcon := "git-branch"
+				branchLabel := "分支"
+				if isWorktree {
+					branchIcon = "git-fork"
+					branchLabel = "Worktree"
+				}
+				infoCard.Child(infoRow(branchIcon, branchLabel, branch, branch, isWorktree))
+				first = false
+			}
+			if wtPath != "" {
+				if !first {
+					infoCard.Child(rule())
+				}
+				infoCard.Child(infoRow("folder", "目录", shortenPathForMobile(wtPath), wtPath, false))
+			}
+			sheet.Child(infoCard)
+		}
+		sheet.Child(rule())
 		menuRow := func(iconName, label string, fg color.NRGBA, sub string, disabled bool, fn func()) el.Element {
 			item := row().Name(label).Gap(12).MinH(el.Dp(48)).Px(12).Rounded(12).
 				Child(
@@ -262,7 +348,7 @@ func (a *client) renderRunMenu(cx *el.Context) el.Element {
 		a.attachReliableTap(cx, "rename-save", saveRenameBtn, a.busy || strings.TrimSpace(a.runMenu.titleDraft) == "", a.renameConversation)
 		sheet.Child(
 			el.Text("编辑会话标题").Bold().TextSize(navTitleSize).TextColor(ui.ink),
-			styledInput("rename-title", "会话标题", "输入新的会话标题", &a.runMenu.titleDraft, a.busy).
+			a.styledInput(cx, "rename-title", "会话标题", "输入新的会话标题", &a.runMenu.titleDraft, a.busy).
 				OnSubmit(func(string) { a.renameConversation() }),
 			row().Gap(10).Child(
 				secondaryButton("取消", func() { a.runMenu.mode = runMenuActions }).Grow().W(el.Dp(0)),
@@ -321,19 +407,30 @@ func (a *client) renderQueuedEditSheet(cx *el.Context) el.Element {
 
 	saveQueuedBtn := primaryButton("保存修改", nil, !ready).MinH(el.Dp(44)).Grow().W(el.Dp(0))
 	a.attachReliableTap(cx, "queued-save", saveQueuedBtn, !ready, a.saveQueuedEdit)
+	queuedID := "edit-queued-" + a.queuedEdit.id
+	queuedArea := el.TextArea().
+		ID(queuedID).Name("待发送消息内容").
+		Bind(&a.queuedEdit.draft).ReadOnly(a.busy).
+		Placeholder("输入要发送给 Agent 的追加指令…").
+		TextSize(bodySize).TextColor(ui.ink).
+		H(el.Dp(textAreaH)).P(12).Rounded(12).Bg(ui.canvas).Border(1, ui.border).
+		FocusStyle(func(s *el.Style) { s.BorderColor(ui.accent).Bg(ui.surface) })
+	a.attachInputTouch(cx, queuedArea, inputTouchConfig{
+		id:         queuedID,
+		multiline:  true,
+		readOnly:   a.busy,
+		padLeftDp:  12,
+		padRightDp: 12,
+		padTopDp:   12,
+		fontSizeSp: bodySize,
+	})
 	sheet := el.Div().Bg(ui.surface).RoundedCorners(22, 22, 0, 0).Border(1, ui.seam).Px(18).Pt(10).Pb(16).Gap(12).Child(
 		el.Div().Items(el.Center).Child(el.Div().W(el.Dp(36)).H(el.Dp(4)).Rounded(2).Bg(ui.border)),
 		row().Gap(8).Child(
 			assets.Lucide(cx, "clock", 17, ui.accentInk),
 			el.Text("编辑待发送消息").Bold().TextSize(navTitleSize).TextColor(ui.ink).Grow(),
 		),
-		el.TextArea().
-			ID("edit-queued-"+a.queuedEdit.id).Name("待发送消息内容").
-			Bind(&a.queuedEdit.draft).ReadOnly(a.busy).
-			Placeholder("输入要发送给 Agent 的追加指令…").
-			TextSize(bodySize).TextColor(ui.ink).
-			H(el.Dp(textAreaH)).P(12).Rounded(12).Bg(ui.canvas).Border(1, ui.border).
-			FocusStyle(func(s *el.Style) { s.BorderColor(ui.accent).Bg(ui.surface) }),
+		queuedArea,
 		row().Gap(8).Child(
 			removeBtn,
 			secondaryButton("取消", a.closeQueuedEdit).MinH(el.Dp(44)).Px(14),
@@ -489,7 +586,7 @@ func (a *client) renderPair(cx *el.Context, root *el.DivEl) {
 	}
 	addSection.Child(discoverCard)
 
-	codeInput := styledInput("code", "一次性配对码", "输入 8 位配对码", &a.code, a.busy).OnSubmit(func(string) { a.pair() })
+	codeInput := a.styledInput(cx, "code", "一次性配对码", "输入 8 位配对码", &a.code, a.busy).OnSubmit(func(string) { a.pair() })
 	if strings.TrimSpace(a.code) != "" {
 		codeInput.Mono()
 	}
@@ -497,7 +594,7 @@ func (a *client) renderPair(cx *el.Context, root *el.DivEl) {
 		el.Text("手动配对").Bold().TextSize(taskTitleSize).TextColor(ui.ink),
 		el.Div().Gap(6).Child(
 			el.Text("电脑地址").TextSize(subSize).Medium().TextColor(ui.muted),
-			styledInput("address", "电脑地址", "192.168.1.10:9232", &a.address, a.busy).Mono(),
+			a.styledInput(cx, "address", "电脑地址", "192.168.1.10:9232", &a.address, a.busy).Mono(),
 		),
 		el.Div().Gap(6).Child(
 			el.Text("一次性配对码").TextSize(subSize).Medium().TextColor(ui.muted),
@@ -560,13 +657,46 @@ func (a *client) projectName(id string) string {
 }
 
 func runActivity(r mobile.RunView) time.Time {
-	if !r.UpdatedAt.IsZero() {
-		return r.UpdatedAt
+	best := r.StartedAt
+	if r.UpdatedAt.After(best) {
+		best = r.UpdatedAt
 	}
-	if r.FinishedAt != nil && !r.FinishedAt.IsZero() {
-		return *r.FinishedAt
+	if r.FinishedAt != nil && r.FinishedAt.After(best) {
+		best = *r.FinishedAt
 	}
-	return r.StartedAt
+	for _, e := range r.Events {
+		if e.At.After(best) {
+			best = e.At
+		}
+	}
+	for _, q := range r.Queued {
+		if q.CreatedAt.After(best) {
+			best = q.CreatedAt
+		}
+	}
+	return best
+}
+
+func formatActivityStamp(at, now time.Time) string {
+	if at.IsZero() {
+		return ""
+	}
+	local := at.Local()
+	nowLocal := now.Local()
+	ly, lm, ld := local.Date()
+	ny, nm, nd := nowLocal.Date()
+	if ly == ny && lm == nm && ld == nd {
+		return "今天 " + local.Format("15:04")
+	}
+	yesterday := nowLocal.AddDate(0, 0, -1)
+	yy, ym, yd := yesterday.Date()
+	if ly == yy && lm == ym && ld == yd {
+		return "昨天 " + local.Format("15:04")
+	}
+	if ly == ny {
+		return local.Format("01/02 15:04")
+	}
+	return local.Format("2006/01/02")
 }
 
 func compareRunActivityDesc(a, b mobile.RunView) int {
@@ -694,6 +824,7 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 					a.collapsedProjects = map[string]bool{}
 				}
 				a.collapsedProjects[g.id] = !a.collapsedProjects[g.id]
+				a.savePrefs()
 			}).
 			Child(
 				assets.Lucide(cx, "folder", 14, ui.muted),
@@ -708,7 +839,7 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 		if !collapsed {
 			for _, r := range g.runs {
 				r := r
-				stamp := runActivity(r).Local().Format("01/02 15:04")
+				stamp := formatActivityStamp(runActivity(r), time.Now())
 				borderColor := ui.seam
 				if r.Status == "running" {
 					borderColor = ui.accentBorder

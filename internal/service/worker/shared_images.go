@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -23,6 +24,11 @@ func (s *Server) sharedImage(w http.ResponseWriter, r *http.Request) {
 	}
 	data, mimeType, err := images.ReadImage(r.Context(), r.PathValue("runID"), r.URL.Query().Get("path"))
 	if err != nil {
+		var remoteErr RemoteError
+		if errors.As(err, &remoteErr) && remoteErr.Code != "" {
+			writeError(w, http.StatusNotFound, remoteErr.Code, remoteErr.Message)
+			return
+		}
 		writeError(w, http.StatusNotFound, "image_unavailable", "image is unavailable in this conversation")
 		return
 	}

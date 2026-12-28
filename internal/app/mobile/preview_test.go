@@ -83,6 +83,10 @@ func TestPreview(t *testing.T) {
 	a.scroll = kit.MessageScroller(nil, 96, a.row)
 	a.run = a.host.Runs[0]
 	a.run.Status = "succeeded"
+	a.run.Model = "gpt-5.4"
+	a.run.ReasoningEffort = "high"
+	a.run.Branch = "onecatch/mobile-redesign"
+	a.run.Worktree = &workspaces.Worktree{Branch: "onecatch/mobile-redesign", Path: "/Users/demo/.onecatch/worktrees/onecatch/task_1", Root: "/Users/demo/.onecatch/worktrees/onecatch/task_1"}
 	a.run.Prompt = "切换到另一个项目再切回来，对话就消失了。请帮我找一下原因。"
 	t0 := time.Date(2026, 12, 27, 15, 28, 0, 0, time.Local)
 	a.run.Events = []agentrun.Event{

@@ -224,3 +224,82 @@ func TestSubmitRunMessageAfterDesktopCrash(t *testing.T) {
 	}
 	t.Fatal("recovered turn did not finish")
 }
+
+func TestSteerInstructionAfterDesktopCrash(t *testing.T) {
+	ctx := t.Context()
+	engine := &fifoEngine{started: make(chan agentrun.Request, 4), release: make(chan struct{})}
+	a, store := newLocalTestApp(t, engine)
+	ws, err := a.AddWorkspace(ctx, AddWorkspaceInput{Path: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := a.CreateTask(ctx, CreateTaskInput{WorkspaceID: ws.ID, WorkflowID: directAgentWorkflowID, Title: "recover queue", Prompt: "initial", WorktreeMode: "project"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := a.orchestrator.StartTask(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound, err := a.resolveTaskWorkspace(ctx, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var selected string
+	for _, text := range []string{"first pending", "selected pending", "last pending"} {
+		item, err := a.QueueFollowUp(ctx, run.ID, InstructionInput{Content: text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if text == "selected pending" {
+			selected = item.ID
+		}
+	}
+	release, err := workspacelock.New(store.Data.Paths.Locks).Acquire(ctx, bound.LockID, bound.Path, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.SteerInstruction(ctx, run.ID, selected); err == nil {
+		t.Fatal("stole live run")
+	}
+	before, err := a.GetRunDetail(ctx, run.ID)
+	if err != nil || before.Run.Status != workflows.RunRunning || len(before.Instructions) != 3 {
+		t.Fatal("changed live run", err)
+	}
+	for _, event := range before.Events {
+		if event.Type == "instruction.steered" {
+			t.Fatal("recorded a failed steer")
+		}
+	}
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	lock := workspacelock.Metadata{WorkspaceID: bound.LockID, WorkspacePath: bound.Path, RunID: run.ID, PID: 2147483647}
+	if err := localfile.WriteJSONAtomic(filepath.Join(store.Data.Paths.Locks, bound.LockID+".lock"), lock); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.SteerInstruction(ctx, run.ID, selected); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case req := <-engine.started:
+		if !strings.Contains(req.Prompt, "selected pending") || strings.Contains(req.Prompt, "first pending") || strings.Contains(req.Prompt, "last pending") {
+			t.Fatal("wrong instruction claimed")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no resumed turn")
+	}
+	items, err := store.Repos.Workflows.ListInstructions(ctx, run.ID)
+	if err != nil || len(items) != 3 {
+		t.Fatalf("queue: %v %v", items, err)
+	}
+	for _, item := range items {
+		if item.ID == selected {
+			if item.Status != workflows.InstructionApplied {
+				t.Fatal("not applied")
+			}
+		} else if !item.FollowUp || item.Status != workflows.InstructionPending {
+			t.Fatal("unselected message changed")
+		}
+	}
+}

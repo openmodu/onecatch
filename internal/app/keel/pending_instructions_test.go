@@ -159,6 +159,23 @@ func TestPendingInstructionDeleteThroughNativeControlKeepsDraft(t *testing.T) {
 	if _, ok := find(router.AppendSemantics(nil), "调整方向"); !ok {
 		t.Fatal("running follow-up omitted steering control")
 	}
+	a.detail.Active = false
+	for _, status := range []domainworkflows.RunStatus{domainworkflows.RunRunning, domainworkflows.RunPaused} {
+		a.detail.Run.Status = status
+		if status == domainworkflows.RunPaused {
+			a.detail.Run.PauseReason = "interrupted"
+		}
+		frame()
+		if _, ok := find(router.AppendSemantics(nil), "恢复并发送"); !ok {
+			t.Fatalf("missing recovery action for %s", status)
+		}
+		if _, ok := find(router.AppendSemantics(nil), "调整方向"); ok {
+			t.Fatal("inactive run offered steering")
+		}
+	}
+	a.detail.Active = true
+	a.detail.Run = run
+	frame()
 	box, ok := find(router.AppendSemantics(nil), "删除后续消息")
 	if !ok {
 		t.Fatal("pending message omitted delete control")

@@ -13,6 +13,7 @@ import (
 func (s *Service) cacheSharedRun(config worker.Config, view RunView) {
 	view.WorkerID = config.ID
 	view.Shared = true
+	view.UpdatedAt = runActivityTime(view)
 	s.mu.Lock()
 	previous := s.runs[view.ID]
 	s.runs[view.ID] = &runState{config: config, view: copyRunView(view), window: view.EventsOffset, cachedAt: time.Now()}
@@ -42,9 +43,13 @@ func (s *Service) RenameConversation(ctx context.Context, conversationID, title 
 		}
 	}
 	s.mu.Lock()
+	now := time.Now().UTC()
 	for _, id := range runs {
 		if state := s.runs[id]; state != nil {
 			state.view.Title = title
+			if now.After(state.view.UpdatedAt) {
+				state.view.UpdatedAt = now
+			}
 		}
 	}
 	_ = s.persistRunsLocked()
@@ -224,11 +229,18 @@ func (s *Service) syncHost(ctx context.Context, id string) (HostSnapshot, error)
 			view.Events = previous.view.Events
 			view.EventsOffset, view.EventsTotal = previous.view.EventsOffset, previous.view.EventsTotal
 			view.Result = previous.view.Result
+			view.UpdatedAt = runActivityTime(view)
+			if prevAct := runActivityTime(previous.view); prevAct.After(view.UpdatedAt) {
+				view.UpdatedAt = prevAct
+			}
 			state.view = view
 			state.window, state.cachedAt = previous.window, previous.cachedAt
 			if sameRunMetadata(previous.view, view) {
 				continue
 			}
+		} else {
+			view.UpdatedAt = runActivityTime(view)
+			state.view = view
 		}
 		s.runs[view.ID] = state
 		changed = true
@@ -259,9 +271,13 @@ func (s *Service) sweepStaleRunsLocked(workerID string, found map[string]bool, l
 }
 
 func sameRunMetadata(left, right RunView) bool {
+	sameWT := (left.Worktree == nil && right.Worktree == nil) ||
+		(left.Worktree != nil && right.Worktree != nil && *left.Worktree == *right.Worktree)
 	return left.ID == right.ID && left.ConversationID == right.ConversationID && left.WorkerID == right.WorkerID &&
-		slices.Equal(left.Attachments, right.Attachments) && left.WorkspaceID == right.WorkspaceID && left.Runtime == right.Runtime && left.Prompt == right.Prompt &&
-		left.Title == right.Title && left.TurnCount == right.TurnCount && left.Status == right.Status && left.Shared == right.Shared && left.Error == right.Error &&
+		slices.Equal(left.Attachments, right.Attachments) && left.WorkspaceID == right.WorkspaceID && left.Runtime == right.Runtime &&
+		left.Model == right.Model && left.ReasoningEffort == right.ReasoningEffort && left.Branch == right.Branch && sameWT &&
+		left.Prompt == right.Prompt && left.Title == right.Title && left.TurnCount == right.TurnCount && left.Status == right.Status &&
+		left.Shared == right.Shared && left.Error == right.Error &&
 		left.UpdatedAt.Equal(right.UpdatedAt) && left.StartedAt.Equal(right.StartedAt) && sameOptionalTime(left.FinishedAt, right.FinishedAt)
 }
 

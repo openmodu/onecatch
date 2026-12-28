@@ -3,6 +3,9 @@ package desktop
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -58,12 +61,30 @@ func (h *hostedRuns) List(ctx context.Context, cursor string) (worker.SharedRunP
 	}
 	result := worker.SharedRunPage{Items: []worker.SharedRun{}, NextCursor: page.NextCursor}
 	for _, run := range page.Items {
-		view := hostedRunView(run, tasks[run.TaskID], h.app.isActive(run.ID))
+		active := h.app.isActive(run.ID)
+		view := hostedRunView(run, tasks[run.TaskID], active)
 		steps, err := h.app.store.Repos.Workflows.ListStepRuns(ctx, run.ID)
 		if err != nil {
 			return worker.SharedRunPage{}, err
 		}
 		view.TurnCount = len(steps)
+		for _, step := range steps {
+			view.UpdatedAt = maxTime(view.UpdatedAt, step.StartedAt, step.FinishedAt)
+			if view.Model == "" && strings.TrimSpace(step.Model) != "" {
+				view.Model = strings.TrimSpace(step.Model)
+			}
+		}
+		if instructions, ierr := h.app.store.Repos.Workflows.ListInstructions(ctx, run.ID); ierr == nil {
+			view.Queued = pendingInstructions(instructions)
+			for _, ins := range instructions {
+				view.UpdatedAt = maxTime(view.UpdatedAt, ins.CreatedAt, ins.AppliedAt)
+			}
+		}
+		if active {
+			for _, frame := range h.app.GetRunStreamSnapshot(run.ID) {
+				view.UpdatedAt = maxTime(view.UpdatedAt, frame.At)
+			}
+		}
 		if view.Runtime == "" {
 			definition, err := h.app.store.Repos.Workflows.GetRunDefinition(ctx, run.ID)
 			if err != nil {
@@ -80,6 +101,16 @@ func (h *hostedRuns) List(ctx context.Context, cursor string) (worker.SharedRunP
 	return result, nil
 }
 
+func maxTime(times ...time.Time) time.Time {
+	var best time.Time
+	for _, t := range times {
+		if t.After(best) {
+			best = t
+		}
+	}
+	return best
+}
+
 func hostedRunView(run domainworkflows.Run, task domaintasks.Task, active bool) worker.SharedRun {
 	status := string(run.Status)
 	if active || run.Status == domainworkflows.RunReady {
@@ -87,9 +118,16 @@ func hostedRunView(run domainworkflows.Run, task domaintasks.Task, active bool) 
 	} else if run.Status == domainworkflows.RunCompleted {
 		status = "succeeded"
 	}
+	updatedAt := maxTime(run.UpdatedAt, run.CompletedAt, task.UpdatedAt, run.StartedAt)
 	view := worker.SharedRun{ID: run.ID, ConversationID: task.ID, WorkerID: hostWorkerID(), WorkspaceID: task.WorkspaceID,
-		Runtime: agentrun.Runtime(task.Harness), Prompt: task.Prompt, Title: task.Title, Attachments: task.Attachments,
-		Status: status, Shared: true, UpdatedAt: run.UpdatedAt, StartedAt: run.StartedAt, Error: run.LastError}
+		Runtime: agentrun.Runtime(task.Harness), Model: strings.TrimSpace(task.Model), ReasoningEffort: strings.TrimSpace(task.ReasoningEffort),
+		Prompt: task.Prompt, Title: task.Title, Attachments: task.Attachments,
+		Status: status, Shared: true, UpdatedAt: updatedAt, StartedAt: run.StartedAt, Error: run.LastError}
+	if task.Worktree != nil {
+		wt := *task.Worktree
+		view.Worktree = &wt
+		view.Branch = strings.TrimSpace(wt.Branch)
+	}
 	if !active && !run.CompletedAt.IsZero() {
 		at := run.CompletedAt
 		view.FinishedAt = &at
@@ -108,11 +146,22 @@ func (h *hostedRuns) Get(ctx context.Context, id string, window worker.Transcrip
 	view := hostedRunView(detail.Run, detail.Task, detail.Active)
 	view.TurnCount = len(detail.StepRuns)
 	view.Queued = pendingInstructions(detail.Instructions)
-	if view.Runtime == "" {
-		for _, step := range detail.Workflow.Steps {
-			if step.ID == detail.Run.CurrentStepID {
+	for _, step := range detail.Workflow.Steps {
+		if step.ID == detail.Run.CurrentStepID || len(detail.Workflow.Steps) == 1 {
+			if view.Runtime == "" {
 				view.Runtime = agentrun.Runtime(step.Runtime)
 			}
+			if view.Model == "" && strings.TrimSpace(step.Model) != "" {
+				view.Model = strings.TrimSpace(step.Model)
+			}
+			if view.ReasoningEffort == "" && strings.TrimSpace(step.ReasoningEffort) != "" {
+				view.ReasoningEffort = strings.TrimSpace(step.ReasoningEffort)
+			}
+		}
+	}
+	if view.Branch == "" {
+		if snap, err := h.app.GitStatus(ctx, detail.Task.WorkspaceID); err == nil && snap.IsRepo {
+			view.Branch = strings.TrimSpace(snap.Branch)
 		}
 	}
 	transcript, err := h.app.GetRunTranscript(ctx, id)
@@ -141,7 +190,7 @@ func (h *hostedRuns) Get(ctx context.Context, id string, window worker.Transcrip
 	// Include live snapshots that have not reached the durable event log yet.
 	for _, frame := range h.app.GetRunStreamSnapshot(id) {
 		key := frame.StepRunID + ":" + frame.StreamID
-		event := agentrun.Event{Kind: frame.Kind, StreamID: key, Phase: frame.Phase, Text: frame.Text, At: frame.At, Failed: frame.Failed}
+		event := agentrun.Event{Kind: frame.Kind, StreamID: key, Phase: frame.Phase, Revision: frame.Revision, Text: frame.Text, At: frame.At, Failed: frame.Failed}
 		if index, ok := indexes[key+":"+string(frame.Kind)]; ok {
 			if frame.Revision > view.Events[index].Revision {
 				view.Events[index] = event
@@ -182,6 +231,18 @@ func (h *hostedRuns) Get(ctx context.Context, id string, window worker.Transcrip
 		view.Events = append(view.Events, agentrun.Event{Kind: "user_message", Text: item.Content, Attachments: item.Attachments, At: at})
 	}
 	sort.SliceStable(view.Events, func(i, j int) bool { return view.Events[i].At.Before(view.Events[j].At) })
+	for _, step := range detail.StepRuns {
+		view.UpdatedAt = maxTime(view.UpdatedAt, step.StartedAt, step.FinishedAt)
+		if view.Model == "" && strings.TrimSpace(step.Model) != "" {
+			view.Model = strings.TrimSpace(step.Model)
+		}
+	}
+	for _, ins := range detail.Instructions {
+		view.UpdatedAt = maxTime(view.UpdatedAt, ins.CreatedAt, ins.AppliedAt)
+	}
+	for _, ev := range view.Events {
+		view.UpdatedAt = maxTime(view.UpdatedAt, ev.At)
+	}
 	// Opening a conversation on the phone ships the newest page rather than
 	// years of history: every entry costs a JSON round trip through the
 	// WebView bridge and a mounted component. Offsets count from the start of
@@ -205,16 +266,72 @@ func (h *hostedRuns) Get(ctx context.Context, id string, window worker.Transcrip
 	return view, nil
 }
 
+func (h *hostedRuns) stageUploadedImages(images []worker.UploadedImage) ([]string, func(), error) {
+	if len(images) == 0 {
+		return nil, func() {}, nil
+	}
+	if len(images) > maxAttachmentCount {
+		return nil, func() {}, coded("attachment_limit", "too many images attached")
+	}
+	dir, err := os.MkdirTemp("", "onecatch-mobile-img-*")
+	if err != nil {
+		return nil, func() {}, err
+	}
+	cleanup := func() { _ = os.RemoveAll(dir) }
+	paths := make([]string, 0, len(images))
+	for i, img := range images {
+		if len(img.Data) == 0 || len(img.Data) > worker.MaxSharedImageBytes {
+			cleanup()
+			return nil, func() {}, coded("image_invalid", "uploaded image is empty or exceeds size limit")
+		}
+		detected := http.DetectContentType(img.Data)
+		if !worker.IsPreviewImage(detected) {
+			cleanup()
+			return nil, func() {}, coded("image_invalid", "uploaded file must be a supported image (PNG, JPEG, WEBP or GIF)")
+		}
+		ext := ".png"
+		switch detected {
+		case "image/jpeg":
+			ext = ".jpg"
+		case "image/webp":
+			ext = ".webp"
+		case "image/gif":
+			ext = ".gif"
+		}
+		name := safeAttachmentName(strings.TrimSpace(img.Name))
+		if name == "" || name == "attachment" {
+			name = "image-" + string(rune('1'+i%9)) + ext
+		} else if filepath.Ext(name) == "" {
+			name += ext
+		}
+		dest := filepath.Join(dir, name)
+		if err := os.WriteFile(dest, img.Data, 0o600); err != nil {
+			cleanup()
+			return nil, func() {}, err
+		}
+		paths = append(paths, dest)
+	}
+	return paths, cleanup, nil
+}
+
 func (h *hostedRuns) Start(ctx context.Context, input worker.SharedRunInput) (worker.SharedRun, error) {
 	input.WorkspaceID = strings.TrimSpace(input.WorkspaceID)
 	input.Prompt = strings.TrimSpace(input.Prompt)
 	input.ConversationID = strings.TrimSpace(input.ConversationID)
-	if input.Prompt == "" || !agentrun.Runtime(input.Runtime).Valid() {
+	if input.Prompt == "" && len(input.Images) > 0 {
+		input.Prompt = "请查看附件图片"
+	}
+	if (input.Prompt == "" && len(input.Images) == 0) || !agentrun.Runtime(input.Runtime).Valid() {
 		return worker.SharedRun{}, coded("task_invalid", "a prompt and valid runtime are required")
 	}
 	if err := h.workspace(ctx, input.WorkspaceID); err != nil {
 		return worker.SharedRun{}, err
 	}
+	attachmentPaths, cleanup, err := h.stageUploadedImages(input.Images)
+	if err != nil {
+		return worker.SharedRun{}, err
+	}
+	defer cleanup()
 	if input.ConversationID != "" {
 		task, err := h.app.store.Repos.Tasks.GetTask(ctx, input.ConversationID)
 		if err != nil || task.WorkspaceID != input.WorkspaceID {
@@ -228,6 +345,15 @@ func (h *hostedRuns) Start(ctx context.Context, input worker.SharedRunInput) (wo
 			return worker.SharedRun{}, coded("run_not_found", "conversation has no run")
 		}
 		sort.Slice(runs, func(i, j int) bool { return runs[i].StartedAt.After(runs[j].StartedAt) })
+		if len(attachmentPaths) > 0 {
+			if _, err := h.app.SubmitRunMessage(ctx, runs[0].ID, RunMessageInput{
+				Resume:          ResumeRunInput{Instruction: input.Prompt, Harness: input.Runtime, Model: input.Model, ReasoningEffort: input.ReasoningEffort, ServiceTier: input.ServiceTier},
+				AttachmentPaths: attachmentPaths,
+			}); err != nil {
+				return worker.SharedRun{}, err
+			}
+			return h.Get(ctx, runs[0].ID, worker.TranscriptWindow{})
+		}
 		run, err := h.app.ResumeRunConfigured(ctx, runs[0].ID, ResumeRunInput{Instruction: input.Prompt, Harness: input.Runtime, Model: input.Model, ReasoningEffort: input.ReasoningEffort, ServiceTier: input.ServiceTier})
 		if err != nil {
 			return worker.SharedRun{}, err
@@ -247,7 +373,7 @@ func (h *hostedRuns) Start(ctx context.Context, input worker.SharedRunInput) (wo
 	task, err := h.app.CreateTask(ctx, CreateTaskInput{WorkspaceID: input.WorkspaceID, Title: taskTitleFromPrompt(input.Prompt, "新建任务"), Prompt: input.Prompt,
 		WorkflowID: directAgentWorkflowID, Sandbox: string(agentrun.SandboxWorkspaceWrite), Harness: input.Runtime,
 		Model: input.Model, ReasoningEffort: input.ReasoningEffort, ServiceTier: input.ServiceTier,
-		WorktreeMode: input.WorktreeMode, WorktreeID: input.WorktreeID})
+		WorktreeMode: input.WorktreeMode, WorktreeID: input.WorktreeID, AttachmentPaths: attachmentPaths})
 	if err != nil {
 		return worker.SharedRun{}, err
 	}
@@ -416,14 +542,26 @@ func (h *hostedRuns) RespondPermission(ctx context.Context, id, requestID, decis
 // desktop composer writes to. The host owns the queue, so the phone can go back
 // in a pocket while the agent works through it.
 func (h *hostedRuns) Queue(ctx context.Context, runID, prompt string) ([]worker.QueuedInstruction, error) {
+	return h.QueueWithImages(ctx, runID, prompt, nil)
+}
+
+func (h *hostedRuns) QueueWithImages(ctx context.Context, runID, prompt string, images []worker.UploadedImage) ([]worker.QueuedInstruction, error) {
 	prompt = strings.TrimSpace(prompt)
-	if prompt == "" {
-		return nil, coded("instruction_empty", "a queued message needs text")
+	if prompt == "" && len(images) > 0 {
+		prompt = "请查看附件图片"
+	}
+	if prompt == "" && len(images) == 0 {
+		return nil, coded("instruction_empty", "a queued message needs text or an image")
 	}
 	if err := h.runWorkspace(ctx, runID); err != nil {
 		return nil, err
 	}
-	if _, err := h.app.QueueFollowUp(ctx, strings.TrimSpace(runID), InstructionInput{Content: prompt}); err != nil {
+	paths, cleanup, err := h.stageUploadedImages(images)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+	if _, err := h.app.QueueFollowUp(ctx, strings.TrimSpace(runID), InstructionInput{Content: prompt, AttachmentPaths: paths}); err != nil {
 		return nil, err
 	}
 	return h.queued(ctx, runID)
@@ -469,7 +607,7 @@ func pendingInstructions(items []domainworkflows.Instruction) []worker.QueuedIns
 		if item.Status != domainworkflows.InstructionPending {
 			continue
 		}
-		queued = append(queued, worker.QueuedInstruction{ID: item.ID, Text: item.Content, CreatedAt: item.CreatedAt})
+		queued = append(queued, worker.QueuedInstruction{ID: item.ID, Text: item.Content, Attachments: item.Attachments, CreatedAt: item.CreatedAt})
 	}
 	return queued
 }
