@@ -541,6 +541,7 @@ var englishUI = map[string]string{
 	"调度":                "Schedule",
 	"调整 Skill 库宽度":      "Resize the skill library",
 	"调整侧栏宽度":            "Resize sidebar",
+	"恢复并发送":             "Resume and send",
 	"调整方向":              "Steer",
 	"调整终端高度":            "Resize terminal height",
 	"调试记录":              "Debug history",
