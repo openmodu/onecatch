@@ -46,6 +46,7 @@ var runIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 type Server struct {
 	refreshShared     func(context.Context)
 	sharedRuns        SharedRuns
+	streamsDone       chan struct{}
 	id                string
 	name              string
 	token             string
@@ -208,16 +209,17 @@ func NewServer(id, name, token string, workspaces map[string]string, engine Engi
 		locks[workspaceID] = &sync.RWMutex{}
 	}
 	return &Server{
-		id:         id,
-		name:       name,
-		token:      token,
-		workspaces: mapped,
-		locks:      locks,
-		engine:     engine,
-		slots:      make(chan struct{}, maxConcurrency),
-		running:    make(map[string]*runState),
-		patches:    make(map[string]pendingPatch),
-		acked:      make(map[string]string),
+		streamsDone: make(chan struct{}),
+		id:          id,
+		name:        name,
+		token:       token,
+		workspaces:  mapped,
+		locks:       locks,
+		engine:      engine,
+		slots:       make(chan struct{}, maxConcurrency),
+		running:     make(map[string]*runState),
+		patches:     make(map[string]pendingPatch),
+		acked:       make(map[string]string),
 	}
 }
 
@@ -226,6 +228,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/pair", s.pair)
 	mux.HandleFunc("GET /v1/health", s.authorize(s.health))
 	mux.HandleFunc("POST /v1/execute", s.authorize(s.execute))
+	mux.HandleFunc("GET /v1/shared-runs/{runID}/stream", s.authorize(s.streamSharedRun))
 	mux.HandleFunc("GET /v1/shared-runs/{runID}/image", s.authorize(s.sharedImage))
 	mux.HandleFunc("GET /v1/shared-compose", s.authorize(s.sharedCompose))
 	for _, route := range []string{"GET /v1/shared-runs", "GET /v1/shared-runs/{runID}", "POST /v1/shared-runs", "POST /v1/shared-runs/import", "POST /v1/shared-runs/{runID}/interrupt", "POST /v1/shared-runs/{runID}/permissions/{requestID}",

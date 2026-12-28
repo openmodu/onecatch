@@ -132,6 +132,7 @@ func (h *Host) Start(ctx context.Context) (Status, error) {
 	h.stopDiscovery, _ = landiscovery.Advertise(identity.fingerprint, h.options.Port)
 	h.publishLocked(ctx)
 	go func() {
+		defer service.CloseRunStreams()
 		// The certificate and key already live in TLSConfig.
 		if err := server.ServeTLS(listener, "", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			h.recordStopped(server)

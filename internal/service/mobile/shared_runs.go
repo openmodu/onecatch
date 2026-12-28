@@ -10,11 +10,38 @@ import (
 	"github.com/openmodu/onecatch/internal/service/worker"
 )
 
+// WatchRun follows one open conversation. Keep any pages loaded before the
+// live window, and never let a cancelled stream overwrite a later action.
+func (s *Service) WatchRun(ctx context.Context, workerID, id string, receive func(RunView)) error {
+	config, err := s.enabledWorker(ctx, workerID)
+	if err != nil {
+		return err
+	}
+	return s.client.WatchSharedRun(ctx, config, id, func(view RunView) {
+		s.mu.Lock()
+		state := s.runs[id]
+		if ctx.Err() != nil || state == nil || !state.view.Shared || state.view.WorkerID != workerID {
+			s.mu.Unlock()
+			return
+		}
+		view.WorkerID, view.Shared = workerID, true
+		view = mergeTranscriptWindow(state.view, view)
+		s.cacheSharedRunLocked(config, view)
+		s.mu.Unlock()
+		receive(view)
+	})
+}
+
 func (s *Service) cacheSharedRun(config worker.Config, view RunView) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cacheSharedRunLocked(config, view)
+}
+
+func (s *Service) cacheSharedRunLocked(config worker.Config, view RunView) {
 	view.WorkerID = config.ID
 	view.Shared = true
 	view.UpdatedAt = runActivityTime(view)
-	s.mu.Lock()
 	previous := s.runs[view.ID]
 	s.runs[view.ID] = &runState{config: config, view: copyRunView(view), window: view.EventsOffset, cachedAt: time.Now()}
 	// Persisting rewrites the whole history file. That is nothing on a laptop
@@ -22,7 +49,6 @@ func (s *Service) cacheSharedRun(config worker.Config, view RunView) {
 	if previous == nil || !sameCachedRun(previous.view, view) {
 		_ = s.persistRunsLocked()
 	}
-	s.mu.Unlock()
 }
 
 // RenameConversation and DeleteConversation act on every run of a session at
@@ -148,12 +174,20 @@ func (s *Service) RefreshHost(ctx context.Context, id string) (HostSnapshot, err
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
 	host, err := s.syncHost(ctx, id)
+	host.Runs = s.CachedHostRuns(id)
+	return host, err
+}
+
+// CachedHostRuns returns only shared summaries for this computer. Project
+// permissions must always come from a live sync.
+func (s *Service) CachedHostRuns(id string) []RunView {
+	var runs []RunView
 	for _, run := range s.runSummaries() {
 		if run.WorkerID == id && run.Shared {
-			host.Runs = append(host.Runs, run)
+			runs = append(runs, run)
 		}
 	}
-	return host, err
+	return runs
 }
 
 func (s *Service) syncHost(ctx context.Context, id string) (HostSnapshot, error) {

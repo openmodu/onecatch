@@ -12,7 +12,10 @@ import (
 
 	"github.com/openmodu/onecatch/internal/app/headless"
 	"github.com/openmodu/onecatch/internal/repo/localstore"
+	repoworkflows "github.com/openmodu/onecatch/internal/repo/workflows"
 	"github.com/openmodu/onecatch/internal/service/desktop"
+	"github.com/openmodu/onecatch/internal/service/desktop/runstate"
+	"github.com/openmodu/onecatch/internal/service/desktop/runstream"
 	"github.com/openmodu/onecatch/internal/service/worker/hosting"
 )
 
@@ -43,11 +46,17 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// Install the notifier before Open captures the workflow repository.
+	states := runstate.NewHub()
+	defer states.Close()
+	store.Repos.Workflows = repoworkflows.WithNotifier(store.Repos.Workflows, states)
 	service, err := headless.Open(ctx, store)
 	if err != nil {
 		return err
 	}
 	defer service.Close()
+	service.SetRunStateHub(states)
+	service.SetRunStreamHub(runstream.NewHub())
 	if err := addProjects(ctx, service, projects); err != nil {
 		return err
 	}

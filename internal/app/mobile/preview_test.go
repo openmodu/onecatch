@@ -38,7 +38,14 @@ func TestPreview(t *testing.T) {
 	}
 	shot(pairing, "pair")
 	a.device = worker.Info{ID: "mac", Name: "MacBook Pro", BaseURL: "https://192.168.1.10:9232"}
-	a.devices = []worker.Info{a.device}
+	a.devices = []worker.Info{a.device,
+		{ID: "pc", Name: "办公室电脑", BaseURL: "https://192.168.1.11:9232"},
+		{ID: "linux", Name: "Linux", BaseURL: "https://192.168.1.12:9232"},
+	}
+	a.deviceStatuses = map[string]deviceStatus{"mac": {label: "在线", latency: 12}, "pc": {label: "不可达"}, "linux": {label: "需授权"}}
+	shot(pairing, "devices")
+	wide("devices_narrow", 320, 680)
+	a.devices = a.devices[:1]
 	a.host = mobile.HostSnapshot{
 		Projects: []worker.WorkspaceMapping{
 			{ID: "onecatch", Name: "OneCatch"},

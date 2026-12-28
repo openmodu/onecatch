@@ -276,7 +276,7 @@ func (a *client) renderUsage(cx *el.Context, root *el.DivEl) {
 	}
 
 	topBar := row().Gap(10).Px(16).Pt(10).Pb(8).NoShrink().Bg(ui.canvas).Child(
-		subtleIconButton(cx, "chevron-left", "返回", func() { a.navigate(inbox) }),
+		subtleIconButton(cx, "chevron-left", "返回", func() { a.finishBack() }),
 		el.Div().Grow().W(el.Dp(0)).Gap(1).Child(
 			el.Text("用量").TextSize(navTitleSize+1).Bold().TextColor(ui.ink).MaxLines(1),
 			el.Text(a.device.Name).TextSize(microSize).TextColor(ui.muted).MaxLines(1),

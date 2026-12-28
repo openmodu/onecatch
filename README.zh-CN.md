@@ -79,7 +79,7 @@ OneCatch 的主要持久化数据默认写入 `~/.onecatch/`：
 
 Keel 手机客户端为开发预览版。电脑与手机连入同一可信局域网，在桌面端「设置 → 手机连接」开启服务并生成一次性配对码。在手机上查找电脑或输入桌面显示的 HTTPS 地址（默认端口 9232），核对地址后输入配对码。手机会保存配对凭据、证书指纹和对话缓存。
 
-任务在电脑上执行，电脑需保持在线。手机可查看任务、选择项目与 Agent 发起任务、追加消息、中断或处理单次权限请求。任务列表手动刷新，打开的运行中对话约每 3 秒同步一次。复杂交互请在电脑端处理。
+任务在电脑上执行，电脑需保持在线。手机可查看任务、选择项目与 Agent 发起任务、追加消息、中断或处理单次权限请求。打开运行中的对话时，手机通过同一端口的加密 WebSocket（WSS）接收更新。桌面端和 `onecatch serve` 均支持推送。连接中断或电脑端版本较旧时，手机自动切回 HTTPS 轮询。发送消息和权限审批仍走 HTTPS。复杂交互请在电脑端处理。
 
 ### 无界面运行
 
@@ -109,11 +109,11 @@ go build -tags onecatch_headless,onecatch_worker -o bin/headless/onecatch ./cmd/
 
 `--project` 可重复使用，会持久添加目录。**手机可访问该数据目录中的全部可见项目和任务**。省略 `--data-dir` 时复用桌面端的 `~/.onecatch`、配置和配对身份，请先完全退出桌面端。命令不会更改桌面端的手机连接开关。无界面构建使用 Modu CLI。
 
-配置好 Android SDK、NDK、JDK 后运行以下命令。开发签名 APK 位于 `dist/android/onecatch-keel.apk`。iOS 模拟器需在安装了 Xcode 的 Mac 上运行 `go tool keel build -target ios`。
+配置好 Android SDK、NDK、JDK 和 patch 后运行以下命令。脚本会在临时工作区为 Keel 加入长按退格修复，直接运行原始 Keel 构建命令不包含该补丁。开发签名 APK 位于 `dist/android/onecatch-keel.apk`。iOS 模拟器需在安装了 Xcode 的 Mac 上运行 `go tool keel build -target ios`。
 
 ```bash
 go tool keel doctor -target android
-go tool keel build -target android -arch arm64
+sh build/keel/android.sh
 ```
 
 ## 远端 Worker（开发中）

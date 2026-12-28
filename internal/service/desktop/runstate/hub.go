@@ -46,6 +46,7 @@ type Notifier interface {
 type Hub struct {
 	mu       sync.Mutex
 	dirty    map[string]struct{}
+	watchers map[chan<- struct{}]string
 	timer    *time.Timer
 	coalesce time.Duration
 	resolve  func(runID string) (View, bool)
@@ -72,6 +73,25 @@ func (h *Hub) SetEmitter(emit func(View)) {
 	h.mu.Unlock()
 }
 
+// Watch notifies a reader that re-fetches its own permission-filtered view.
+// Each reader supplies its own buffered channel, never closed by the hub.
+func (h *Hub) Watch(id string, changed chan<- struct{}) func() {
+	if h == nil {
+		return func() {}
+	}
+	h.mu.Lock()
+	if h.watchers == nil {
+		h.watchers = make(map[chan<- struct{}]string)
+	}
+	h.watchers[changed] = id
+	h.mu.Unlock()
+	return func() {
+		h.mu.Lock()
+		delete(h.watchers, changed)
+		h.mu.Unlock()
+	}
+}
+
 // MarkDirty records that a run's bounded state changed. It never blocks and is
 // safe to call while holding a repository lock.
 func (h *Hub) MarkDirty(runID string) {
@@ -82,6 +102,14 @@ func (h *Hub) MarkDirty(runID string) {
 	defer h.mu.Unlock()
 	if h.stopped {
 		return
+	}
+	for ch, id := range h.watchers {
+		if id == runID {
+			select {
+			case ch <- struct{}{}:
+			default:
+			}
+		}
 	}
 	h.dirty[runID] = struct{}{}
 	if h.timer == nil {

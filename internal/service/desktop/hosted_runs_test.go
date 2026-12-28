@@ -15,6 +15,8 @@ import (
 
 	domaintasks "github.com/openmodu/onecatch/internal/domain/tasks"
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
+	"github.com/openmodu/onecatch/internal/service/desktop/runstate"
+	"github.com/openmodu/onecatch/internal/service/desktop/runstream"
 	"github.com/openmodu/onecatch/internal/service/mobile"
 	"github.com/openmodu/onecatch/internal/service/worker"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
@@ -46,8 +48,8 @@ func TestHostedRunsShareDesktopExecutionAndSurvivePhoneDisconnect(t *testing.T) 
 		t.Fatal(err)
 	}
 	server.SetSharedWorkspaces(sharedWorkspaces)
-	server.EnablePairing("PAIR1234", time.Now().Add(time.Minute), true)
-	httpServer := httptest.NewServer(server.Handler())
+	server.EnablePairing("PAIR1234", time.Now().Add(time.Minute), false)
+	httpServer := httptest.NewTLSServer(server.Handler())
 	defer httpServer.Close()
 	root := t.TempDir()
 	phone, err := mobile.NewService(root)
@@ -80,7 +82,20 @@ func TestHostedRunsShareDesktopExecutionAndSurvivePhoneDisconnect(t *testing.T) 
 	if err != nil || len(updated.Runs) != 1 || updated.Runs[0].Category != "research" {
 		t.Fatalf("category refresh = %+v, %v", updated.Runs, err)
 	}
-	engine.release <- struct{}{}
+	// The first snapshot covers the subscription race. The final state
+	// must arrive by notification, before the heartbeat reconciliation.
+	watchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var statuses []string
+	err = phone.WatchRun(watchCtx, "test-host", desktopRun.ID, func(v mobile.RunView) {
+		statuses = append(statuses, v.Status)
+		if len(statuses) == 1 {
+			engine.release <- struct{}{}
+		}
+	})
+	if err != nil || len(statuses) < 2 || statuses[0] != "running" || statuses[len(statuses)-1] != "succeeded" {
+		t.Fatalf("live desktop run: %v %v", statuses, err)
+	}
 	awaitHostedStatus(t, phone, desktopRun.ID, "succeeded")
 
 	// The workspace is not a clean Git clone. Shared tasks must use the desktop
@@ -177,7 +192,7 @@ func TestHostedRunsShareDesktopExecutionAndSurvivePhoneDisconnect(t *testing.T) 
 	}
 
 	// Auth applies equally to history and execution.
-	response, err := http.Get(httpServer.URL + "/v1/shared-runs")
+	response, err := httpServer.Client().Get(httpServer.URL + "/v1/shared-runs")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -801,5 +816,38 @@ func TestPhoneLimitAndProjectInheritance(t *testing.T) {
 	}
 	if _, err := runs.Start(ctx, worker.SharedRunInput{WorkspaceID: fixed.ID, Runtime: "modu", Prompt: "test", WorktreeMode: "new"}); err == nil || !strings.Contains(err.Error(), "phone_read_only") {
 		t.Fatalf("new worktree = %v", err)
+	}
+}
+
+func TestHostedRunWatchFiltersAndCoalesces(t *testing.T) {
+	states, frames := runstate.NewHub(), runstream.NewHub()
+	defer states.Close()
+	h := &hostedRuns{app: &Service{runStates: states, runStreams: frames}}
+	ch := make(chan struct{}, 1)
+	stop := h.WatchRun("target", ch)
+	states.MarkDirty("other")
+	frames.Publish(runstream.Frame{RunID: "other"})
+	if len(ch) != 0 {
+		t.Fatal("unrelated activity woke the subscriber")
+	}
+	for range 10 {
+		frames.Publish(runstream.Frame{RunID: "target"})
+	}
+	select {
+	case <-ch:
+	default:
+		t.Fatal("missing live output notification")
+	}
+	states.MarkDirty("target")
+	select {
+	case <-ch:
+	default:
+		t.Fatal("missing task state notification")
+	}
+	stop()
+	states.MarkDirty("target")
+	frames.Publish(runstream.Frame{RunID: "target"})
+	if len(ch) != 0 {
+		t.Fatal("received updates after unsubscribe")
 	}
 }

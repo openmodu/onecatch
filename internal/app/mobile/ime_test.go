@@ -16,6 +16,7 @@ import (
 	"github.com/dyike/keel/gio/unit"
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/kit"
+	"github.com/dyike/keel/ui/theme"
 	"github.com/openmodu/onecatch/internal/service/mobile"
 	"github.com/openmodu/onecatch/internal/service/worker"
 )
@@ -464,5 +465,82 @@ func TestFastSendTapsKeepIME(t *testing.T) {
 		if fired != i {
 			t.Fatalf("tap %d: fired %d times", i, fired)
 		}
+	}
+}
+
+func TestReplyGrowth(t *testing.T) {
+	prev := theme.ReducedMotion
+	defer func() { theme.ReducedMotion = prev }()
+	theme.ReducedMotion = false
+	a := &client{page: conversation, draft: "一", run: mobile.RunView{ID: "r1", Status: "running", Runtime: "codex"}}
+	a.scroll = kit.MessageScroller(nil, 92, a.row)
+	a.setMessages()
+	root := el.Root(a)
+	var router input.Router
+	var ops op.Ops
+	now := time.Unix(1000, 0)
+	buttons := map[string]float32{}
+	frame := func() int {
+		ops.Reset()
+		now = now.Add(16 * time.Millisecond)
+		root.Layout(layout.Context{Ops: &ops, Source: router.Source(), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Constraints: layout.Exact(image.Pt(390, 440)), Now: now})
+		router.Frame(&ops)
+		for _, name := range []string{"添加图片", "排队"} {
+			pt, ok := findSemanticTextboxCenter(&router, name)
+			if !ok {
+				t.Fatalf("missing %s", name)
+			}
+			if y, seen := buttons[name]; seen && y != pt.Y {
+				t.Fatalf("%s moved from %v to %v", name, y, pt.Y)
+			}
+			buttons[name] = pt.Y
+		}
+		for _, n := range router.AppendSemantics(nil) {
+			if n.Desc.Label == "追加指令" && n.Desc.Bounds.Dy() >= 30 {
+				return n.Desc.Bounds.Min.Y
+			}
+		}
+		t.Fatal("missing reply input")
+		return 0
+	}
+	one := frame()
+	a.draft = "一\n二\n三"
+	var positions []int
+	for range 14 {
+		positions = append(positions, frame())
+	}
+	three := positions[len(positions)-1]
+
+	if one-three < 25 || positions[4] >= one || positions[4] <= three {
+		t.Fatalf("expansion from %d: %v", one, positions)
+	}
+	a.draft = "一\n二\n三\n四"
+	for range 14 {
+		if y := frame(); y != three {
+			t.Fatalf("four lines moved top to %d from %d", y, three)
+		}
+	}
+	a.draft = "一"
+	for i := range positions {
+		positions[i] = frame()
+	}
+	if positions[4] <= three || positions[4] >= one || positions[len(positions)-1] != one {
+		t.Fatalf("collapse from %d: %v", three, positions)
+	}
+	a.draft = "一\n二"
+	for range 4 {
+		frame()
+	}
+	a.draft = "一"
+	for range 14 {
+		frame()
+	}
+	if y := frame(); y != one {
+		t.Fatalf("interrupted expansion top = %d want %d", y, one)
+	}
+	theme.ReducedMotion = true
+	a.draft = strings.Repeat("多行输入", 30)
+	if y := frame(); y != three {
+		t.Fatalf("reduced motion soft wrap top = %d want %d", y, three)
 	}
 }

@@ -78,6 +78,8 @@ type client struct {
 	searching               bool
 	page                    screen
 	devices                 []worker.Info
+	deviceStatuses          map[string]deviceStatus
+	cancelChecks            context.CancelFunc
 	device                  worker.Info
 	host                    mobile.HostSnapshot
 	address, code, problem  string
@@ -98,6 +100,7 @@ type client struct {
 	inboxPull               inboxPullGesture
 	inboxOffset             float32
 	detailSlide             detailSlide
+	replyGrowth             replyGrowth
 	hideSidebar             bool
 	replyDrafts             map[string]replyDraft
 	pairInputFocused        bool
@@ -137,7 +140,11 @@ type client struct {
 	usageReqGen             uint64
 	scroll                  *kit.MessageScrollerView
 	poll                    *time.Timer
+	stopStream              context.CancelFunc
+	streamRetry             time.Time
 	pollFailures            int
+	unfocused               bool
+	syncing                 bool
 	generation              uint64
 }
 
@@ -190,6 +197,9 @@ type mobileRoot struct {
 
 func (m *mobileRoot) Layout(gtx core.C) core.D {
 	a := m.client
+	if a.win != nil {
+		a.setForeground(a.win.Focused())
+	}
 	if a.inputMenu.open || a.imagePreview.open || a.composePicker != composePickerNone || a.queuedEdit.open || a.runMenu.open || a.selection.active || a.page == conversation || a.page == compose || a.page == usage || a.page == pairing && a.device.ID != "" {
 		if ev, ok := gtx.Event(key.Filter{Name: key.NameBack}); ok {
 			if k, ok := ev.(key.Event); ok && k.State == key.Press {
@@ -224,10 +234,8 @@ func (m *mobileRoot) Layout(gtx core.C) core.D {
 					}
 					if a.page == conversation {
 						a.back()
-					} else if a.page == usage {
-						a.navigate(inbox)
 					} else if !a.busy {
-						a.navigate(inbox)
+						a.finishBack()
 					}
 				})
 			}
@@ -270,7 +278,12 @@ func (a *client) request(work func(context.Context) (commit, error)) {
 
 func (a *client) stopPoll() {
 	a.generation++
+	if a.stopStream != nil {
+		a.stopStream()
+		a.stopStream = nil
+	}
 	a.pollFailures = 0
+	a.syncing = false
 	if a.poll != nil {
 		a.poll.Stop()
 		a.poll = nil
@@ -280,6 +293,7 @@ func (a *client) stopPoll() {
 func (a *client) navigate(p screen) {
 	a.stopPoll()
 	a.detailSlide = detailSlide{}
+	a.replyGrowth = replyGrowth{}
 	if a.page == inbox && p == conversation && !el.ReducedMotion() {
 		a.detailSlide.active = true
 	}
@@ -290,6 +304,7 @@ func (a *client) navigate(p screen) {
 		a.hideSidebar = false
 	}
 	a.page = p
+	a.checkDevices()
 	a.inboxPull = inboxPullGesture{}
 	a.replyProfile = nil
 	a.busy = false
@@ -382,10 +397,11 @@ func (a *client) pair() {
 func (a *client) selectHost(device worker.Info) {
 	a.navigate(inbox)
 	a.device = device
+	a.streamRetry = time.Time{}
 	a.projectLimits = nil
 	a.replyDrafts = nil
 	a.inboxOffset = 0
-	a.host = mobile.HostSnapshot{}
+	a.host = mobile.HostSnapshot{Runs: a.service.CachedHostRuns(device.ID)}
 	a.usageItems = nil
 	a.usageFilter = ""
 	a.usageSelectedDay = ""
@@ -439,23 +455,40 @@ func (a *client) loadUsage(refresh bool) {
 }
 
 func (a *client) refresh() {
-	id := a.device.ID
-	a.request(func(ctx context.Context) (commit, error) {
+	if a.busy || a.syncing {
+		return
+	}
+	a.stopPoll()
+	a.problem = ""
+	a.syncInbox()
+}
+
+func (a *client) syncInbox() {
+	id, generation := a.device.ID, a.generation
+	a.syncing = true
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
 		host, err := a.service.RefreshHost(ctx, id)
-		if err != nil {
-			err = errors.New("同步失败，当前仅显示缓存。请检查电脑连接后重试")
-		}
-		// Resolve legacy categories once per snapshot, outside the UI frame.
 		for i, run := range host.Runs {
 			host.Runs[i].Category = sessionCategory(run)
 		}
-		return func() {
-			a.host = host
-			if err == nil {
-				a.rememberProjectNames()
+		core.UpdateIf(func() bool {
+			if generation != a.generation {
+				return false
 			}
-		}, err
-	})
+			a.syncing = false
+			if err != nil {
+				host.Projects = nil
+				a.host = host
+				return a.syncFailed(err)
+			}
+			a.host = host
+			a.syncRecovered()
+			a.rememberProjectNames()
+			return true
+		})
+	}()
 }
 
 func (a *client) back() {
@@ -490,7 +523,10 @@ func (a *client) toggleTheme() {
 
 func (a *client) open(run mobile.RunView) {
 	a.navigate(conversation)
-	a.scroll = kit.MessageScroller(nil, 92, a.row).LatestButton(true).LatestLabel("回到底部")
+	a.scroll = kit.MessageScroller(nil, 92, a.row).LatestLabel("回到底部").
+		LatestRenderer(func(button *kit.ButtonView) *kit.ButtonView {
+			return button.Variant(kit.ButtonPrimary)
+		})
 	a.expanded = make(map[string]bool)
 	a.opening = true
 	a.messages = nil
@@ -518,7 +554,8 @@ func (a *client) read(earlier bool) {
 					a.run = view
 					a.setMessages()
 				}
-			}, errors.New("读取失败，内容可能已过期，请刷新重试")
+				a.syncFailed(err)
+			}, nil
 		}
 		return func() { a.show(view) }, nil
 	})
@@ -580,39 +617,158 @@ func (a *client) show(view mobile.RunView) {
 		a.poll.Stop()
 		a.poll = nil
 	}
-	if view.Status != "running" {
-		return
-	}
-	a.schedulePoll(view.ID, a.generation, 1500*time.Millisecond)
+	a.followRun()
 }
 
-func (a *client) schedulePoll(id string, generation uint64, delay time.Duration) {
-	// Only one request in flight. An unchanged snapshot does not wake the UI.
+// Use the existing HTTPS read loop on older hosts and during reconnects.
+// Only the visible running conversation owns a socket.
+func (a *client) followRun() {
+	if a.run.Status != "running" || a.unfocused || a.stopStream != nil {
+		return
+	}
+	if !a.run.Shared || a.service == nil || a.run.WorkerID == "" || time.Now().Before(a.streamRetry) {
+		a.scheduleSync(1500 * time.Millisecond)
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.stopStream = cancel
+	generation, workerID, id := a.generation, a.run.WorkerID, a.run.ID
+	go func() {
+		err := a.service.WatchRun(ctx, workerID, id, func(view mobile.RunView) {
+			core.UpdateIf(func() bool {
+				if generation != a.generation || reflect.DeepEqual(a.run, view) {
+					return false
+				}
+				a.show(view)
+				return true
+			})
+		})
+		core.UpdateIf(func() bool {
+			if generation != a.generation {
+				return false
+			}
+			cancel()
+			a.stopStream = nil
+			if err != nil && a.run.Status == "running" {
+				a.streamRetry = time.Now().Add(30 * time.Second)
+				a.scheduleSync(1500 * time.Millisecond)
+			}
+			return false
+		})
+	}()
+}
+
+const (
+	reconnectNotice    = "连接中断，正在自动重连…"
+	accessDeniedNotice = "电脑已拒绝访问，请检查配对授权"
+	syncErrorNotice    = "同步失败，请检查电脑上的共享设置"
+)
+
+func (a *client) syncFailed(err error) bool {
+	var remote worker.RemoteError
+	transient := errors.Is(err, context.DeadlineExceeded) || errors.As(err, &remote) && remote.Code == "worker_unavailable"
+	if !transient {
+		a.pollFailures = 0
+		if remote.Code == "worker_unauthorized" {
+			a.problem = accessDeniedNotice
+		} else {
+			a.problem = syncErrorNotice
+		}
+		a.stale = a.page == conversation
+		return true
+	}
+	a.pollFailures++
+	a.scheduleSync(min(30*time.Second, time.Second<<min(5, a.pollFailures)))
+	if a.page == conversation && !a.stale && a.pollFailures == 1 {
+		return false
+	}
+	if a.pollFailures > 1 && (a.page == inbox || a.stale) {
+		return false
+	}
+	a.stale = a.page == conversation
+	a.problem = reconnectNotice
+	return true
+}
+
+func (a *client) syncRecovered() {
+	a.pollFailures = 0
+	a.stale = false
+	switch a.problem {
+	case reconnectNotice, accessDeniedNotice, syncErrorNotice:
+		a.problem = ""
+	}
+}
+
+func (a *client) setForeground(focused bool) {
+	wasUnfocused := a.unfocused
+	a.unfocused = !focused
+	if a.page == pairing && wasUnfocused != a.unfocused {
+		a.checkDevices()
+		return
+	}
+	if !focused && a.stopStream != nil {
+		a.stopPoll()
+	}
+	if !wasUnfocused || !focused {
+		return
+	}
+	if a.busy || a.syncing || a.device.ID == "" {
+		return
+	}
+	if a.page == inbox || a.page == conversation && (!a.stale || a.pollFailures > 0) {
+		a.stopPoll()
+		a.scheduleSync(0)
+	}
+}
+
+// Timer callbacks enter the frame lock before starting a read. A page change
+// invalidates both queued timers and outstanding responses.
+func (a *client) scheduleSync(delay time.Duration) {
+	generation := a.generation
 	a.poll = time.AfterFunc(delay, func() {
+		core.UpdateIf(func() bool {
+			if generation != a.generation {
+				return false
+			}
+			a.poll = nil
+			if a.unfocused || a.win != nil && !a.win.Focused() {
+				a.unfocused = true
+				return false
+			}
+			switch a.page {
+			case inbox:
+				a.syncInbox()
+			case conversation:
+				a.pollRun()
+			}
+			return false
+		})
+	})
+}
+
+func (a *client) pollRun() {
+	id, generation := a.run.ID, a.generation
+	a.syncing = true
+	go func() {
 		fresh, err := a.service.GetRun(id)
 		core.UpdateIf(func() bool {
 			if generation != a.generation {
 				return false
 			}
+			a.syncing = false
 			if err != nil {
-				a.pollFailures++
-				if a.pollFailures < 2 {
-					a.schedulePoll(id, generation, 2*time.Second)
-					return false
-				}
-				a.stale = true
-				a.problem = "同步中断，请刷新重试"
-				return true
+				return a.syncFailed(err)
 			}
-			a.pollFailures = 0
-			if reflect.DeepEqual(a.run, fresh) {
-				a.schedulePoll(id, generation, 1500*time.Millisecond)
+			wasStale := a.stale
+			a.syncRecovered()
+			if !wasStale && reflect.DeepEqual(a.run, fresh) {
+				a.followRun()
 				return false
 			}
 			a.show(fresh)
 			return true
 		})
-	})
+	}()
 }
 
 func (a *client) send() {

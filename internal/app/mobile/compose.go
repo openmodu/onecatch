@@ -203,7 +203,7 @@ func (a *client) renderCompose(cx *el.Context, root *el.DivEl) {
 	)
 	root.Child(a.navBar(cx, "新建任务", func() {
 		if !a.busy {
-			a.navigate(inbox)
+			a.finishBack()
 		}
 	}, nil, hostPill))
 

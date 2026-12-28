@@ -136,3 +136,43 @@ func TestEditFollowUpFallsBackOnLegacyHTTP405(t *testing.T) {
 		t.Fatalf("EditFollowUp fallback on HTTP 405 failed: %+v %v", edited, err)
 	}
 }
+
+func TestPairedHostAfterRestart(t *testing.T) {
+	ctx := context.Background()
+	server := worker.NewServer("desktop", "Desktop", "secret", nil, &mobileTestEngine{}, 1)
+	server.SetSharedWorkspaces([]worker.SharedWorkspace{{Mapping: worker.WorkspaceMapping{ID: "project", Path: t.TempDir()}}})
+	server.SetSharedRuns(testDesktop{})
+	server.EnablePairing("ABCD2345", time.Now().Add(time.Minute), false)
+	tls := httptest.NewTLSServer(server.Handler())
+	defer tls.Close()
+	root := t.TempDir()
+	s, err := NewService(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paired, err := s.PairWorker(ctx, tls.URL, "ABCD2345")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.RefreshHost(ctx, paired.ID); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	restarted, err := NewService(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.Close()
+	devices, err := restarted.ListWorkers(ctx)
+	if err != nil || len(devices) != 1 || devices[0].ID != paired.ID || !devices[0].HasToken {
+		t.Fatalf("missing pairing after restart: %v", err)
+	}
+	cached := restarted.CachedHostRuns(paired.ID)
+	if len(cached) != 1 || cached[0].ID != "run" || len(restarted.CachedHostRuns("another")) != 0 {
+		t.Fatal("wrong cached runs after restart")
+	}
+	host, err := restarted.RefreshHost(ctx, paired.ID)
+	if err != nil || len(host.Projects) != 1 {
+		t.Fatalf("reconnect: %v", err)
+	}
+}

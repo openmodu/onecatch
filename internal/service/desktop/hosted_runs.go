@@ -14,6 +14,7 @@ import (
 	domainharnesses "github.com/openmodu/onecatch/internal/domain/harnesses"
 	domaintasks "github.com/openmodu/onecatch/internal/domain/tasks"
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
+	"github.com/openmodu/onecatch/internal/service/desktop/runstream"
 	"github.com/openmodu/onecatch/internal/service/worker"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
@@ -133,6 +134,21 @@ func hostedRunView(run domainworkflows.Run, task domaintasks.Task, active bool) 
 		view.FinishedAt = &at
 	}
 	return view
+}
+
+// WatchRun only signals changes. Get still checks workspace access and builds
+// the same mobile-safe transcript as a regular HTTPS read.
+func (h *hostedRuns) WatchRun(id string, changed chan<- struct{}) func() {
+	stopState := h.app.runStates.Watch(id, changed)
+	stopFrames := h.app.runStreams.Subscribe(func(frame runstream.Frame) {
+		if frame.RunID == id {
+			select {
+			case changed <- struct{}{}:
+			default:
+			}
+		}
+	})
+	return func() { stopFrames(); stopState() }
 }
 
 func (h *hostedRuns) Get(ctx context.Context, id string, window worker.TranscriptWindow) (worker.SharedRun, error) {

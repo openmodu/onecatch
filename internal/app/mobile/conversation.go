@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/clipperhouse/uax29/v2/graphemes"
 	"github.com/dyike/keel/gio/f32"
 	"github.com/dyike/keel/gio/op/clip"
 	"github.com/dyike/keel/gio/op/paint"
@@ -1416,6 +1417,44 @@ func (a *client) renderFloatingSelectionPill(cx *el.Context) el.Element {
 	return el.Div().Absolute().Top(topDp).Left(leftDp).Child(pill)
 }
 
+const sentPreviewLines = 6
+
+// Stop at a grapheme boundary so a preview never splits a composed character.
+func sentPreview(text string) (string, bool) {
+	const maxChars = 160
+	lines, chars := 1, 0
+	g := graphemes.FromString(text)
+	for g.Next() {
+		if g.Value() == "\n" {
+			lines++
+		} else {
+			chars++
+		}
+		if lines > sentPreviewLines || chars > maxChars {
+			return strings.TrimSpace(text[:g.Start()]) + "…", true
+		}
+	}
+	return text, false
+}
+
+func (a *client) sentToggle(cx *el.Context, key string, expanded bool) el.Element {
+	label, icon := "展开全文", "chevron-down"
+	if expanded {
+		label, icon = "收起", "chevron-up"
+	}
+	return row().Name(label).MinH(el.Dp(32)).Gap(4).Items(el.Center).
+		OnClick(func() {
+			if a.expanded == nil {
+				a.expanded = make(map[string]bool)
+			}
+			a.expanded[key] = !expanded
+			a.scroll.Invalidate(key)
+			a.scroll.ScrollToMessage(key)
+		}).
+		Child(el.Text(label).Medium().TextSize(captionSize).TextColor(ui.bubbleHandle),
+			assets.Lucide(cx, icon, 14, ui.bubbleHandle))
+}
+
 func (a *client) row(cx *el.Context, i int) el.Element {
 	m := &a.messages[i]
 	if m.key == "earlier" {
@@ -1483,12 +1522,21 @@ func (a *client) row(cx *el.Context, i int) el.Element {
 			bubble.Child(attGrid)
 		}
 		if bodyText != "" {
+			preview, long := sentPreview(bodyText)
+			expanded := a.expanded[key]
+			shown, maxLines := bodyText, 0
+			if long && !expanded {
+				shown, maxLines = preview, sentPreviewLines
+			}
 			bubble.Child(
 				el.Div().Decorate(a.longPress(cx, "msg-"+key, func(localPos, rootPos f32.Point) {
 					a.selection.startAtStyled(key, bodyText, ui.bubbleInk, ui.bubbleSelBg, ui.bubbleHandle, bodySize, localPos, true)
 					a.selection.beginLongPressSweep(localPos, rootPos)
-				})).Child(el.Text(bodyText).TextSize(bodySize).TextColor(ui.bubbleInk).LineHeight(1.48)),
+				})).Child(el.Text(shown).MaxLines(maxLines).TextSize(bodySize).TextColor(ui.bubbleInk).LineHeight(1.48)),
 			)
+			if long {
+				bubble.Child(a.sentToggle(cx, key, expanded))
+			}
 		}
 		return wrap.Child(bubble)
 
@@ -1723,6 +1771,42 @@ func replyPlaceholder(run mobile.RunView) string {
 	}
 }
 
+type replyGrowth struct {
+	id     string
+	target float32
+	height el.AnimatedFloat
+}
+
+// Animate the viewport only. The editor keeps its natural AutoGrow height
+// so wrapping, caret placement and IME state stay independent of the tween.
+func (g *replyGrowth) wrap(cx *el.Context, id string, input *el.InputEl) *el.DivEl {
+	if g.id != id {
+		*g = replyGrowth{id: id}
+	}
+	box := el.Div().Grow().W(el.Dp(0)).Reveal(1).Child(input)
+	transition := el.Tween(130*time.Millisecond, el.EaseOut)
+	if g.target > 0 && !el.ReducedMotion() {
+		box.H(el.Dp(g.height.Sample(cx, g.target, transition)))
+	}
+	return box.Decorate(func(gtx core.C, draw func()) {
+		draw()
+		if !gtx.Enabled() {
+			return
+		}
+		_, h := cx.LayoutSize(input)
+		if h <= 0 {
+			return
+		}
+		if g.target == 0 || el.ReducedMotion() {
+			g.height.Set(h)
+		} else if h != g.target {
+			// Start on the measurement frame so the next frame already moves.
+			g.height.Sample(cx, h, transition)
+		}
+		g.target = h
+	})
+}
+
 func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 	_, vh := cx.ViewportSize()
 	compactIME := vh > 0 && vh < 560
@@ -1844,7 +1928,7 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 	dock.Child(imgStripSlot)
 
 	capsule := row().Grow().W(el.Dp(0)).Gap(4).Pl(6).Pr(6).Py(5).Rounded(24).
-		Bg(ui.surface).Border(1, ui.border).Shadow(theme.ElevationSm).Items(el.Center)
+		Bg(ui.surface).Border(1, ui.border).Shadow(theme.ElevationSm).Items(el.End)
 
 	attachIconColor := ui.muted
 	attachBg := transparent()
@@ -1868,7 +1952,7 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 		MinH(el.Dp(36)).Pl(8).Pr(4).Py(7).
 		Bg(transparent()).Border(0, transparent()).
 		FocusStyle(func(s *el.Style) { s.Bg(transparent()).BorderColor(transparent()) }).
-		Grow().W(el.Dp(0))
+		WFull().NoShrink()
 	a.attachInputTouch(cx, input, inputTouchConfig{
 		id:         replyID,
 		multiline:  true,
@@ -1878,7 +1962,7 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 		padTopDp:   7,
 		fontSizeSp: bodySize,
 	})
-	capsule.Child(input)
+	capsule.Child(a.replyGrowth.wrap(cx, replyID, input))
 
 	hasDraft := strings.TrimSpace(a.draft) != "" || len(a.pendingImages) > 0
 	action := el.Div().W(el.Dp(36)).H(el.Dp(36)).NoShrink().Rounded(18).Center()
@@ -1900,6 +1984,6 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 	}
 	capsule.Child(action)
 
-	dock.Child(row().Gap(6).Items(el.Center).Child(attachBtn, capsule))
+	dock.Child(row().Gap(6).Items(el.End).Child(attachBtn.Mb(6), capsule))
 	root.Child(dock)
 }
