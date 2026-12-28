@@ -2,6 +2,7 @@
 package mobile
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log"
@@ -187,7 +188,7 @@ func Run(root string) {
 		}
 		a.selectHost(selected)
 	}
-	a.win = window.Open(window.Options{Title: "OneCatch", Width: 390, Height: 820, Content: &mobileRoot{a, el.Root(a)}})
+	a.win = window.Open(window.Options{Title: "OneCatch", Width: 390, Height: 820, EdgeToEdge: true, Content: &mobileRoot{a, el.Root(a)}})
 	syncSystemBars(a.win, ui.canvas)
 	window.MainWithOptions(window.MainOptions{OnQuit: s.Close})
 }
@@ -304,7 +305,7 @@ func (a *client) navigate(p screen) {
 	if a.page == conversation && p != conversation {
 		a.saveReplyDraft()
 	}
-	if p != conversation {
+	if p == pairing && a.device.ID == "" {
 		a.hideSidebar = false
 	}
 	a.page = p
@@ -490,6 +491,7 @@ func (a *client) syncInbox() {
 			a.host = host
 			a.syncRecovered()
 			a.rememberProjectNames()
+			a.ensureDefaultCompose()
 			return true
 		})
 	}()
@@ -775,6 +777,57 @@ func (a *client) pollRun() {
 	}()
 }
 
+// describeActionError turns a host response into a clear user message and
+// reports whether delivery was uncertain (network/timeout) and requires resync.
+// Explicit HTTP 4xx policy rejections (e.g. phone_sandbox_exceeded) must surface
+// their reason without locking the composer behind stale reconnect UI.
+func describeActionError(err error, fallback string) (string, bool) {
+	var remote worker.RemoteError
+	if !errors.As(err, &remote) {
+		return fallback, true
+	}
+	switch remote.Code {
+	case "phone_sandbox_unsupported":
+		return "电脑端不支持项目权限，请更新电脑端后重试", false
+	case "worker_unauthorized":
+		return accessDeniedNotice, false
+	case "worker_runtime_unavailable":
+		return "该 Agent 在电脑端不可用，请检查电脑端配置", false
+	case "worker_unavailable":
+		return fallback, true
+	case "shared_run_failed":
+		code, detail, ok := strings.Cut(strings.TrimSpace(remote.Message), ": ")
+		detail = strings.TrimSpace(detail)
+		if ok {
+			switch code {
+			case "phone_sandbox_exceeded":
+				return cmp.Or(detail, "此对话的权限高于手机或项目上限，请新建任务"), false
+			case "phone_read_only":
+				lower := strings.ToLower(detail)
+				switch {
+				case strings.Contains(lower, "worktree"):
+					return "当前项目为只读权限，无法新建 Worktree", false
+				case strings.Contains(lower, "branch"):
+					return "当前项目为只读权限，无法切换分支", false
+				}
+				return cmp.Or(detail, "当前项目为只读权限，无法执行此操作"), false
+			case "phone_sandbox_invalid":
+				return "项目权限参数无效，请重新选择", false
+			case "workspace_not_found":
+				return "该项目已不在电脑端共享列表中，请刷新项目列表", false
+			case "task_not_found", "run_not_found":
+				return "电脑端未找到此会话，请刷新会话列表", false
+			case "runtime_locked":
+				return "此会话已绑定原有 Agent，无法切换", false
+			case "security_full_sandbox_disabled", "security_full_sandbox_confirmation_required":
+				return "此对话需要电脑端完全访问确认，请先在电脑端操作或新建任务", false
+			}
+		}
+		return fallback, false
+	}
+	return fallback, false
+}
+
 func (a *client) send() {
 	if a.busy {
 		return
@@ -800,7 +853,7 @@ func (a *client) send() {
 		WorktreeID:      strings.TrimSpace(a.worktreeID),
 		Branch:          strings.TrimSpace(a.worktreeBranch),
 	}
-	if a.page == compose {
+	if a.page == compose || a.page == inbox {
 		input.Sandbox = a.projectAccess(a.project)
 	}
 	if a.page == conversation {
@@ -809,7 +862,12 @@ func (a *client) send() {
 			a.request(func(context.Context) (commit, error) {
 				queue, err := a.service.QueueFollowUp(run.ID, prompt, images...)
 				if err != nil {
-					return func() { a.stale = true }, errors.New("未能确认入队，请刷新后检查待发消息")
+					msg, stale := describeActionError(err, "未能确认入队，请刷新后检查待发消息")
+					return func() {
+						if stale {
+							a.stale = true
+						}
+					}, errors.New(msg)
 				}
 				return func() {
 					run.Queued = queue
@@ -830,11 +888,8 @@ func (a *client) send() {
 	a.request(func(ctx context.Context) (commit, error) {
 		view, err := a.service.StartRun(ctx, input)
 		if err != nil {
-			var remote worker.RemoteError
-			if errors.As(err, &remote) && remote.Code == "phone_sandbox_unsupported" {
-				return nil, errors.New("电脑端不支持项目权限，请更新电脑端后重试")
-			}
-			return nil, errors.New("未能确认任务启动，请刷新任务列表并检查电脑上的 Agent")
+			msg, _ := describeActionError(err, "未能确认任务启动，请刷新任务列表并检查电脑上的 Agent")
+			return nil, errors.New(msg)
 		}
 		return func() {
 			a.finishSend(view)
@@ -858,6 +913,24 @@ func (a *client) finishSend(view mobile.RunView) {
 
 func (a *client) openCompose(defaultProject string) {
 	a.navigate(compose)
+	a.initCompose(defaultProject)
+}
+
+func (a *client) ensureDefaultCompose() {
+	projects := a.orderedProjects()
+	if len(projects) == 0 {
+		return
+	}
+	if a.project == "" || !a.hasProject(a.project) || a.harness == "" {
+		target := a.project
+		if target == "" || !a.hasProject(target) {
+			target = projects[0].ID
+		}
+		a.initCompose(target)
+	}
+}
+
+func (a *client) initCompose(defaultProject string) {
 	a.project = defaultProject
 	a.harness = ""
 	if names := a.runtimes(); len(names) > 0 {
@@ -898,7 +971,7 @@ func (a *client) loadComposeOptions() {
 		defer cancel()
 		opts, err := a.service.ComposeOptions(ctx, workerID, projectID, runtimeID)
 		core.UpdateIf(func() bool {
-			if a.composeReqGen != gen || a.page != compose {
+			if a.composeReqGen != gen || (a.page != compose && a.page != inbox) {
 				return false
 			}
 			a.composeLoading = false
@@ -923,7 +996,12 @@ func (a *client) control(request, decision string) {
 			err = a.service.RespondPermission(ctx, mobile.PermissionDecisionInput{RunID: id, RequestID: request, Decision: decision})
 		}
 		if err != nil {
-			return func() { a.stale = true }, errors.New("操作未确认，请刷新检查任务状态")
+			msg, stale := describeActionError(err, "操作未确认，请刷新检查任务状态")
+			return func() {
+				if stale {
+					a.stale = true
+				}
+			}, errors.New(msg)
 		}
 		return func() { a.confirmStop = false; a.read(false) }, nil
 	})
@@ -1058,7 +1136,8 @@ func (a *client) saveQueuedEdit() {
 	a.request(func(context.Context) (commit, error) {
 		queue, err := a.service.EditFollowUp(run.ID, instructionID, text)
 		if err != nil {
-			return func() { a.closeQueuedEdit() }, errors.New("修改待发送消息失败，消息可能已发送或连接断开")
+			msg, _ := describeActionError(err, "修改待发送消息失败，消息可能已发送或连接断开")
+			return func() { a.closeQueuedEdit() }, errors.New(msg)
 		}
 		return func() {
 			run.Queued = queue
@@ -1074,7 +1153,8 @@ func (a *client) steerQueued(id string) {
 	a.request(func(ctx context.Context) (commit, error) {
 		queue, err := a.service.SteerFollowUp(ctx, run.ID, id)
 		if err != nil {
-			return func() { a.show(run) }, errors.New("未能确认调整结果，请检查连接和队列状态")
+			msg, _ := describeActionError(err, "未能确认调整结果，请检查连接和队列状态")
+			return func() { a.show(run) }, errors.New(msg)
 		}
 		return func() {
 			run.Queued = queue
@@ -1093,7 +1173,13 @@ func (a *client) removeQueuedEdit() {
 	a.request(func(context.Context) (commit, error) {
 		queue, err := a.service.DequeueFollowUp(run.ID, instructionID)
 		if err != nil {
-			return func() { a.stale = true }, errors.New("撤回待发送消息失败，消息可能已发送或连接断开")
+			msg, stale := describeActionError(err, "撤回待发送消息失败，消息可能已发送或连接断开")
+			return func() {
+				a.closeQueuedEdit()
+				if stale {
+					a.stale = true
+				}
+			}, errors.New(msg)
 		}
 		return func() {
 			run.Queued = queue

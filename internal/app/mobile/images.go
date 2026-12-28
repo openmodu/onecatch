@@ -166,7 +166,7 @@ func splitMarkdownImages(body string) []mdSegment {
 }
 
 // findNextMarkdownImageOutsideCode finds the next "![" at or after start on
-// line while skipping inline CommonMark backtick code spans (`...`, ``...``).
+// line while skipping inline CommonMark backtick code spans (`...`, “...“).
 func findNextMarkdownImageOutsideCode(line string, start int) int {
 	for i := start; i < len(line); {
 		if line[i] == '\\' && i+1 < len(line) {

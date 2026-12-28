@@ -68,11 +68,12 @@ func (a *client) slidePosition(cx *el.Context) float32 {
 }
 
 func (a *client) inboxLayer(cx *el.Context, root *el.DivEl, position float32) {
-	width, _ := cx.ViewportSize()
+	width, _ := a.usableSize(cx)
+	wide := a.usesWorkspaceShell(width)
 	layer := el.Div().ID("inbox-page").Absolute().Left(0).Right(0).Top(0).Bottom(0).Bg(ui.canvas).
-		Translate(-width*.18*position, 0).Disabled(a.page != inbox && sidebarWidth(width) == 0)
-	if side := sidebarWidth(width); side > 0 {
-		layer.Right(width - side)
+		Translate(-width*.18*position, 0).Disabled(a.page != inbox && !wide)
+	if wide {
+		layer.Right(width - sidebarWidth(width)).Bg(ui.subtle)
 	}
 	a.renderInbox(cx, layer)
 	root.Child(layer)

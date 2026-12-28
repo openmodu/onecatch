@@ -37,6 +37,8 @@ func TestPreview(t *testing.T) {
 		}
 	}
 	shot(pairing, "pair")
+	wide("pair_pad", 1133, 699)
+	wide("pair_portrait", 744, 1080)
 	a.device = worker.Info{ID: "mac", Name: "MacBook Pro", BaseURL: "https://192.168.1.10:9232"}
 	a.devices = []worker.Info{a.device,
 		{ID: "pc", Name: "办公室电脑", BaseURL: "https://192.168.1.11:9232"},
@@ -44,6 +46,7 @@ func TestPreview(t *testing.T) {
 	}
 	a.deviceStatuses = map[string]deviceStatus{"mac": {label: "在线", latency: 12}, "pc": {label: "不可达"}, "linux": {label: "需授权"}}
 	shot(pairing, "devices")
+	wide("devices_pad", 1133, 699)
 	wide("devices_narrow", 320, 680)
 	a.devices = a.devices[:1]
 	a.host = mobile.HostSnapshot{
@@ -100,6 +103,8 @@ func TestPreview(t *testing.T) {
 		},
 	}
 	shot(compose, "compose")
+	wide("pad_compose", 1200, 800)
+	wide("pad_compose_portrait", 744, 1080)
 	a.composePicker = composePickerWorktree
 	shot(compose, "compose_picker")
 	wide("pad_picker", 1100, 740)
@@ -152,10 +157,13 @@ func TestPreview(t *testing.T) {
 	a.runMenu.mode = runMenuStatus
 	wide("session_status", 320, 680)
 	wide("session_status_ime", 390, 420)
+	wide("pad_modal_status", 1200, 800)
 	a.closeRunMenu()
 	wide("fold", 680, 820)
 	wide("portrait", 800, 1200)
 	wide("pad", 1200, 800)
+	wide("mini", 1133, 699)
+	wide("mini_portrait", 744, 1080)
 	wide("cover", 320, 780)
 	a.openQueuedEdit("q1", a.run.Queued[0].Text)
 	shot(conversation, "chat_queued_edit")
@@ -262,9 +270,9 @@ func TestPreview(t *testing.T) {
 			Source:    "Codex App Server",
 			FetchedAt: now,
 			RateLimits: []agentrun.AccountRateLimit{{
-				ID:       "codex",
-				PlanType: "Pro",
-				Primary:  &agentrun.AccountRateLimitWindow{UsedPercent: 38, WindowDurationMins: 300, ResetsAt: now.Add(2*time.Hour + 24*time.Minute).Unix()},
+				ID:        "codex",
+				PlanType:  "Pro",
+				Primary:   &agentrun.AccountRateLimitWindow{UsedPercent: 38, WindowDurationMins: 300, ResetsAt: now.Add(2*time.Hour + 24*time.Minute).Unix()},
 				Secondary: &agentrun.AccountRateLimitWindow{UsedPercent: 78, WindowDurationMins: 10080, ResetsAt: now.Add(2*24*time.Hour + 6*time.Hour).Unix()},
 			}},
 			DailyUsage: codexDays,
@@ -276,9 +284,9 @@ func TestPreview(t *testing.T) {
 			Source:    "Claude Code",
 			FetchedAt: now,
 			RateLimits: []agentrun.AccountRateLimit{{
-				ID:       "claude",
-				PlanType: "Max",
-				Primary:  &agentrun.AccountRateLimitWindow{UsedPercent: 92, WindowDurationMins: 300, ResetsAt: now.Add(48 * time.Minute).Unix()},
+				ID:        "claude",
+				PlanType:  "Max",
+				Primary:   &agentrun.AccountRateLimitWindow{UsedPercent: 92, WindowDurationMins: 300, ResetsAt: now.Add(48 * time.Minute).Unix()},
 				Secondary: &agentrun.AccountRateLimitWindow{UsedPercent: 46, WindowDurationMins: 10080, ResetsAt: now.Add(4 * 24 * time.Hour).Unix()},
 			}},
 			DailyUsage: claudeDays,
@@ -292,12 +300,15 @@ func TestPreview(t *testing.T) {
 	applyTheme(false)
 	a.dark = false
 	shot(usage, "usage")
+	wide("pad_usage", 1200, 960)
+	wide("pad_usage_portrait", 744, 1180)
 	if err := window.Screenshot(el.Root(a), 390, 1360, filepath.Join(dir, "usage_full.png")); err != nil {
 		t.Fatal(err)
 	}
 	applyTheme(true)
 	a.dark = true
 	shot(usage, "usage_dark")
+	wide("pad_usage_dark", 1200, 960)
 	if err := window.Screenshot(el.Root(a), 390, 1360, filepath.Join(dir, "usage_full_dark.png")); err != nil {
 		t.Fatal(err)
 	}

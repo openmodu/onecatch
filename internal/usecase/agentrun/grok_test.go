@@ -516,7 +516,7 @@ done
 			var asked PermissionRequest
 			var events []Event
 			if _, err := runner.Run(context.Background(), Request{
-				Prompt: "run the tests", Workspace: t.TempDir(), Sandbox: SandboxWorkspaceWrite,
+				Prompt: "run the tests", Workspace: t.TempDir(), Sandbox: SandboxWorkspaceWrite, StepRunID: "step_turn2",
 				PermissionHandler: func(_ context.Context, request PermissionRequest) (PermissionDecision, error) {
 					asked = request
 					return testCase.decision, nil
@@ -525,7 +525,7 @@ done
 				t.Fatalf("run: %v", err)
 			}
 
-			if asked.ToolName != "Run tests" || asked.ToolUseID != "t-1" {
+			if asked.ID != "grok-step_turn2-7" || asked.ToolName != "Run tests" || asked.ToolUseID != "t-1" {
 				t.Fatalf("permission request = %+v", asked)
 			}
 			// The card renders the tool's input, so rawInput has to survive.

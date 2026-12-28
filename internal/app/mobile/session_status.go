@@ -64,6 +64,27 @@ func (a *client) sessionStatusBar(cx *el.Context, s sessionUsage) el.Element {
 	return slot.Child(pill.Child(assets.Lucide(cx, "chevron-right", 13, ui.faint)))
 }
 
+func (a *client) tabletSessionStatusChip(cx *el.Context, s sessionUsage, compact bool) el.Element {
+	chip := row().Name("查看会话状态").Gap(5).H(el.Dp(32)).Px(10).Rounded(9).NoShrink().
+		Bg(ui.subtle).Border(1, ui.seam).
+		Active(func(style *el.Style) { style.Bg(ui.subtleHover) }).
+		OnClick(func() {
+			a.openRunMenu(a.run, true)
+			a.runMenu.mode = runMenuStatus
+		}).
+		Child(
+			assets.Lucide(cx, "chart-no-axes-column", 13, ui.accentInk),
+			el.Text(formatCompactTokens(s.total)).Mono().Medium().TextSize(captionSize).TextColor(ui.ink),
+		)
+	if s.InputTokens > 0 && !compact {
+		chip.Child(
+			el.Text("·").TextSize(captionSize).TextColor(ui.faint),
+			el.Text(s.hitRate).Mono().Medium().TextSize(captionSize).TextColor(ui.accentInk),
+		)
+	}
+	return chip
+}
+
 func (a *client) sessionStatusDetails() el.Element {
 	// Read the live run so a push can update an already open sheet.
 	s := usageForSession(a.run)

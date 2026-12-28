@@ -275,17 +275,76 @@ func (a *client) renderUsage(cx *el.Context, root *el.DivEl) {
 		}
 	}
 
-	topBar := row().Gap(10).Px(16).Pt(10).Pb(8).NoShrink().Bg(ui.canvas).Child(
-		subtleIconButton(cx, "chevron-left", "返回", func() { a.finishBack() }),
-		el.Div().Grow().W(el.Dp(0)).Gap(1).Child(
-			el.Text("用量").TextSize(navTitleSize+1).Bold().TextColor(ui.ink).MaxLines(1),
-			el.Text(a.device.Name).TextSize(microSize).TextColor(ui.muted).MaxLines(1),
-		),
-		spinningIconButton(cx, "refresh-cw", "刷新用量", a.usageLoading, func() { a.loadUsage(true) }),
-	)
-	root.Child(topBar)
+	vw, _ := a.usableSize(cx)
+	wide := a.usesWorkspaceShell(vw)
+	dw := a.detailPaneWidth(cx)
 
-	panel := body("usage-"+a.device.ID).Pt(4).Pb(36).Gap(14)
+	buildFilterStrip := func() el.Element {
+		filterRow := row().Gap(6).NoShrink()
+		addChip := func(id, label string, withIcon bool) {
+			active := a.usageFilter == id
+			bg, border, fg := ui.surface, ui.seam, ui.muted
+			if active {
+				bg, border, fg = ui.accentSoft, ui.accentBorder, ui.accentInk
+			}
+			chip := row().Name("筛选 "+label).Gap(6).H(el.Dp(32)).Px(11).Rounded(16).NoShrink().
+				Bg(bg).Border(1, border).
+				Active(func(s *el.Style) { s.Bg(ui.subtle) }).
+				OnClick(func() {
+					a.usageFilter = id
+					a.usageSelectedDay = ""
+				})
+			if withIcon {
+				chip.Child(runtimeMark(cx, id, 14))
+			}
+			txt := el.Text(label).TextSize(captionSize).TextColor(fg)
+			if active {
+				txt.Bold()
+			} else {
+				txt.Medium()
+			}
+			chip.Child(txt)
+			filterRow.Child(chip)
+		}
+		addChip("", "全部", false)
+		for _, item := range a.usageItems {
+			id := string(item.Runtime)
+			addChip(id, agentName(id), true)
+		}
+		return filterRow
+	}
+
+	inlineHeaderFilter := wide && len(a.usageItems) > 1 && dw >= 620
+	if wide {
+		right := row().Gap(8).NoShrink()
+		if inlineHeaderFilter {
+			right.Child(buildFilterStrip())
+		}
+		right.Child(toolbarSpinButton(cx, "refresh-cw", "刷新用量", a.usageLoading, func() { a.loadUsage(true) }))
+		root.Child(tabletDetailHeader(
+			a.sidebarToggleButton(cx),
+			el.Div().Grow().W(el.Dp(0)).Gap(1).Child(
+				el.Text("用量").TextSize(navTitleSize).Bold().TextColor(ui.ink).MaxLines(1),
+				el.Text(a.device.Name).TextSize(microSize).TextColor(ui.muted).MaxLines(1),
+			),
+			right,
+		))
+	} else {
+		topBar := row().Gap(10).Px(16).Pt(10).Pb(8).NoShrink().Bg(ui.canvas).Child(
+			subtleIconButton(cx, "chevron-left", "返回", func() { a.finishBack() }),
+			el.Div().Grow().W(el.Dp(0)).Gap(1).Child(
+				el.Text("用量").TextSize(navTitleSize+1).Bold().TextColor(ui.ink).MaxLines(1),
+				el.Text(a.device.Name).TextSize(microSize).TextColor(ui.muted).MaxLines(1),
+			),
+			spinningIconButton(cx, "refresh-cw", "刷新用量", a.usageLoading, func() { a.loadUsage(true) }),
+		)
+		root.Child(topBar)
+	}
+
+	panel := body("usage-" + a.device.ID).Pt(4).Pb(36).Gap(14)
+	if wide {
+		panel.Px(a.detailInsetX(cx, usageReadingMaxW, 24)).Pt(20).Pb(36).Gap(18)
+	}
 
 	if a.usageErr != "" {
 		panel.Child(
@@ -331,41 +390,10 @@ func (a *client) renderUsage(cx *el.Context, root *el.DivEl) {
 		return
 	}
 
-	// 1. Horizontal provider filter strip (only shown when > 1 provider).
-	if len(a.usageItems) > 1 {
-		filterRow := row().Gap(8).NoShrink()
-		addChip := func(id, label string, withIcon bool) {
-			active := a.usageFilter == id
-			bg, border, fg := ui.surface, ui.seam, ui.muted
-			if active {
-				bg, border, fg = ui.accentSoft, ui.accentBorder, ui.accentInk
-			}
-			chip := row().Name("筛选 "+label).Gap(6).H(el.Dp(34)).Px(12).Rounded(17).NoShrink().
-				Bg(bg).Border(1, border).
-				Active(func(s *el.Style) { s.Bg(ui.subtle) }).
-				OnClick(func() {
-					a.usageFilter = id
-					a.usageSelectedDay = ""
-				})
-			if withIcon {
-				chip.Child(runtimeMark(cx, id, 14))
-			}
-			txt := el.Text(label).TextSize(captionSize).TextColor(fg)
-			if active {
-				txt.Bold()
-			} else {
-				txt.Medium()
-			}
-			chip.Child(txt)
-			filterRow.Child(chip)
-		}
-		addChip("", "全部", false)
-		for _, item := range a.usageItems {
-			id := string(item.Runtime)
-			addChip(id, agentName(id), true)
-		}
+	// 1. Horizontal provider filter strip (only shown when > 1 provider and not already in tablet header).
+	if len(a.usageItems) > 1 && !inlineHeaderFilter {
 		panel.Child(
-			el.Div().ID("usage-filter-strip").ScrollX().Scrollbars(el.ScrollbarHidden).NoShrink().Child(filterRow),
+			el.Div().ID("usage-filter-strip").ScrollX().Scrollbars(el.ScrollbarHidden).NoShrink().Child(buildFilterStrip()),
 		)
 	}
 
@@ -377,7 +405,7 @@ func (a *client) renderUsage(cx *el.Context, root *el.DivEl) {
 		filtered = append(filtered, item)
 	}
 
-	// 2. Real-time Rate Limits & Quota Headroom (highest operational urgency on mobile).
+	// 2. Real-time Rate Limits & Quota Headroom (2-column grid on wide tablet panes).
 	var quotaCards []el.Element
 	for _, item := range filtered {
 		if len(item.RateLimits) > 0 || item.Warning != "" {
@@ -386,8 +414,21 @@ func (a *client) renderUsage(cx *el.Context, root *el.DivEl) {
 	}
 	if len(quotaCards) > 0 {
 		quotaSection := el.Div().Gap(10).Child(sectionLabel("实时限额"))
-		for _, c := range quotaCards {
-			quotaSection.Child(c)
+		if wide && dw >= 660 && len(quotaCards) > 1 {
+			for i := 0; i < len(quotaCards); i += 2 {
+				gridRow := el.Div().Row().Gap(14).Items(el.Stretch)
+				gridRow.Child(el.Div().Grow().W(el.Dp(0)).Child(quotaCards[i]))
+				if i+1 < len(quotaCards) {
+					gridRow.Child(el.Div().Grow().W(el.Dp(0)).Child(quotaCards[i+1]))
+				} else {
+					gridRow.Child(el.Div().Grow().W(el.Dp(0)))
+				}
+				quotaSection.Child(gridRow)
+			}
+		} else {
+			for _, c := range quotaCards {
+				quotaSection.Child(c)
+			}
 		}
 		panel.Child(quotaSection)
 	}
@@ -572,6 +613,71 @@ func (a *client) renderUsageLedger(cx *el.Context, s mobileUsageSummary, now tim
 		leadSub = "今日暂无消耗"
 	}
 
+	lifetimeText := "—"
+	if s.Available[0] {
+		lifetimeText = formatCompactTokens(s.Lifetime)
+	}
+	peakText := "—"
+	if s.Available[1] {
+		peakText = formatCompactTokens(s.Peak)
+	}
+	longestVal, longestUnit := "—", ""
+	if s.Available[3] {
+		longestVal, longestUnit = fmt.Sprintf("%d", s.Longest), "天"
+	}
+
+	vw, _ := a.usableSize(cx)
+	if a.usesWorkspaceShell(vw) && a.detailPaneWidth(cx) >= 620 {
+		// Tablet 4-column horizontal KPI ledger bar.
+		vRule := func() el.Element { return el.Div().W(el.Dp(1)).H(el.Dp(48)).NoShrink().Bg(ui.seam) }
+		leadCol := el.Div().Grow().W(el.Dp(0)).Px(16).Py(14).Gap(4)
+		leadTop := row().Gap(8).Child(el.Text(leadLabel).TextSize(captionSize).Medium().TextColor(ui.muted))
+		if s.Available[2] {
+			pillBg, pillFg, dotClr := ui.subtle, ui.muted, ui.faint
+			if s.Current > 0 {
+				pillBg, pillFg, dotClr = ui.accentSoft, ui.accentInk, ui.accent
+			}
+			leadTop.Child(
+				row().Gap(4).Px(7).Py(2).Rounded(8).Bg(pillBg).NoShrink().Child(
+					el.Div().W(el.Dp(5)).H(el.Dp(5)).Rounded(3).Bg(dotClr),
+					el.Text(fmt.Sprintf("连续 %d 天", s.Current)).TextSize(10).Bold().TextColor(pillFg),
+				),
+			)
+		}
+		leadCol.Child(
+			leadTop,
+			el.Text(leadVal).Mono().TextSize(24).Bold().TextColor(ui.ink).MaxLines(1),
+			el.Text(leadSub).TextSize(microSize).TextColor(ui.faint).MaxLines(1),
+		)
+		statCol := func(label, val, unitStr, sub string) el.Element {
+			valRow := row().Gap(3).Items(el.End).Child(
+				el.Text(val).Mono().TextSize(20).Bold().TextColor(ui.ink).MaxLines(1),
+			)
+			if unitStr != "" {
+				valRow.Child(el.Text(unitStr).TextSize(captionSize).Medium().TextColor(ui.muted).Pb(2))
+			}
+			col := el.Div().Grow().W(el.Dp(0)).Px(16).Py(14).Gap(4).Child(
+				el.Text(label).TextSize(captionSize).Medium().TextColor(ui.muted).MaxLines(1),
+				valRow,
+			)
+			if sub != "" {
+				col.Child(el.Text(sub).TextSize(microSize).TextColor(ui.faint).MaxLines(1))
+			}
+			return col
+		}
+		return ledger.Child(
+			row().Gap(0).Child(
+				leadCol,
+				vRule(),
+				statCol("累计 Token", lifetimeText, "", "历史总消耗"),
+				vRule(),
+				statCol("单日峰值", peakText, "", "最高单日"),
+				vRule(),
+				statCol("最长连续", longestVal, longestUnit, fmt.Sprintf("活跃 %d 天", s.Active)),
+			),
+		)
+	}
+
 	topBlock := row().Gap(12).Px(16).Py(15).Items(el.Center).Child(
 		el.Div().Grow().W(el.Dp(0)).Gap(4).Child(
 			el.Text(leadLabel).TextSize(captionSize).Medium().TextColor(ui.muted),
@@ -597,7 +703,7 @@ func (a *client) renderUsageLedger(cx *el.Context, s mobileUsageSummary, now tim
 	// Bottom 3-column hairline-separated ledger strip.
 	statCell := func(label, val, unitStr string) el.Element {
 		valRow := row().Gap(3).Items(el.End).Child(
-			el.Text(val).Mono().TextSize(taskTitleSize+1).Bold().TextColor(ui.ink).MaxLines(1),
+			el.Text(val).Mono().TextSize(taskTitleSize + 1).Bold().TextColor(ui.ink).MaxLines(1),
 		)
 		if unitStr != "" {
 			valRow.Child(el.Text(unitStr).TextSize(microSize).Medium().TextColor(ui.muted).Pb(1))
@@ -608,19 +714,6 @@ func (a *client) renderUsageLedger(cx *el.Context, s mobileUsageSummary, now tim
 		)
 	}
 	vRule := func() el.Element { return el.Div().W(el.Dp(1)).H(el.Dp(36)).NoShrink().Bg(ui.seam) }
-
-	lifetimeText := "—"
-	if s.Available[0] {
-		lifetimeText = formatCompactTokens(s.Lifetime)
-	}
-	peakText := "—"
-	if s.Available[1] {
-		peakText = formatCompactTokens(s.Peak)
-	}
-	longestVal, longestUnit := "—", ""
-	if s.Available[3] {
-		longestVal, longestUnit = fmt.Sprintf("%d", s.Longest), "天"
-	}
 
 	ledger.Child(
 		row().Gap(0).Child(
@@ -743,7 +836,10 @@ func (a *client) renderUsageTrendCard(cx *el.Context, s mobileUsageSummary, now 
 	}
 
 	// Custom crisp bar plot (zero clipped axes, every bar tappable).
-	const plotH = float32(108)
+	plotH := float32(108)
+	if vw, _ := a.usableSize(cx); a.usesWorkspaceShell(vw) {
+		plotH = 136
+	}
 	barGap := float32(5)
 	barRadius := float32(4)
 	if n == 30 {
@@ -798,18 +894,25 @@ func (a *client) renderUsageTrendCard(cx *el.Context, s mobileUsageSummary, now 
 }
 
 func (a *client) renderUsageHeatmapCard(cx *el.Context, s mobileUsageSummary, now time.Time) el.Element {
-	vw, _ := cx.ViewportSize()
+	vw, _ := a.usableSize(cx)
 	if vw <= 0 {
 		vw = 390
 	}
-	// Fit exact whole weeks cleanly edge-to-edge inside the mobile card without
-	// horizontal scroll fighting vertical page scroll.
+	// Fit exact whole weeks cleanly edge-to-edge inside the card without
+	// horizontal scroll fighting vertical page scroll. On iPad, measure against
+	// the detail pane width rather than the full viewport width.
 	const cell = float32(13)
 	const gap = float32(3)
 	step := cell + gap
+	maxWeeks := 26
 	availW := max(180, vw-64)
+	if a.usesWorkspaceShell(vw) {
+		dw := min(usageReadingMaxW, max(float32(320), a.detailPaneWidth(cx)-48))
+		availW = max(180, dw-32)
+		maxWeeks = 44
+	}
 	weeks := int((availW + gap) / step)
-	weeks = max(12, min(26, weeks))
+	weeks = max(12, min(maxWeeks, weeks))
 
 	end := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	start := end.AddDate(0, 0, -(weeks-1)*7-int(end.Weekday()))

@@ -269,14 +269,17 @@ func transcript(r mobile.RunView) []message {
 		}
 		out = append(out, message{key: "prompt", label: "我", body: r.Prompt, attachments: paths})
 	}
-	answered := map[string]bool{}
-	resolved := map[string]bool{}
-	for _, e := range r.Events {
+	// Track the latest resolution index per ID so a reused request ID in a
+	// later turn (for example ACP's per-process "agy-1") is not hidden by an
+	// earlier turn's resolution.
+	answeredAt := map[string]int{}
+	resolvedAt := map[string]int{}
+	for i, e := range r.Events {
 		if e.Kind == agentrun.KindUserInputResolved && e.UserInput != nil {
-			answered[e.UserInput.ID] = true
+			answeredAt[e.UserInput.ID] = i
 		}
 		if e.Kind == agentrun.KindPermissionResolved && e.Permission != nil {
-			resolved[e.Permission.ID] = true
+			resolvedAt[e.Permission.ID] = i
 		}
 	}
 
@@ -359,8 +362,13 @@ func transcript(r mobile.RunView) []message {
 			}
 			m.label, m.body = "我", strings.Join(pairs, "\n\n")
 		case agentrun.KindUserInputRequest:
-			if r.Status != "running" || (e.UserInput != nil && answered[e.UserInput.ID]) {
+			if r.Status != "running" {
 				continue
+			}
+			if e.UserInput != nil {
+				if at, ok := answeredAt[e.UserInput.ID]; ok && at > i {
+					continue
+				}
 			}
 			m.label = "交互请求"
 			m.question = newQuestionDraft(r.ID, e.UserInput)
@@ -372,7 +380,10 @@ func transcript(r mobile.RunView) []message {
 			legacyQueue = nil
 		case agentrun.KindPermissionRequest:
 			p := e.Permission
-			if p == nil || resolved[p.ID] || r.Status != "running" {
+			if p == nil || r.Status != "running" {
+				continue
+			}
+			if at, ok := resolvedAt[p.ID]; ok && at > i {
 				continue
 			}
 			m.label = "请求授权"
@@ -1496,7 +1507,20 @@ func (a *client) sentToggle(cx *el.Context, key string, expanded bool) el.Elemen
 
 func (a *client) row(cx *el.Context, i int) el.Element {
 	content := a.messageRow(cx, i)
-	// Only the first message needs clearance. History scrolls under the glass.
+	width, _ := a.usableSize(cx)
+	wide := a.usesWorkspaceShell(width)
+	if wide {
+		extraX := max(float32(0), a.detailInsetX(cx, conversationReadingMaxW, 24)-16)
+		wrap := el.Div().WFull().Px(extraX).Child(content)
+		if i == 0 {
+			wrap.Pt(10)
+		}
+		if i == len(a.messages)-1 {
+			wrap.Pb(14)
+		}
+		return wrap
+	}
+	// Only the first message needs clearance on phone. History scrolls under the glass.
 	if i == 0 {
 		content = el.Div().WFull().Pt(conversationHeaderHeight - 10).Child(content)
 	}
@@ -1555,7 +1579,12 @@ func (a *client) messageRow(cx *el.Context, i int) el.Element {
 		key := m.key
 		bodyText := cleanDisplayText(m.body)
 		attGrid := a.renderMessageAttachments(cx, m.attachments, true)
-		wrap := el.Div().Pl(48).Items(el.End)
+		bubblePl := float32(48)
+		if w, _ := a.usableSize(cx); a.usesWorkspaceShell(w) {
+			readW := min(conversationReadingMaxW, a.detailPaneWidth(cx)-48)
+			bubblePl = max(float32(72), min(float32(200), readW*0.26))
+		}
+		wrap := el.Div().Pl(bubblePl).Items(el.End)
 		if i > 0 && a.messages[i-1].label != "我" {
 			wrap.Pt(10)
 		}
@@ -1799,50 +1828,88 @@ func conversationGlass(surface *el.DivEl) *el.DivEl {
 		Active(func(s *el.Style) { s.GlassBoost(0.35) })
 }
 
-func (a *client) conversationHeader(cx *el.Context) *el.DivEl {
-	circle := func(label string) *el.DivEl {
-		return conversationGlass(el.Div().W(el.Dp(44)).H(el.Dp(44)).Rounded(22).NoShrink().Center()).Name(label)
-	}
-	button := func(icon, label string, click func()) el.Element {
-		return circle(label).OnClick(click).Child(assets.Lucide(cx, icon, 19, ui.ink))
-	}
+func (a *client) conversationHeader(cx *el.Context) el.Element {
 	open := func() {
 		if !a.busy {
 			a.openRunMenu(a.run, true)
 		}
 	}
 	status, fg, _ := statusMeta(a.run.Status)
+	width, _ := a.usableSize(cx)
+	wide := a.usesWorkspaceShell(width)
+
+	// Tablet / iPad: full-width docked 56dp toolbar with crisp bottom hairline,
+	// branch badge, inline session token chip, refresh, and session actions.
+	if wide {
+		dw := a.detailPaneWidth(cx)
+		meta := row().Gap(6).Child(
+			el.Div().W(el.Dp(6)).H(el.Dp(6)).NoShrink().Rounded(3).Bg(fg),
+			el.Text(status).Medium().TextSize(microSize).TextColor(fg).NoShrink(),
+			el.Text("· "+agentName(string(a.run.Runtime))+" · "+a.projectName(a.run.WorkspaceID)).
+				MaxLines(1).TextSize(microSize).TextColor(ui.muted),
+		)
+		branch := strings.TrimSpace(a.run.Branch)
+		if branch == "" && a.run.Worktree != nil {
+			branch = strings.TrimSpace(a.run.Worktree.Branch)
+		}
+		if branch != "" && dw >= 540 {
+			meta.Child(
+				row().Gap(4).Px(6).Py(1).Rounded(5).Bg(ui.subtle).NoShrink().Child(
+					assets.Lucide(cx, "git-branch", 10, ui.accentInk),
+					el.Text(branch).Mono().TextSize(10).TextColor(ui.muted).MaxLines(1).MaxW(el.Dp(160)),
+				),
+			)
+		}
+		titleCol := el.Div().Grow().W(el.Dp(0)).Gap(2).Justify(el.Center).
+			Px(6).Py(4).Rounded(8).Name("会话详情").
+			Active(func(s *el.Style) { s.Bg(ui.subtle) }).
+			OnClick(open).
+			Child(
+				el.Text(title(a.run)).Bold().MaxLines(1).TextSize(taskTitleSize).TextColor(ui.ink),
+				meta,
+			)
+		right := row().Gap(4).NoShrink()
+		if usage := usageForSession(a.run); !a.stale && !a.confirmStop && usage.total > 0 {
+			right.Child(a.tabletSessionStatusChip(cx, usage, dw < 480))
+		}
+		right.Child(
+			toolbarSpinButton(cx, "refresh-cw", "刷新会话", a.busy, func() { a.read(false) }),
+			toolbarIconButton(cx, "ellipsis", "会话操作", false, open),
+		)
+		return tabletDetailHeader(a.sidebarToggleButton(cx), titleCol, right)
+	}
+
+	circle := func(label string) *el.DivEl {
+		return conversationGlass(el.Div().W(el.Dp(44)).H(el.Dp(44)).Rounded(22).NoShrink().Center()).Name(label)
+	}
+	button := func(icon, label string, click func()) el.Element {
+		return circle(label).OnClick(click).Child(assets.Lucide(cx, icon, 19, ui.ink))
+	}
 	meta := row().Gap(5).Child(
 		el.Div().W(el.Dp(6)).H(el.Dp(6)).NoShrink().Rounded(3).Bg(fg),
 		el.Text(status).Medium().TextSize(microSize).TextColor(fg).NoShrink(),
 		el.Text("· "+agentName(string(a.run.Runtime))+" · "+a.projectName(a.run.WorkspaceID)).
 			Grow().W(el.Dp(0)).MaxLines(1).TextSize(microSize).TextColor(ui.muted),
 	)
-	titleCol := conversationGlass(el.Div().Grow().W(el.Dp(0)).H(el.Dp(50)).Rounded(25).Px(15).Gap(2).Justify(el.Center)).
-		Name("会话详情").OnClick(open).Child(
-			el.Text(title(a.run)).Medium().MaxLines(1).TextSize(taskTitleSize).TextColor(ui.ink), meta)
-	bar := row().Gap(8).Px(12).H(el.Dp(conversationHeaderHeight)).NoShrink().Child(
-		button("chevron-left", "返回", a.back), titleCol,
+	bar := row().Gap(8).Px(12).H(el.Dp(conversationHeaderHeight)).NoShrink()
+	titleCol := conversationGlass(el.Div().Grow().W(el.Dp(0)).H(el.Dp(50)).Gap(2).Justify(el.Center).Rounded(25).Px(15))
+	bar.Child(
+		button("chevron-left", "返回", a.back),
+		titleCol.Name("会话详情").OnClick(open).Child(
+			el.Text(title(a.run)).Medium().MaxLines(1).TextSize(taskTitleSize).TextColor(ui.ink), meta),
 	)
 	if a.busy {
 		bar.Child(circle("同步中").Child(syncIcon(cx, "loader-circle", true)))
 	} else {
 		bar.Child(button("ellipsis", "会话操作", open))
 	}
-	if width, _ := cx.ViewportSize(); sidebarWidth(width) > 0 {
-		icon, label := "panel-left-close", "收起会话列表"
-		if a.hideSidebar {
-			icon, label = "panel-left-open", "展开会话列表"
-		}
-		bar.Child(button(icon, label, func() { a.hideSidebar = !a.hideSidebar }))
-	}
 	return bar
 }
 
 // Keep a stable slot so showing or dismissing a notice never changes the
 // focused reply editor's sibling index. Offline, this also hosts the retry.
-func (a *client) conversationNotice(cx *el.Context) el.Element {
-	slot := el.Div().NoShrink().Px(12).Pt(4)
+func (a *client) conversationNotice(cx *el.Context, padX float32) el.Element {
+	slot := el.Div().NoShrink().Px(padX).Pt(4)
 	if !a.stale && a.problem == "" {
 		return slot.Hidden(true)
 	}
@@ -1881,9 +1948,20 @@ func (a *client) conversationNotice(cx *el.Context) el.Element {
 }
 
 func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
+	width, _ := a.usableSize(cx)
+	wide := a.usesWorkspaceShell(width)
+	padX := float32(12)
+	if wide {
+		padX = a.detailInsetX(cx, conversationReadingMaxW, 24)
+	}
 	bar := a.conversationHeader(cx)
-	if a.opening {
+	if wide {
 		root.Child(bar)
+	}
+	if a.opening {
+		if !wide {
+			root.Child(bar)
+		}
 		// Avoid flashing a loading card when the transcript arrives during entry.
 		opacity := float32(1)
 		if a.detailSlide.active {
@@ -1899,16 +1977,21 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 	}
 
 	usage := usageForSession(a.run)
-	showUsage := !a.stale && !a.confirmStop && usage.total > 0
-	a.scroll.LatestButton(!showUsage)
+	showFloatingUsage := !wide && !a.stale && !a.confirmStop && usage.total > 0
+	a.scroll.LatestButton(!showFloatingUsage)
 	scrollBox := el.Div().WFull().HFull().Decorate(a.dismissSel.decorate(
 		func() bool {
 			return a.selection.active && a.selection.drag == 0 && time.Since(a.selection.startedAt) > 160*time.Millisecond
 		},
 		func() { a.selection.clear() },
 	)).Child(a.scroll.Render(cx))
-	scrollArea := el.Div().Grow().H(el.Dp(0)).Child(scrollBox, bar.Absolute().Top(0).Left(0).Right(0))
-	if showUsage {
+	scrollArea := el.Div().Grow().H(el.Dp(0)).Child(scrollBox)
+	if !wide {
+		if barDiv, ok := bar.(*el.DivEl); ok {
+			scrollArea.Child(barDiv.Absolute().Top(0).Left(0).Right(0))
+		}
+	}
+	if showFloatingUsage {
 		scrollArea.Child(a.sessionStatusBar(cx, usage))
 	}
 	if loupe := a.selection.magnifierOverlay(); loupe != nil {
@@ -1920,21 +2003,21 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 
 	root.Child(scrollArea)
 	if a.stale {
-		root.Child(a.conversationNotice(cx))
+		root.Child(a.conversationNotice(cx, padX))
 		return
 	}
 
 	// Keep a stable sibling slot before the composer dock so toggling live
 	// steps never shifts Keel's state key on the focused reply TextArea.
 	liveDock := a.renderLiveStepsDock(cx)
-	stepsSlot := el.Div().NoShrink().Bg(ui.canvas).Px(12).Pt(6).Pb(2).Hidden(liveDock == nil)
+	stepsSlot := el.Div().NoShrink().Bg(ui.canvas).Px(padX).Pt(6).Pb(2).Hidden(liveDock == nil)
 	if liveDock != nil {
 		stepsSlot.Child(liveDock)
 	}
-	root.Child(stepsSlot, a.conversationNotice(cx))
+	root.Child(stepsSlot, a.conversationNotice(cx, padX))
 
 	if a.run.Status == "running" && a.confirmStop {
-		confirmCard := el.Div().NoShrink().Bg(ui.canvas).Px(12).Pt(4).Pb(12).Child(
+		confirmCard := el.Div().NoShrink().Bg(ui.canvas).Px(padX).Pt(4).Pb(14).Child(
 			row().Gap(10).Px(14).Py(11).Rounded(16).Bg(ui.dangerSoft).Border(1, ui.dangerBorder).Child(
 				assets.Lucide(cx, "triangle-alert", 17, ui.danger),
 				el.Text("中断当前任务？").Bold().TextSize(subSize).TextColor(ui.ink).Grow(),
@@ -1949,6 +2032,104 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 	sendLabel := "发送"
 	if a.run.Status == "running" {
 		sendLabel = "排队"
+	}
+
+	// Keep left padding >= 8dp so Keel's empty-field caret (drawn 2..3.5dp
+	// left of inner.Min.X beside placeholder text) is never clipped away.
+	replyID := "reply-" + a.run.ID
+	maxGrowLines := 3
+	if wide {
+		maxGrowLines = 5
+	}
+	placeholder := a.replyHint()
+	if wide {
+		placeholder = "继续追问、补充要求或粘贴代码…"
+	}
+	input := el.TextArea().
+		ID(replyID).Name("追加指令").Bind(&a.draft).
+		Placeholder(placeholder).ReadOnly(a.busy).AutoGrow(1, maxGrowLines).
+		TextSize(bodySize).TextColor(ui.ink).
+		MinH(el.Dp(36)).Pl(8).Pr(4).Py(7).
+		Bg(transparent()).Border(0, transparent()).
+		FocusStyle(func(s *el.Style) { s.Bg(transparent()).BorderColor(transparent()) }).
+		WFull().NoShrink()
+	a.attachInputTouch(cx, input, inputTouchConfig{
+		id:         replyID,
+		multiline:  true,
+		readOnly:   a.busy,
+		padLeftDp:  8,
+		padRightDp: 4,
+		padTopDp:   7,
+		fontSizeSp: bodySize,
+	})
+
+	hasDraft := strings.TrimSpace(a.draft) != "" || len(a.pendingImages) > 0
+
+	// Grounded Tablet Composer Card (unified surface: images + editor + bottom action strip).
+	if wide {
+		dock := el.Div().NoShrink().Bg(ui.canvas).Px(padX).Pt(8).Pb(16)
+		imgStripSlot := el.Div().Px(4).Pt(2).Hidden(len(a.pendingImages) == 0)
+		if strip := a.renderPendingImagesStrip(cx); strip != nil {
+			imgStripSlot.Child(strip)
+		}
+
+		attachIconColor := ui.muted
+		attachBg := ui.subtle
+		attachText := "图片"
+		if len(a.pendingImages) > 0 {
+			attachIconColor = ui.accentInk
+			attachBg = ui.accentSoft
+			attachText = fmt.Sprintf("图片 %d/%d", len(a.pendingImages), maxPendingImages)
+		}
+		attachBtn := row().Name("添加图片").Gap(5).H(el.Dp(32)).Px(10).Rounded(9).NoShrink().
+			Bg(attachBg).
+			Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
+			Child(
+				assets.Lucide(cx, "paperclip", 14, attachIconColor),
+				el.Text(attachText).TextSize(captionSize).Medium().TextColor(attachIconColor),
+			)
+		a.attachReliableTap(cx, "attach-"+a.run.ID, attachBtn, a.busy, a.pickImages)
+
+		modelTag := row().Gap(5).Px(8).H(el.Dp(28)).Rounded(8).Bg(ui.canvas).Child(
+			assets.Lucide(cx, "sparkles", 12, ui.faint),
+			el.Text(a.replyHint()).TextSize(microSize).TextColor(ui.muted).MaxLines(1),
+		)
+
+		var action *el.DivEl
+		if a.run.Status == "running" && !hasDraft {
+			action = row().Name("中断").Gap(6).H(el.Dp(34)).Px(14).Rounded(10).NoShrink().
+				Bg(ui.dangerSoft).Border(1, ui.dangerBorder).
+				Active(func(s *el.Style) { s.Bg(ui.dangerBorder) }).
+				Child(
+					el.Div().W(el.Dp(10)).H(el.Dp(10)).Rounded(2).Bg(ui.danger),
+					el.Text("中断").TextSize(captionSize).Bold().TextColor(ui.danger),
+				)
+			a.attachReliableTap(cx, "stop-"+a.run.ID, action, a.busy, func() { a.confirmStop = true })
+		} else {
+			enabled := hasDraft && !a.busy
+			sendBg, sendFg := ui.accent, ui.onAccent
+			if !enabled {
+				sendBg, sendFg = ui.subtle, ui.faint
+			}
+			action = row().Name(sendLabel).Gap(5).H(el.Dp(34)).Px(14).Rounded(10).NoShrink().
+				Bg(sendBg).
+				Active(func(s *el.Style) { s.Bg(ui.accentHover) }).
+				Child(
+					assets.Lucide(cx, "arrow-up", 15, sendFg),
+					el.Text(sendLabel).TextSize(captionSize).Bold().TextColor(sendFg),
+				)
+			a.attachTap(cx, "send-"+a.run.ID, action, !enabled, a.send, replyID)
+		}
+
+		composerCard := el.Div().Rounded(16).Bg(ui.surface).Border(1, ui.border).Shadow(theme.ElevationSm).
+			Px(12).Pt(8).Pb(10).Gap(6).Child(
+			imgStripSlot,
+			el.Div().Row().WFull().Child(a.replyGrowth.wrap(cx, replyID, input)),
+			row().Gap(8).Pt(2).Child(attachBtn, modelTag, el.Div().Grow(), action),
+		)
+		dock.Child(composerCard)
+		root.Child(dock)
+		return
 	}
 
 	dock := el.Div().NoShrink().Bg(ui.canvas).Px(12).Pt(6).Pb(12).Gap(8)
@@ -1974,30 +2155,8 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 		Active(func(s *el.Style) { s.Bg(ui.subtle) }).
 		Child(assets.Lucide(cx, "paperclip", 18, attachIconColor))
 	a.attachReliableTap(cx, "attach-"+a.run.ID, attachBtn, a.busy, a.pickImages)
-
-	// Keep left padding >= 8dp so Keel's empty-field caret (drawn 2..3.5dp
-	// left of inner.Min.X beside placeholder text) is never clipped away.
-	replyID := "reply-" + a.run.ID
-	input := el.TextArea().
-		ID(replyID).Name("追加指令").Bind(&a.draft).
-		Placeholder(a.replyHint()).ReadOnly(a.busy).AutoGrow(1, 3).
-		TextSize(bodySize).TextColor(ui.ink).
-		MinH(el.Dp(36)).Pl(8).Pr(4).Py(7).
-		Bg(transparent()).Border(0, transparent()).
-		FocusStyle(func(s *el.Style) { s.Bg(transparent()).BorderColor(transparent()) }).
-		WFull().NoShrink()
-	a.attachInputTouch(cx, input, inputTouchConfig{
-		id:         replyID,
-		multiline:  true,
-		readOnly:   a.busy,
-		padLeftDp:  8,
-		padRightDp: 4,
-		padTopDp:   7,
-		fontSizeSp: bodySize,
-	})
 	capsule.Child(a.replyGrowth.wrap(cx, replyID, input))
 
-	hasDraft := strings.TrimSpace(a.draft) != "" || len(a.pendingImages) > 0
 	action := el.Div().W(el.Dp(36)).H(el.Dp(36)).NoShrink().Rounded(18).Center()
 	if a.run.Status == "running" && !hasDraft {
 		action.Name("中断").Bg(ui.dangerSoft).

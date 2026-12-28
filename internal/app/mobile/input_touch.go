@@ -23,13 +23,13 @@ import (
 const inputHoldDelay = 300 * time.Millisecond
 
 type inputTouchConfig struct {
-	id        string
-	multiline bool
-	readOnly  bool
-	password  bool
-	padLeftDp float32
+	id         string
+	multiline  bool
+	readOnly   bool
+	password   bool
+	padLeftDp  float32
 	padRightDp float32
-	padTopDp  float32
+	padTopDp   float32
 	fontSizeSp float32
 }
 

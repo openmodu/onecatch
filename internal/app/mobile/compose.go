@@ -189,17 +189,43 @@ func composeDropdownRow(cx *el.Context, name, label, value string, leading el.El
 		)
 }
 
+func composeInlinePill(cx *el.Context, name, value string, leading el.Element, accent bool, fn func()) *el.DivEl {
+	bg, border, fg := ui.canvas, ui.seam, ui.ink
+	if accent {
+		bg, border, fg = ui.accentSoft, ui.accentBorder, ui.accentInk
+	}
+	pill := row().Name(name).Gap(6).H(el.Dp(32)).Px(10).Rounded(9).NoShrink().
+		Bg(bg).Border(1, border).
+		Active(func(s *el.Style) { s.Bg(ui.subtle) }).
+		OnClick(fn)
+	if leading != nil {
+		pill.Child(leading)
+	}
+	pill.Child(
+		el.Text(value).TextSize(captionSize).Medium().TextColor(fg).MaxLines(1).MaxW(el.Dp(180)),
+		assets.Lucide(cx, "chevron-down", 12, ui.faint),
+	)
+	return pill
+}
+
 func (a *client) renderCompose(cx *el.Context, root *el.DivEl) {
-	_, vh := cx.ViewportSize()
+	vw, vh := a.usableSize(cx)
+	wide := a.usesWorkspaceShell(vw)
 	editingPrompt := cx.FocusWithin("compose-prompt")
 	// Collapse the settings card into a compact 1-line summary bar while typing
 	// with the soft keyboard open so the prompt TextArea stays comfortable and never blurs.
 	compactIME := editingPrompt && vh > 0 && vh < 560
 
-	hostPill := row().Gap(5).Px(10).H(el.Dp(34)).Rounded(17).Bg(ui.surface).Border(1, ui.seam).NoShrink().Child(
+	hostPill := row().Gap(5).Px(10).H(el.Dp(32)).Rounded(16).Bg(ui.surface).Border(1, ui.seam).NoShrink().Child(
 		el.Div().W(el.Dp(6)).H(el.Dp(6)).Rounded(3).Bg(ui.success),
 		el.Text(a.device.Name).TextSize(captionSize).Medium().TextColor(ui.muted).MaxLines(1),
 	)
+
+	if wide {
+		a.renderTabletCompose(cx, root, vh, editingPrompt)
+		return
+	}
+
 	root.Child(a.navBar(cx, "新建任务", func() {
 		if !a.busy {
 			a.finishBack()
@@ -357,6 +383,187 @@ func (a *client) renderCompose(cx *el.Context, root *el.DivEl) {
 	a.attachReliableTap(cx, "compose-submit", submitBtn, a.busy, a.send)
 	footer := el.Div().NoShrink().Bg(ui.canvas).Px(16).Pt(6).Pb(14).Child(submitBtn)
 	root.Child(footer)
+}
+
+func (a *client) renderTabletCompose(cx *el.Context, root *el.DivEl, vh float32, editingPrompt bool) {
+	compactIME := editingPrompt && vh > 0 && vh < 500
+	projectBtn := composeInlinePill(cx, "选择项目", a.projectName(a.project),
+		assets.Lucide(cx, "folder", 14, ui.accentInk), false,
+		func() {
+			if !a.busy {
+				a.composePicker = composePickerProject
+			}
+		}).Bg(ui.surface)
+	accessIconClr := ui.muted
+	if a.projectReadOnly() {
+		accessIconClr = ui.warning
+	}
+	accessBtn := composeInlinePill(cx, "设置项目权限", a.accessDisplay(a.project),
+		assets.Lucide(cx, "settings-2", 13, accessIconClr), a.projectReadOnly(),
+		func() { a.openProjectAccess(a.project) })
+
+	headerCenter := row().Grow().W(el.Dp(0)).Gap(8).Child(projectBtn, accessBtn)
+	root.Child(tabletDetailHeader(a.sidebarToggleButton(cx), headerCenter, nil))
+
+	padX := a.detailInsetX(cx, composeReadingMaxW, 24)
+	topSpace := max(float32(20), min(float32(120), (vh-460)/2))
+	if compactIME {
+		topSpace = 14
+	}
+	form := el.Div().ID("new").Grow().H(el.Dp(0)).ScrollY().Px(padX).Pt(topSpace).Pb(28).Gap(16)
+
+	errSlot := el.Div().Hidden(a.problem == "")
+	if a.problem != "" {
+		errSlot.Child(a.errorBanner(cx))
+	}
+	form.Child(errSlot)
+
+	if a.harness == "" {
+		form.Child(card().Gap(8).Child(
+			el.Text("没有可用的 Agent").Bold().TextSize(taskTitleSize).TextColor(ui.ink),
+			note("请先在电脑端配置并启用至少一个 Agent，然后刷新列表。"),
+		))
+		root.Child(form)
+		return
+	}
+
+	// Calm desktop-style heading above the centered composer (hidden when keyboard shrinks viewport).
+	heroSlot := el.Div().Gap(10).Hidden(compactIME).Child(
+		el.Div().Items(el.Center).Gap(8).Pb(4).Child(
+			brandBadge(cx, 44),
+			el.Text("开始一个新任务").Bold().TextSize(22).TextColor(ui.ink),
+		),
+	)
+	// If any run is currently active, offer a subtle 1-tap pill to jump right to it.
+	for _, r := range a.host.Runs {
+		if r.Status != "running" {
+			continue
+		}
+		r := r
+		heroSlot.Child(
+			el.Div().Items(el.Center).Child(
+				row().Gap(8).Px(12).Py(7).Rounded(12).Bg(ui.surface).Border(1, ui.seam).
+					Name("打开运行中任务 "+title(r)).
+					Active(func(s *el.Style) { s.Bg(ui.subtle) }).
+					OnClick(func() { a.selectSession(r) }).
+					Child(
+						el.Div().Size(el.Dp(6)).Rounded(3).Bg(ui.accent),
+						el.Text("运行中").TextSize(microSize).Medium().TextColor(ui.accentInk),
+						el.Text(title(r)).TextSize(captionSize).Medium().TextColor(ui.ink).MaxLines(1).MaxW(el.Dp(320)),
+						assets.Lucide(cx, "chevron-right", 13, ui.faint),
+					),
+			),
+		)
+		break
+	}
+	form.Child(heroSlot)
+
+	// Unified OneCatch-Desktop-style elevated Composer Card (no nested bordered box,
+	// compact inline selector pills inside the bottom bar).
+	areaHeight := float32(156)
+	if compactIME {
+		areaHeight = 96
+	}
+	attachIconColor, attachBg := ui.muted, transparent()
+	attachCount := ""
+	if len(a.pendingImages) > 0 {
+		attachIconColor, attachBg = ui.accentInk, ui.accentSoft
+		attachCount = fmt.Sprintf("%d", len(a.pendingImages))
+	}
+	attachBtn := row().Name("添加图片").Gap(4).H(el.Dp(32)).Px(9).Rounded(9).NoShrink().
+		Bg(attachBg).
+		Active(func(s *el.Style) { s.Bg(ui.subtle) }).
+		Child(assets.Lucide(cx, "paperclip", 16, attachIconColor))
+	if attachCount != "" {
+		attachBtn.Child(el.Text(attachCount).TextSize(microSize).Bold().TextColor(attachIconColor))
+	}
+	a.attachReliableTap(cx, "compose-attach", attachBtn, a.busy, a.pickImages)
+
+	imgStripSlot := el.Div().Px(4).Pt(2).Hidden(len(a.pendingImages) == 0)
+	if strip := a.renderPendingImagesStrip(cx); strip != nil {
+		imgStripSlot.Child(strip)
+	}
+	taskInput := el.TextArea().
+		ID("task").Name("任务内容").Bind(&a.draft).ReadOnly(a.busy).
+		Placeholder("描述想让 Agent 完成的任务，例如排查 bug、补充测试或修改代码…").
+		TextSize(bodySize).TextColor(ui.ink).
+		H(el.Dp(areaHeight)).Px(8).Py(6).
+		Bg(transparent()).Border(0, transparent()).
+		FocusStyle(func(s *el.Style) { s.Bg(transparent()).BorderColor(transparent()) })
+	a.attachInputTouch(cx, taskInput, inputTouchConfig{
+		id:         "task",
+		multiline:  true,
+		readOnly:   a.busy,
+		padLeftDp:  8,
+		padRightDp: 8,
+		padTopDp:   6,
+		fontSizeSp: bodySize,
+	})
+
+	ready := (strings.TrimSpace(a.draft) != "" || len(a.pendingImages) > 0) && !a.busy
+	submitLabel := "开始任务"
+	if a.busy {
+		submitLabel = "启动中…"
+	}
+	submitBg, submitFg := ui.accent, ui.onAccent
+	if !ready {
+		submitBg, submitFg = ui.subtle, ui.faint
+	}
+	submitBtn := row().Name("开始任务").Gap(5).H(el.Dp(36)).Px(15).Rounded(10).NoShrink().
+		Bg(submitBg).
+		Active(func(s *el.Style) { s.Bg(ui.accentHover) }).
+		Child(
+			assets.Lucide(cx, "arrow-up", 15, submitFg),
+			el.Text(submitLabel).Bold().TextSize(captionSize+1).TextColor(submitFg),
+		)
+	a.attachReliableTap(cx, "compose-submit", submitBtn, a.busy, a.send)
+
+	pills := row().Gap(6).Wrap().Grow().W(el.Dp(0)).Child(
+		composeInlinePill(cx, "选择 Agent", cmp.Or(agentName(a.harness), "Agent"),
+			runtimeMark(cx, a.harness, 14), false,
+			func() {
+				if !a.busy {
+					a.composePicker = composePickerAgent
+				}
+			}),
+		composeInlinePill(cx, "选择模型", a.composeModelDisplay(),
+			assets.Lucide(cx, "sparkles", 13, ui.muted), false,
+			func() {
+				if !a.busy {
+					a.customModelDraft = a.model
+					a.composePicker = composePickerModel
+				}
+			}),
+	)
+	if len(a.availableComposeEfforts()) > 0 {
+		pills.Child(composeInlinePill(cx, "选择思考等级", a.composeEffortDisplay(),
+			assets.Lucide(cx, "brain-circuit", 13, ui.muted), false,
+			func() {
+				if !a.busy {
+					a.composePicker = composePickerEffort
+				}
+			}))
+	}
+	pills.Child(composeInlinePill(cx, "选择 Worktree 与分支", a.composeWorktreeDisplay(),
+		assets.Lucide(cx, "git-fork", 13, ui.muted), false,
+		func() {
+			if !a.busy {
+				a.composePicker = composePickerWorktree
+			}
+		}))
+
+	composerCard := el.Div().ID("compose-prompt").Rounded(18).Bg(ui.surface).Border(1, ui.border).
+		Px(14).Pt(12).Pb(12).Gap(10).Child(
+		imgStripSlot,
+		taskInput,
+		rule(),
+		row().Gap(8).Items(el.End).Child(
+			pills,
+			row().Gap(6).NoShrink().Child(attachBtn, submitBtn),
+		),
+	)
+	form.Child(composerCard)
+	root.Child(form)
 }
 
 func (a *client) renderComposePickerSheet(cx *el.Context) el.Element {

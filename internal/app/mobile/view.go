@@ -171,7 +171,7 @@ func (a *client) navBar(cx *el.Context, title string, back, refresh func(), trai
 	if back != nil {
 		h.Child(subtleIconButton(cx, "chevron-left", "返回", back))
 	}
-	h.Child(el.Text(title).Grow().W(el.Dp(0)).MaxLines(1).TextSize(navTitleSize+1).Bold().TextColor(ui.ink))
+	h.Child(el.Text(title).Grow().W(el.Dp(0)).MaxLines(1).TextSize(navTitleSize + 1).Bold().TextColor(ui.ink))
 	if trailing != nil {
 		h.Child(trailing)
 	}
@@ -188,12 +188,16 @@ func (a *client) Render(cx *el.Context) el.Element {
 		a.sheet = sheetMotion{}
 	}
 	root := el.Div().WFull().HFull().Bg(ui.canvas).TextColor(ui.ink).TextSize(bodySize)
-	width, _ := cx.ViewportSize()
-	switch a.page {
-	case inbox, conversation:
+	safe := a.safeInsets()
+	width, _ := a.usableSize(cx)
+	if a.usesWorkspaceShell(width) || a.page == inbox || a.page == conversation {
 		a.renderWorkspace(cx, root)
-	case pairing, compose, usage:
-		page := el.Div().Grow().Mx(max(0, (width-720)/2))
+	} else {
+		limit := float32(720)
+		if a.page == pairing && width >= pairSplitWidth {
+			limit = 960
+		}
+		page := el.Div().Grow().Mx(max(0, (width-limit)/2))
 		switch a.page {
 		case pairing:
 			a.renderPair(cx, page)
@@ -202,7 +206,8 @@ func (a *client) Render(cx *el.Context) el.Element {
 		case usage:
 			a.renderUsage(cx, page)
 		}
-		root.Child(page)
+		stage := el.Div().Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(safe.Left).Right(safe.Right).Child(page)
+		root.Child(stage)
 	}
 	if a.composePicker != composePickerNone {
 		root.Child(a.renderComposePickerSheet(cx))
@@ -244,7 +249,7 @@ func (a *client) Render(cx *el.Context) el.Element {
 func (a *client) renderRunMenu(cx *el.Context) el.Element {
 	sheet := el.Div().Px(18).Pb(20).Gap(14)
 	if _, h := cx.ViewportSize(); h > 0 && (a.runMenu.mode == runMenuStatus || a.runMenu.mode == runMenuActions) {
-		sheet.MaxH(el.Dp(max(80, h - 66))).ScrollY()
+		sheet.MaxH(el.Dp(max(80, h-66))).ScrollY()
 	}
 	r := a.runMenu.run
 	switch a.runMenu.mode {
@@ -446,20 +451,37 @@ func (a *client) renderQueuedEditSheet(cx *el.Context) el.Element {
 	return a.bottomSheet(cx, "queued", sheet, a.closeQueuedEdit)
 }
 
+const pairSplitWidth = 720
+
 func (a *client) renderPair(cx *el.Context, root *el.DivEl) {
-	_, vh := cx.ViewportSize()
+	width, vh := a.usableSize(cx)
+	inWorkspace := a.usesWorkspaceShell(width)
+	paneW := width
+	if inWorkspace {
+		paneW = a.detailPaneWidth(cx)
+	}
+	split := (!inWorkspace && width >= pairSplitWidth) || (inWorkspace && paneW >= 640)
 	vhInt := int(vh)
 	editingPair := cx.FocusWithin("pair-manual")
 	// Keep manual pairing inputs visible when the soft keyboard shrinks the
 	// viewport; otherwise ScrollY culling hides the editor and Gio closes IME.
-	compactIME := editingPair && vh > 0 && vh < 560
+	compactIME := !split && editingPair && vh > 0 && vh < 560
 	if editingPair && (!a.pairInputFocused || (vhInt > 0 && vhInt < a.lastViewportH)) {
 		a.pairScrollSeq++
 	}
 	a.pairInputFocused = editingPair
 	a.lastViewportH = vhInt
 
-	if a.device.ID != "" {
+	if inWorkspace {
+		root.Child(tabletDetailHeader(
+			a.sidebarToggleButton(cx),
+			el.Div().Grow().W(el.Dp(0)).Gap(1).Child(
+				el.Text("电脑连接").Bold().TextSize(navTitleSize).TextColor(ui.ink).MaxLines(1),
+				el.Text("管理已配对的桌面端或添加新设备").TextSize(microSize).TextColor(ui.muted).MaxLines(1),
+			),
+			toolbarIconButton(cx, "refresh-cw", "刷新连接状态", false, a.checkDevices),
+		))
+	} else if a.device.ID != "" {
 		root.Child(a.navBar(cx, "电脑连接", func() {
 			if !a.busy {
 				a.finishBack()
@@ -467,10 +489,32 @@ func (a *client) renderPair(cx *el.Context, root *el.DivEl) {
 		}, nil, subtleIconButton(cx, "sun-moon", "切换深浅外观", a.toggleTheme)))
 	}
 	panel := body("pair").Gap(16)
-	if a.pairScrollSeq > 0 {
+	// Keep the manual form independent of discovery results and keyboard height.
+	left := panel
+	if inWorkspace {
+		padX := a.detailInsetX(cx, devicesReadingMaxW, 24)
+		if split {
+			panel = el.Div().Grow().H(el.Dp(0)).Px(padX).Pt(20).Gap(18)
+			left = el.Div().ID("pair-devices").W(el.Dp(0)).Grow().HFull().ScrollY().Gap(16).Pb(24)
+		} else {
+			panel = body("pair").Px(padX).Pt(18).Pb(28).Gap(16)
+			left = panel
+		}
+	} else if split {
+		topPad := max(float32(20), min(float32(96), (vh-560)/2))
+		panel = el.Div().Grow().H(el.Dp(0)).Px(28).Pt(topPad).Gap(22)
+		left = el.Div().ID("pair-devices").W(el.Dp(0)).Grow().HFull().ScrollY().Gap(18).Pb(24)
+	}
+	if !split && a.pairScrollSeq > 0 {
 		panel.ScrollToEndOn(a.pairScrollSeq)
 	}
-	if a.device.ID == "" {
+	if split && a.device.ID == "" {
+		panel.Child(row().Gap(16).Hidden(editingPair && vh < 460).Child(brandBadge(cx, 54),
+			el.Div().Grow().W(el.Dp(0)).Gap(5).Child(
+				el.Text("连接到你的电脑").Bold().TextSize(26).TextColor(ui.ink),
+				el.Text("在电脑端打开 OneCatch 的「设置 → 手机连接」，生成一次性配对码。").TextSize(subSize).TextColor(ui.muted)),
+			subtleIconButton(cx, "sun-moon", "切换深浅外观", a.toggleTheme)))
+	} else if a.device.ID == "" {
 		panel.Pt(20)
 		hero := el.Div().Gap(14).Pb(2).Hidden(compactIME).Child(
 			row().Gap(12).Child(
@@ -533,15 +577,17 @@ func (a *client) renderPair(cx *el.Context, root *el.DivEl) {
 				)
 			deviceCard.Child(item)
 		}
-		header := row().Child(sectionLabel("已配对电脑"), el.Div().Grow(),
-			subtleIconButton(cx, "refresh-cw", "刷新连接状态", a.checkDevices))
-		panel.Child(el.Div().Gap(8).Hidden(compactIME).Child(header, deviceCard))
+		header := row().Child(sectionLabel("已配对电脑"), el.Div().Grow())
+		if !inWorkspace {
+			header.Child(subtleIconButton(cx, "refresh-cw", "刷新连接状态", a.checkDevices))
+		}
+		left.Child(el.Div().Gap(8).Hidden(compactIME).Child(header, deviceCard))
 	}
 
 	// Add / pair new desktop section (keep stable sibling structure via Hidden
 	// so focused inputs keep their Keel state keys when IME shrinks the viewport).
 	addSection := el.Div().ID("pair-add").Gap(12)
-	if len(a.devices) > 0 {
+	if !split && len(a.devices) > 0 {
 		addSection.Child(el.Div().Hidden(compactIME).Child(sectionLabel("添加新电脑")))
 	}
 
@@ -593,7 +639,17 @@ func (a *client) renderPair(cx *el.Context, root *el.DivEl) {
 		}
 		discoverCard.Child(foundList)
 	}
-	addSection.Child(discoverCard)
+	if split {
+		discoverCard.P(20).Gap(16)
+		if len(a.devices) == 0 {
+			discoverCard.Child(rule(), row().Gap(10).Child(assets.Lucide(cx, "monitor", 18, ui.muted),
+				el.Text("找不到电脑？请确认两台设备连接同一 Wi-Fi，或在右侧手动输入地址。").Grow().W(el.Dp(0)).TextSize(subSize).TextColor(ui.muted).LineHeight(1.5)))
+		}
+		left.Child(discoverCard)
+		addSection.Grow().W(el.Dp(0)).HFull().ScrollY().Pb(20)
+	} else {
+		addSection.Child(discoverCard)
+	}
 
 	codeInput := a.styledInput(cx, "code", "一次性配对码", "输入 8 位配对码", &a.code, a.busy).OnSubmit(func(string) { a.pair() })
 	if strings.TrimSpace(a.code) != "" {
@@ -624,7 +680,18 @@ func (a *client) renderPair(cx *el.Context, root *el.DivEl) {
 		),
 	)
 	addSection.Child(pairCard)
-	panel.Child(addSection, el.Div().H(el.Dp(12)))
+	if split {
+		pairCard.P(20).Gap(16)
+		if vh < 460 {
+			pairCard.P(14).Gap(10)
+			if editingPair && a.pairScrollSeq > 0 {
+				addSection.ScrollToEndOn(a.pairScrollSeq)
+			}
+		}
+		panel.Child(el.Div().Row().Grow().H(el.Dp(0)).Gap(20).Child(left, addSection))
+	} else {
+		panel.Child(addSection, el.Div().H(el.Dp(12)))
+	}
 	root.Child(panel)
 }
 
@@ -677,10 +744,10 @@ func (a *client) inboxRow(cx *el.Context, r mobile.RunView, now time.Time) el.El
 	}
 	status, fg, _ := statusMeta(r.Status)
 	width := inboxWidth(cx)
-	gap := float32(9)
+	windowW, _ := a.usableSize(cx)
+	wide := a.usesWorkspaceShell(windowW)
 	stamp := formatActivityStamp(runActivity(r), now)
 	if width < 360 {
-		gap = 6
 		if date, clock, ok := strings.Cut(stamp, " "); ok {
 			if date == "今天" {
 				stamp = clock
@@ -689,13 +756,57 @@ func (a *client) inboxRow(cx *el.Context, r mobile.RunView, now time.Time) el.El
 			}
 		}
 	}
+	label := strings.Join([]string{title(r), agentName(string(r.Runtime)), category, location, status}, " · ")
+
+	// Tablet / iPad persistent sidebar row: consistent across all workspace pages,
+	// crisp active state, and always-accessible session actions menu.
+	if wide {
+		badgeBg := ui.surface
+		if selected {
+			badgeBg = ui.accentSoft
+		}
+		agentBox := el.Div().Size(el.Dp(28)).NoShrink().Rounded(8).Bg(badgeBg).Center().Child(runtimeMark(cx, string(r.Runtime), 16))
+		meta := row().Gap(6).Child(
+			row().Gap(4).NoShrink().Child(el.Div().Size(el.Dp(5)).Rounded(3).Bg(fg), el.Text(status).TextSize(microSize).TextColor(fg)),
+			el.Text("·").TextSize(microSize).TextColor(ui.faint),
+			row().Gap(3).NoShrink().Child(assets.Lucide(cx, icon, 11, locationColor), el.Text(location).TextSize(microSize).TextColor(locationColor)),
+		)
+		if width >= 285 {
+			meta.Child(
+				el.Text("·").TextSize(microSize).TextColor(ui.faint),
+				el.Text(category).TextSize(microSize).TextColor(ui.faint).MaxLines(1),
+			)
+		}
+		titleRow := row().Gap(6).Child(
+			el.Text(title(r)).Medium().MaxLines(1).TextSize(subSize+1).TextColor(ui.ink).Grow().W(el.Dp(0)),
+			el.Text(stamp).TextSize(microSize).TextColor(ui.faint).NoShrink(),
+		)
+		main := row().Grow().W(el.Dp(0)).Gap(9).Name(label).OnClick(func() { a.selectSession(r) }).Child(
+			agentBox,
+			el.Div().Grow().W(el.Dp(0)).Gap(4).Child(titleRow, meta),
+		)
+		more := row().Name("更多操作 " + title(r)).W(el.Dp(26)).H(el.Dp(32)).NoShrink().Rounded(7).Justify(el.Center).
+			Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
+			OnClick(func() { a.openRunMenu(r, false) }).
+			Child(assets.Lucide(cx, "ellipsis", 15, ui.muted))
+		item := row().Gap(4).MinH(el.Dp(56)).Pl(10).Pr(6).Py(8).Rounded(10).
+			Active(func(s *el.Style) { s.Bg(ui.subtleHover) })
+		if selected {
+			item.Bg(ui.surface).Border(1, ui.accentBorder)
+		}
+		return item.Child(main, more)
+	}
+
+	gap := float32(9)
+	if width < 360 {
+		gap = 6
+	}
 	meta := row().Gap(gap).Child(
 		el.Div().Px(5).Py(1).Rounded(4).Bg(ui.subtle).NoShrink().Child(
 			el.Text(category).Medium().TextSize(microSize).TextColor(ui.muted)),
 		row().Gap(4).NoShrink().Child(assets.Lucide(cx, icon, 12, locationColor), el.Text(location).TextSize(microSize).TextColor(locationColor)),
 		row().Gap(4).NoShrink().Child(el.Div().Size(el.Dp(5)).Rounded(3).Bg(fg), el.Text(status).TextSize(microSize).TextColor(fg)),
 	)
-	label := strings.Join([]string{title(r), agentName(string(r.Runtime)), category, location, status}, " · ")
 	main := row().Grow().W(el.Dp(0)).Gap(10).Name(label).OnClick(func() { a.selectSession(r) }).Child(
 		agentIconBadge(cx, string(r.Runtime), 30, 17),
 		el.Div().Grow().W(el.Dp(0)).Gap(5).Child(
@@ -707,12 +818,6 @@ func (a *client) inboxRow(cx *el.Context, r mobile.RunView, now time.Time) el.El
 		Active(func(s *el.Style) { s.Bg(ui.subtle) }).OnClick(func() { a.openRunMenu(r, false) }).
 		Child(assets.Lucide(cx, "ellipsis", 17, ui.muted), el.Text(stamp).TextSize(microSize).TextColor(ui.faint))
 	item := row().Gap(6).Px(12).Py(9).Active(func(s *el.Style) { s.Bg(ui.subtle) })
-	if a.page == conversation && !a.detailSlide.active {
-		if selected {
-			item.Bg(ui.accentSoft).Rounded(10)
-		}
-		return item.MinH(el.Dp(62)).Child(main, el.Text(stamp).TextSize(microSize).TextColor(ui.faint))
-	}
 	return item.Child(main, more)
 }
 
@@ -855,24 +960,38 @@ const projectPageSize = 10
 
 func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 	width := inboxWidth(cx)
-	sidebar := a.page == conversation && !a.detailSlide.active
-	foreground := a.page == inbox || sidebar
+	windowWidth, _ := a.usableSize(cx)
+	wide := a.usesWorkspaceShell(windowWidth)
+	sidebar := wide
+	foreground := a.page == inbox || wide
 	busy := a.page == inbox && (a.busy || a.syncing && a.pollFailures == 0)
 	problem := a.page == inbox && a.problem != ""
 	topBar := row().Gap(7).Px(16).Pt(12).Pb(8).NoShrink().Bg(ui.canvas)
-	if sidebar {
-		topBar.Child(
-			el.Text("会话").TextSize(headingSize).Bold(),
-			el.Text(a.device.Name).TextSize(captionSize).TextColor(ui.muted).MaxLines(1).Grow().W(el.Dp(0)),
-			subtleIconButton(cx, "sun-moon", "切换深浅外观", a.toggleTheme),
+	if wide {
+		brandClick := row().Gap(8).Grow().W(el.Dp(0)).Name("回到工作区").
+			Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
+			Rounded(8).Px(4).Py(4).
+			OnClick(func() {
+				if !a.busy && a.page != inbox {
+					a.navigate(inbox)
+				}
+			}).
+			Child(
+				brandBadge(cx, 24),
+				el.Text("会话").TextSize(navTitleSize+1).Bold().TextColor(ui.ink).MaxLines(1),
+			)
+		topBar = row().Gap(6).Pl(10).Pr(10).H(el.Dp(tabletHeaderHeight)).NoShrink().Bg(ui.subtle).Child(
+			brandClick,
+			toolbarSpinButton(cx, "refresh-cw", "刷新", busy, a.refresh),
 		)
 		if projects := a.orderedProjects(); len(projects) > 0 {
-			topBar.Child(subtleIconButton(cx, "plus", "新建任务", func() {
+			topBar.Child(toolbarIconButton(cx, "square-pen", "新建任务", a.page == compose || a.page == inbox, func() {
 				if !a.busy {
 					a.openCompose(projects[0].ID)
 				}
 			}))
 		}
+		root.Child(topBar, rule())
 	} else {
 		// Reserve the title and the three fixed-width actions on narrow phones.
 		switchWidth := max(float32(72), min(float32(156), width-228))
@@ -897,19 +1016,21 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 			subtleIconButton(cx, "sun-moon", "切换深浅外观", a.toggleTheme),
 			spinningIconButton(cx, "refresh-cw", "刷新", busy && !a.inboxPull.motion.refreshing, a.refresh),
 		)
+		root.Child(topBar)
 	}
-	root.Child(topBar)
 
 	contentWrap := el.Div().Grow().H(el.Dp(0))
 	listID := "tasks-" + a.device.ID
 	offset, viewport, content := cx.ScrollState(listID)
 	limit := content - viewport
-	windowWidth, _ := cx.ViewportSize()
 	bottom := float32(110)
-	if sidebarWidth(windowWidth) > 0 {
-		bottom = 52
+	if wide {
+		bottom = 20
 	}
 	list := body(listID).Pt(4).Pb(bottom).Gap(16)
+	if wide {
+		list.Px(10).Pt(10).Gap(12)
+	}
 	if !foreground || (viewport == 0 && a.inboxOffset > 0) {
 		list.ScrollOffset(0, a.inboxOffset)
 	} else {
@@ -933,19 +1054,32 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 	}
 	groups := a.projectGroups()
 	if len(groups) == 0 && !busy && !problem {
-		hint := "点击「新建任务」，让电脑上的 Agent 开始工作。"
-		if len(a.host.Projects) == 0 {
-			hint = "请先在电脑端共享项目，然后点击右上角刷新。"
-		}
-		list.Child(
-			el.Div().Mt(36).P(24).Rounded(16).Bg(ui.surface).Border(1, ui.seam).Items(el.Center).Gap(10).Child(
-				el.Div().W(el.Dp(48)).H(el.Dp(48)).Rounded(14).Bg(ui.accentSoft).Center().Child(
-					assets.Lucide(cx, "message-square", 22, ui.accentInk),
+		if wide {
+			msg := "发起第一个任务后会显示在这里"
+			if len(a.host.Projects) == 0 {
+				msg = "暂无共享项目"
+			}
+			list.Child(
+				el.Div().Mt(28).Px(12).Items(el.Center).Gap(6).Child(
+					el.Text("暂无会话").Medium().TextSize(subSize).TextColor(ui.muted),
+					el.Text(msg).TextSize(captionSize).TextColor(ui.faint).TextAlign(el.Center).LineHeight(1.45),
 				),
-				el.Text("还没有任务").Bold().TextSize(navTitleSize).TextColor(ui.ink),
-				el.Text(hint).TextSize(subSize).TextColor(ui.muted).TextAlign(el.Center).LineHeight(1.45),
-			),
-		)
+			)
+		} else {
+			hint := "点击「新建任务」，让电脑上的 Agent 开始工作。"
+			if len(a.host.Projects) == 0 {
+				hint = "请先在电脑端共享项目，然后点击右上角刷新。"
+			}
+			list.Child(
+				el.Div().Mt(36).P(24).Rounded(16).Bg(ui.surface).Border(1, ui.seam).Items(el.Center).Gap(10).Child(
+					el.Div().W(el.Dp(48)).H(el.Dp(48)).Rounded(14).Bg(ui.accentSoft).Center().Child(
+						assets.Lucide(cx, "message-square", 22, ui.accentInk),
+					),
+					el.Text("还没有任务").Bold().TextSize(navTitleSize).TextColor(ui.ink),
+					el.Text(hint).TextSize(subSize).TextColor(ui.muted).TextAlign(el.Center).LineHeight(1.45),
+				),
+			)
+		}
 	}
 	now := time.Now()
 	for _, g := range groups {
@@ -957,9 +1091,12 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 			chevron = "chevron-right"
 			action = "展开"
 		}
-		section := el.Div().Gap(8)
-		header := row().Name(action+" "+g.name).Gap(7).Px(4).Py(4).Rounded(10).
-			Active(func(s *el.Style) { s.Bg(ui.subtle) }).
+		section := el.Div().Gap(6)
+		if !wide {
+			section.Gap(8)
+		}
+		header := row().Name(action+" "+g.name).Gap(6).Px(6).Py(4).Rounded(8).
+			Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
 			OnClick(func() {
 				if a.collapsedProjects == nil {
 					a.collapsedProjects = map[string]bool{}
@@ -969,25 +1106,67 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 				a.savePrefs()
 			}).
 			Child(
+				assets.Lucide(cx, chevron, 13, ui.faint),
 				assets.Lucide(cx, "folder", 14, ui.muted),
-				el.Text(g.name).MaxW(el.Dp(max(72, width-180))).TextSize(subSize).Bold().TextColor(ui.ink).MaxLines(1),
-				el.Div().Px(7).Py(1).Rounded(8).Bg(ui.subtle).Child(
+				el.Text(g.name).TextSize(subSize).Bold().TextColor(ui.ink).MaxLines(1).Grow().W(el.Dp(0)),
+				el.Div().Px(6).Py(1).Rounded(7).Bg(ui.canvas).NoShrink().Child(
 					el.Text(fmt.Sprintf("%d", len(g.runs))).TextSize(microSize).Medium().TextColor(ui.muted),
 				),
-				el.Div().Grow(),
-				assets.Lucide(cx, chevron, 15, ui.faint),
 			)
+		if !wide {
+			header = row().Name(action+" "+g.name).Gap(7).Px(4).Py(4).Rounded(10).
+				Active(func(s *el.Style) { s.Bg(ui.subtle) }).
+				OnClick(func() {
+					if a.collapsedProjects == nil {
+						a.collapsedProjects = map[string]bool{}
+					}
+					a.collapsedProjects[g.id] = !a.collapsedProjects[g.id]
+					delete(a.projectLimits, g.id)
+					a.savePrefs()
+				}).
+				Child(
+					assets.Lucide(cx, "folder", 14, ui.muted),
+					el.Text(g.name).MaxW(el.Dp(max(72, width-180))).TextSize(subSize).Bold().TextColor(ui.ink).MaxLines(1),
+					el.Div().Px(7).Py(1).Rounded(8).Bg(ui.subtle).Child(
+						el.Text(fmt.Sprintf("%d", len(g.runs))).TextSize(microSize).Medium().TextColor(ui.muted),
+					),
+					el.Div().Grow(),
+					assets.Lucide(cx, chevron, 15, ui.faint),
+				)
+		}
 		if a.hasProject(g.id) {
-			section.Child(row().Gap(4).Child(header.Grow().W(el.Dp(0)),
-				subtleIconButton(cx, "settings-2", "项目权限 "+g.name, func() { a.openProjectAccess(g.id) })))
+			if wide {
+				compactBtn := func(iconName, btnLabel string, fn func()) el.Element {
+					return row().W(el.Dp(26)).H(el.Dp(26)).NoShrink().Rounded(7).Justify(el.Center).
+						Name(btnLabel).
+						Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
+						OnClick(fn).
+						Child(assets.Lucide(cx, iconName, 14, ui.muted))
+				}
+				section.Child(row().Gap(2).Child(
+					header.Grow().W(el.Dp(0)),
+					compactBtn("plus", "在 "+g.name+" 新建任务", func() {
+						if !a.busy {
+							a.openCompose(g.id)
+						}
+					}),
+					compactBtn("settings-2", "项目权限 "+g.name, func() { a.openProjectAccess(g.id) }),
+				))
+			} else {
+				section.Child(row().Gap(4).Child(header.Grow().W(el.Dp(0)),
+					subtleIconButton(cx, "settings-2", "项目权限 "+g.name, func() { a.openProjectAccess(g.id) })))
+			}
 		} else {
 			section.Child(header)
 		}
 		if !collapsed {
 			panel := el.Div().Rounded(14).Bg(ui.surface).Border(1, ui.seam)
+			if wide {
+				panel = el.Div().Gap(3)
+			}
 			limit := min(len(g.runs), max(projectPageSize, a.projectLimits[g.id]))
 			for i, r := range g.runs[:limit] {
-				if i > 0 {
+				if i > 0 && !wide {
 					panel.Child(el.Div().Pl(52).Pr(12).Child(rule()))
 				}
 				panel.Child(a.inboxRow(cx, r, now))
@@ -1017,7 +1196,7 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 	}
 	contentWrap.Child(a.inboxPull.indicator(cx, busy, a.problem != ""), list)
 
-	if projects := a.orderedProjects(); len(projects) > 0 && sidebarWidth(windowWidth) == 0 {
+	if projects := a.orderedProjects(); len(projects) > 0 && !wide {
 		fab := row().Name("新建任务").Gap(7).H(el.Dp(50)).Px(20).Rounded(25).
 			Bg(ui.accent).Shadow(theme.ElevationMd).
 			Active(func(s *el.Style) { s.Bg(ui.accentHover) }).
@@ -1031,6 +1210,40 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 		contentWrap.Child(el.Div().Absolute().Right(18).Bottom(20).Child(fab))
 	}
 	root.Child(contentWrap)
+	if wide {
+		dot := ui.success
+		if a.problem != "" || a.pollFailures > 0 {
+			dot = ui.warning
+		} else if busy {
+			dot = ui.accent
+		}
+		switcherBg := transparent()
+		if a.page == pairing {
+			switcherBg = ui.accentSoft
+		}
+		switcher := row().Grow().W(el.Dp(0)).Gap(8).MinH(el.Dp(38)).Px(9).Rounded(10).Bg(switcherBg).Name("切换电脑").
+			Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).OnClick(func() {
+			if !a.busy {
+				a.navigate(pairing)
+			}
+		}).Child(
+			el.Div().Size(el.Dp(7)).NoShrink().Rounded(4).Bg(dot),
+			el.Text(cmp.Or(a.device.Name, "电脑连接")).Grow().W(el.Dp(0)).MaxLines(1).Medium().TextSize(subSize).TextColor(ui.ink),
+			assets.Lucide(cx, "chevron-down", 14, ui.muted),
+		)
+		if a.page == pairing {
+			switcher.Border(1, ui.accentBorder)
+		}
+		root.Child(rule(), row().NoShrink().Px(10).Py(8).Gap(4).Bg(ui.subtle).Child(
+			switcher,
+			toolbarIconButton(cx, "chart-no-axes-column", "用量", a.page == usage, func() {
+				if !a.busy {
+					a.openUsage()
+				}
+			}),
+			toolbarIconButton(cx, "sun-moon", "切换深浅外观", false, a.toggleTheme),
+		))
+	}
 }
 
 func (a *client) runtimes() []string {

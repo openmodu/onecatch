@@ -94,9 +94,9 @@ func TestUsagePageRendersQuotaTrendAndEmptyStates(t *testing.T) {
 				Source:    "Codex App Server",
 				FetchedAt: now,
 				RateLimits: []agentrun.AccountRateLimit{{
-					ID:       "codex",
-					PlanType: "Pro",
-					Primary:  &agentrun.AccountRateLimitWindow{UsedPercent: 42, WindowDurationMins: 300, ResetsAt: now.Add(2 * time.Hour).Unix()},
+					ID:        "codex",
+					PlanType:  "Pro",
+					Primary:   &agentrun.AccountRateLimitWindow{UsedPercent: 42, WindowDurationMins: 300, ResetsAt: now.Add(2 * time.Hour).Unix()},
 					Secondary: &agentrun.AccountRateLimitWindow{UsedPercent: 81, WindowDurationMins: 10080, ResetsAt: now.Add(3 * 24 * time.Hour).Unix()},
 				}},
 				DailyUsage: []agentrun.AccountDailyUsage{

@@ -72,4 +72,16 @@ func TestQuestionAnswerHistory(t *testing.T) {
 			t.Fatal("unexpected answer for dismissed or secret request")
 		}
 	}
+	// A later turn reusing the same question ID must still render its active card.
+	nextReq := &agentrun.UserInputRequest{ID: "request", Questions: []agentrun.UserInputQuestion{{ID: "next", Question: "下一步？"}}}
+	a.run.Status = "running"
+	a.run.Events = []agentrun.Event{
+		{Kind: agentrun.KindUserInputRequest, UserInput: req},
+		{Kind: agentrun.KindUserInputResolved, UserInput: req, UserInputResponse: response},
+		{Kind: agentrun.KindUserInputRequest, UserInput: nextReq},
+	}
+	got := transcript(a.run)
+	if len(got) != 2 || got[1].question == nil || got[1].body != "下一步？" {
+		t.Fatalf("reused question ID hidden by earlier answer: %+v", got)
+	}
 }

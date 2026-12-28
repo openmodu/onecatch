@@ -738,8 +738,14 @@ func (c *acpClient) handlePermission(ctx context.Context, envelope acpEnvelope, 
 	allowAlways := acpOptionID(params.Options, "allow_always")
 	rejectOnce := acpOptionID(params.Options, "reject_once", "reject_always")
 
+	rawID := strings.Trim(string(envelope.ID), `"`)
+	requestID := fmt.Sprintf("%s-%s", c.launch.runtime, rawID)
+	if stepID := strings.TrimSpace(req.StepRunID); stepID != "" {
+		requestID = fmt.Sprintf("%s-%s-%s", c.launch.runtime, stepID, rawID)
+	}
+
 	request := PermissionRequest{
-		ID:          fmt.Sprintf("%s-%s", c.launch.runtime, strings.Trim(string(envelope.ID), `"`)),
+		ID:          requestID,
 		ToolUseID:   params.ToolCall.ToolCallID,
 		ToolName:    params.ToolCall.Title,
 		Title:       params.ToolCall.Title,

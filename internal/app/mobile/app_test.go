@@ -44,6 +44,19 @@ func TestTranscriptWindowAndApproval(t *testing.T) {
 	if len(rows) != 2 || rows[0].body != "prompt" || rows[1].body != "done" {
 		t.Fatal(rows)
 	}
+	// A later turn may reuse the same permission ID (e.g. ACP's "agy-1").
+	// Earlier resolutions must not suppress the new pending card.
+	p2 := &agentrun.PermissionRequest{ID: "one", Title: "second turn check"}
+	r.Events = append(r.Events, agentrun.Event{Kind: agentrun.KindPermissionRequest, Permission: p2})
+	rows = transcript(r)
+	if len(rows) != 3 || rows[2].permission != "one" || rows[2].permTitle != "second turn check" {
+		t.Fatalf("later turn permission hidden by earlier resolution: %+v", rows)
+	}
+	r.Events = append(r.Events, agentrun.Event{Kind: agentrun.KindPermissionResolved, Permission: p2})
+	rows = transcript(r)
+	if len(rows) != 2 {
+		t.Fatalf("second turn permission not cleared after resolution: %+v", rows)
+	}
 }
 
 func TestNarrowScreenNavigation(t *testing.T) {
@@ -572,5 +585,45 @@ func TestOfflineProjectNames(t *testing.T) {
 	offline.host.Projects = []worker.WorkspaceMapping{{ID: id, Name: id}}
 	if got := offline.projectGroups()[0].name; got != "未命名项目" {
 		t.Fatalf("unexpected ID or cross-host label: %q", got)
+	}
+}
+
+func TestDescribeActionErrorSurfacesPolicyRejectionsWithoutMarkingStale(t *testing.T) {
+	cases := []struct {
+		name      string
+		err       error
+		wantMsg   string
+		wantStale bool
+	}{
+		{
+			name:      "full sandbox conversation blocked",
+			err:       worker.RemoteError{Code: "shared_run_failed", Message: "phone_sandbox_exceeded: 此对话的权限高于手机或项目上限，请新建任务"},
+			wantMsg:   "此对话的权限高于手机或项目上限，请新建任务",
+			wantStale: false,
+		},
+		{
+			name:      "read-only worktree blocked",
+			err:       worker.RemoteError{Code: "shared_run_failed", Message: "phone_read_only: read-only tasks cannot create a worktree"},
+			wantMsg:   "当前项目为只读权限，无法新建 Worktree",
+			wantStale: false,
+		},
+		{
+			name:      "old host without sandbox support",
+			err:       worker.RemoteError{Code: "phone_sandbox_unsupported", Message: "host does not support project permissions"},
+			wantMsg:   "电脑端不支持项目权限，请更新电脑端后重试",
+			wantStale: false,
+		},
+		{
+			name:      "network failure marks stale",
+			err:       worker.RemoteError{Code: "worker_unavailable", Message: "dial tcp timeout"},
+			wantMsg:   "fallback",
+			wantStale: true,
+		},
+	}
+	for _, tc := range cases {
+		msg, stale := describeActionError(tc.err, "fallback")
+		if msg != tc.wantMsg || stale != tc.wantStale {
+			t.Errorf("%s: got (%q, %v), want (%q, %v)", tc.name, msg, stale, tc.wantMsg, tc.wantStale)
+		}
 	}
 }
