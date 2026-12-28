@@ -19,6 +19,7 @@ import (
 // SharedRun is a projection of the host's durable task record. Clients cache
 // it for offline viewing; only the host owns execution and history.
 type SharedRun struct {
+	CanSteer       bool                     `json:"canSteer,omitempty"`
 	Attachments    []domaintasks.Attachment `json:"attachments,omitempty"`
 	ID             string                   `json:"id"`
 	ConversationID string                   `json:"conversationId"`
@@ -192,6 +193,7 @@ type SharedRuns interface {
 	// takes one back out. All answer with the queue as it now stands.
 	Queue(ctx context.Context, runID, prompt string) ([]QueuedInstruction, error)
 	EditQueued(ctx context.Context, runID, instructionID, prompt string) ([]QueuedInstruction, error)
+	Steer(ctx context.Context, runID, prompt string, images []UploadedImage) ([]QueuedInstruction, error)
 	SteerQueued(ctx context.Context, runID, instructionID string) ([]QueuedInstruction, error)
 	Dequeue(ctx context.Context, runID, instructionID string) ([]QueuedInstruction, error)
 	// Usage reports each runtime's account quota and recent daily activity, so
@@ -235,10 +237,12 @@ func (s *Server) sharedRunsHandler(w http.ResponseWriter, r *http.Request) {
 		value, err = s.sharedRuns.Get(r.Context(), id, TranscriptWindow{Limit: limit, Before: before})
 	case r.Method == http.MethodPost && r.PathValue("instructionID") != "":
 		value, err = s.sharedRuns.SteerQueued(r.Context(), id, r.PathValue("instructionID"))
-	case strings.HasSuffix(r.URL.Path, "/queue"):
+	case r.Method == http.MethodPost && (strings.HasSuffix(r.URL.Path, "/queue") || strings.HasSuffix(r.URL.Path, "/steer")):
 		var input QueuedPrompt
 		if err = json.NewDecoder(io.LimitReader(r.Body, 32<<20)).Decode(&input); err == nil {
-			if len(input.Images) > 0 {
+			if strings.HasSuffix(r.URL.Path, "/steer") {
+				value, err = s.sharedRuns.Steer(r.Context(), id, input.Prompt, input.Images)
+			} else if len(input.Images) > 0 {
 				if q, ok := s.sharedRuns.(SharedQueueWithImages); ok {
 					value, err = q.QueueWithImages(r.Context(), id, input.Prompt, input.Images)
 				} else {
@@ -362,6 +366,12 @@ func (c *Client) QueueSharedFollowUp(ctx context.Context, config Config, id, pro
 func (c *Client) EditSharedQueued(ctx context.Context, config Config, id, instructionID, prompt string) ([]QueuedInstruction, error) {
 	queued := []QueuedInstruction{}
 	err := c.do(ctx, config, http.MethodPatch, "/v1/shared-runs/"+url.PathEscape(id)+"/queue/"+url.PathEscape(instructionID), QueuedPrompt{Prompt: prompt}, &queued)
+	return queued, err
+}
+
+func (c *Client) SteerSharedRun(ctx context.Context, config Config, id, prompt string, images []UploadedImage) ([]QueuedInstruction, error) {
+	queued := []QueuedInstruction{}
+	err := c.do(ctx, config, http.MethodPost, "/v1/shared-runs/"+url.PathEscape(id)+"/steer", QueuedPrompt{Prompt: prompt, Images: images}, &queued)
 	return queued, err
 }
 

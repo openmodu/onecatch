@@ -555,7 +555,7 @@ func TestPhoneQueuesAFollowUpWhileTheTurnRuns(t *testing.T) {
 	}
 	// The reader must see it without asking again, and after a poll as well.
 	view, err := phone.GetRun(run.ID)
-	if err != nil || len(view.Queued) != 1 || view.Queued[0].Text != "and then this" {
+	if err != nil || !view.CanSteer || len(view.Queued) != 1 || view.Queued[0].Text != "and then this" {
 		t.Fatalf("run view queue = %+v, %v", view.Queued, err)
 	}
 	for _, event := range view.Events {
@@ -579,7 +579,15 @@ func TestPhoneQueuesAFollowUpWhileTheTurnRuns(t *testing.T) {
 		t.Fatalf("after withdrawing = %+v, %v", left, err)
 	}
 
-	// Steer the second item while the first turn is still blocked.
+	// A direct steer interrupts without first joining the follow-up queue.
+	if _, err := phone.SteerRun(ctx, run.ID, "direct steer"); err != nil {
+		t.Fatal(err)
+	}
+	if got := awaitHostedRequest(t, engine); got.Prompt != "first\n\ndirect steer" {
+		t.Fatalf("direct steer prompt: %q", got.Prompt)
+	}
+
+	// Promote a queued item while the new turn is still blocked.
 	second, err = phone.QueueFollowUp(run.ID, "change direction")
 	if err != nil || len(second) != 2 || !second[1].CanSteer {
 		t.Fatalf("steer queue: %+v %v", second, err)
@@ -588,7 +596,7 @@ func TestPhoneQueuesAFollowUpWhileTheTurnRuns(t *testing.T) {
 	if _, err := phone.SteerFollowUp(ctx, run.ID, id); err != nil {
 		t.Fatal(err)
 	}
-	if got := awaitHostedRequest(t, engine); got.Prompt != "first\n\nchange direction" {
+	if got := awaitHostedRequest(t, engine); got.Prompt != "first\n\ndirect steer\n\n---\n\nchange direction" {
 		t.Fatalf("steered prompt: %q", got.Prompt)
 	}
 	if _, err := phone.SteerFollowUp(ctx, run.ID, id); err == nil {

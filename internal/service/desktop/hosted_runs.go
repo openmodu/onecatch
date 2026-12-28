@@ -122,7 +122,7 @@ func hostedRunView(run domainworkflows.Run, task domaintasks.Task, active bool) 
 	view := worker.SharedRun{ID: run.ID, ConversationID: task.ID, WorkerID: hostWorkerID(), WorkspaceID: task.WorkspaceID,
 		Runtime: agentrun.Runtime(task.Harness), Model: strings.TrimSpace(task.Model), ReasoningEffort: strings.TrimSpace(task.ReasoningEffort),
 		Prompt: task.Prompt, Title: task.Title, Attachments: task.Attachments,
-		Status: status, Shared: true, UpdatedAt: updatedAt, StartedAt: run.StartedAt, Error: run.LastError}
+		Status: status, CanSteer: active, Shared: true, UpdatedAt: updatedAt, StartedAt: run.StartedAt, Error: run.LastError}
 	if task.Worktree != nil {
 		wt := *task.Worktree
 		view.Worktree = &wt
@@ -546,6 +546,14 @@ func (h *hostedRuns) Queue(ctx context.Context, runID, prompt string) ([]worker.
 }
 
 func (h *hostedRuns) QueueWithImages(ctx context.Context, runID, prompt string, images []worker.UploadedImage) ([]worker.QueuedInstruction, error) {
+	return h.sendInstruction(ctx, runID, prompt, images, false)
+}
+
+func (h *hostedRuns) Steer(ctx context.Context, runID, prompt string, images []worker.UploadedImage) ([]worker.QueuedInstruction, error) {
+	return h.sendInstruction(ctx, runID, prompt, images, true)
+}
+
+func (h *hostedRuns) sendInstruction(ctx context.Context, runID, prompt string, images []worker.UploadedImage, steer bool) ([]worker.QueuedInstruction, error) {
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" && len(images) > 0 {
 		prompt = "请查看附件图片"
@@ -561,7 +569,11 @@ func (h *hostedRuns) QueueWithImages(ctx context.Context, runID, prompt string, 
 		return nil, err
 	}
 	defer cleanup()
-	if _, err := h.app.QueueFollowUp(ctx, strings.TrimSpace(runID), InstructionInput{Content: prompt, AttachmentPaths: paths}); err != nil {
+	send := h.app.QueueFollowUp
+	if steer {
+		send = h.app.InterruptAndInsert
+	}
+	if _, err := send(ctx, strings.TrimSpace(runID), InstructionInput{Content: prompt, AttachmentPaths: paths}); err != nil {
 		return nil, err
 	}
 	return h.queued(ctx, runID)

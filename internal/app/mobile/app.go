@@ -526,7 +526,12 @@ func (a *client) schedulePoll(id string, generation uint64, delay time.Duration)
 	})
 }
 
-func (a *client) send() {
+func (a *client) send() { a.sendDraft(false) }
+
+func (a *client) sendDraft(steer bool) {
+	if steer && (a.page != conversation || a.run.Status != "running" || !a.run.CanSteer) {
+		return
+	}
 	if a.busy {
 		return
 	}
@@ -554,8 +559,17 @@ func (a *client) send() {
 	if a.page == conversation {
 		run := a.run
 		if run.Status == "running" {
-			a.request(func(context.Context) (commit, error) {
-				queue, err := a.service.QueueFollowUp(run.ID, prompt, images...)
+			a.request(func(ctx context.Context) (commit, error) {
+				var queue []worker.QueuedInstruction
+				var err error
+				if steer {
+					queue, err = a.service.SteerRun(ctx, run.ID, prompt, images...)
+					if err != nil {
+						return func() { a.show(run) }, errors.New("未能确认调整结果，请检查会话后再重试")
+					}
+				} else {
+					queue, err = a.service.QueueFollowUp(run.ID, prompt, images...)
+				}
 				if err != nil {
 					return func() { a.stale = true }, errors.New("未能确认入队，请刷新后检查待发消息")
 				}
@@ -564,6 +578,9 @@ func (a *client) send() {
 					a.pendingImages = nil
 					run.Queued = queue
 					a.show(run)
+					if steer {
+						a.showToast("已请求调整方向")
+					}
 					a.scroll.ScrollToEnd()
 				}, nil
 			})

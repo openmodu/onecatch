@@ -1851,6 +1851,17 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 	}
 
 	hasDraft := (strings.TrimSpace(a.draft) != "" || len(a.pendingImages) > 0) && !a.busy
+	if a.run.Status == "running" && a.run.CanSteer {
+		fg := ui.accentInk
+		if !hasDraft {
+			fg = ui.faint
+		}
+		steerBtn := row().Name("立即调整").H(el.Dp(36)).Px(10).NoShrink().Rounded(18).Justify(el.Center).Bg(ui.accentSoft).
+			Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
+			Child(el.Text("立即调整").TextColor(fg).Bold().TextSize(subSize))
+		a.attachReliableTap(cx, "steer-"+a.run.ID, steerBtn, !hasDraft, func() { a.sendDraft(true) })
+		capsule.Child(steerBtn)
+	}
 	sendBg, sendFg := ui.accent, ui.onAccent
 	if !hasDraft {
 		sendBg, sendFg = ui.subtle, ui.faint

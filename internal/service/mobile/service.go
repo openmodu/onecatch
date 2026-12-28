@@ -506,6 +506,19 @@ func (s *Service) EditFollowUp(runID, instructionID, prompt string) ([]worker.Qu
 	return queued, nil
 }
 
+func (s *Service) SteerRun(ctx context.Context, runID, prompt string, images ...worker.UploadedImage) ([]worker.QueuedInstruction, error) {
+	config, view, err := s.sharedRunConfig(runID)
+	if err != nil {
+		return nil, err
+	}
+	queued, err := s.client.SteerSharedRun(ctx, config, view.ID, prompt, images)
+	if err != nil {
+		return nil, err
+	}
+	s.cacheQueued(view.ID, queued)
+	return queued, nil
+}
+
 func (s *Service) SteerFollowUp(ctx context.Context, runID, instructionID string) ([]worker.QueuedInstruction, error) {
 	config, view, err := s.sharedRunConfig(runID)
 	if err != nil {
