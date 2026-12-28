@@ -1925,7 +1925,7 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 	if strip := a.renderPendingImagesStrip(cx); strip != nil {
 		imgStripSlot.Child(strip)
 	}
-	dock.Child(imgStripSlot)
+	dock.Child(imgStripSlot, a.sessionStatusBar(cx))
 
 	capsule := row().Grow().W(el.Dp(0)).Gap(4).Pl(6).Pr(6).Py(5).Rounded(24).
 		Bg(ui.surface).Border(1, ui.border).Shadow(theme.ElevationSm).Items(el.End)

@@ -104,6 +104,9 @@ func TestPreview(t *testing.T) {
 	a.scroll = kit.MessageScroller(nil, 96, a.row)
 	a.run = a.host.Runs[0]
 	a.run.Status = "succeeded"
+	a.run.Result = &agentrun.Result{Usage: agentrun.Usage{
+		InputTokens: 12000, CachedInputTokens: 9000, CacheCreationInputTokens: 1000, OutputTokens: 1800, ReasoningOutputTokens: 600,
+	}}
 	a.run.Model = "gpt-5.4"
 	a.run.ReasoningEffort = "high"
 	a.run.Branch = "onecatch/mobile-redesign"
@@ -120,6 +123,11 @@ func TestPreview(t *testing.T) {
 	a.run.Queued = []worker.QueuedInstruction{{ID: "q1", Text: "完成后顺便检查一下暗色模式的对比度"}}
 	a.setMessages()
 	shot(conversation, "chat")
+	a.openRunMenu(a.run, true)
+	a.runMenu.mode = runMenuStatus
+	wide("session_status", 320, 680)
+	wide("session_status_ime", 390, 420)
+	a.closeRunMenu()
 	wide("fold", 680, 820)
 	wide("portrait", 800, 1200)
 	wide("pad", 1200, 800)

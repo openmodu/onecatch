@@ -351,3 +351,25 @@ func TestPiRunnerInspectConfigurationReportsNoModels(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestPiUsageAcrossToolCalls(t *testing.T) {
+	var p piParser
+	var snapshots []*Usage
+	sink := func(e Event) {
+		if e.Kind == KindUsage {
+			snapshots = append(snapshots, e.Usage)
+		}
+	}
+	for _, line := range []string{
+		`{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse","usage":{"input":20,"cacheRead":80,"cacheWrite":5,"output":12}}}`,
+		`{"type":"turn_end","message":{"role":"assistant","usage":{"input":20,"cacheRead":80,"cacheWrite":5,"output":12}}}`,
+		`{"type":"message_end","message":{"role":"assistant","stopReason":"stop","usage":{"input":10,"cacheRead":120,"output":23}}}`,
+		`{"type":"agent_end","messages":[]}`,
+	} {
+		p.parse(line, time.Time{}, sink)
+	}
+	want := Usage{InputTokens: 235, CachedInputTokens: 200, CacheCreationInputTokens: 5, OutputTokens: 35}
+	if got := p.result(); got.Usage != want || got.Context.Tokens != 130 || len(snapshots) != 2 || snapshots[0].InputTokens != 105 || *snapshots[1] != want {
+		t.Fatalf("usage=%+v context=%+v", got.Usage, got.Context)
+	}
+}

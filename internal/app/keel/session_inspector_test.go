@@ -5,6 +5,7 @@ import (
 	"github.com/dyike/keel/ui/el"
 	workflows "github.com/openmodu/onecatch/internal/domain/workflows"
 	desktop "github.com/openmodu/onecatch/internal/service/desktop"
+	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,7 +13,7 @@ import (
 )
 
 func TestSessionUsageAndRecoveryParity(t *testing.T) {
-	if normalizedSessionInput(100, 700, 200) != 1000 || normalizedSessionInput(1000, 700, 200) != 1000 || sessionCacheRate(1000, 700) != "70.0%" || sessionCacheRate(0, 0) != "—" {
+	if agentrun.NormalizedInputTokens(100, 700, 200) != 1000 || agentrun.NormalizedInputTokens(1000, 700, 200) != 1000 || sessionCacheRate(1000, 700) != "70.0%" || sessionCacheRate(0, 0) != "—" {
 		t.Fatal("usage normalization mismatch")
 	}
 	for runtime, want := range map[string]string{"codex": "codex resume abc-123", "claude": "claude --resume abc-123", "modu": "modu_code --resume abc-123", "pi": "pi --session abc-123", "grok": "grok --resume abc-123", "trae": "traecli resume abc-123", "agy": "agy --resume abc-123", "dsh": "dsh tui --resume abc-123"} {

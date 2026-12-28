@@ -1227,8 +1227,8 @@ func (s *codexAppState) handleNotification(method string, raw json.RawMessage, l
 		// canonical contextCompaction item used by current v2 clients.
 		sink(Event{Kind: KindContextCompaction, Raw: line, At: at})
 	case "thread/tokenUsage/updated":
-		// `total` accumulates every model call in the agent turn. `last` is only
-		// one sampling call and would severely undercount tool-heavy steps.
+		// `total` includes earlier turns of a resumed thread. SessionUsage
+		// counts it once per thread. `last` covers only one model call.
 		breakdown := params.TokenUsage.Total
 		if breakdown.empty() {
 			breakdown = params.TokenUsage.Last

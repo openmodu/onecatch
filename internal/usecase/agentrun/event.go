@@ -261,6 +261,15 @@ type Usage struct {
 	ReasoningOutputTokens    int `json:"reasoningOutputTokens,omitempty"`
 }
 
+// NormalizedInputTokens includes cache reads and writes once. Some older
+// providers reported uncached input separately from both cache counters.
+func NormalizedInputTokens(input, read, write int) int {
+	if read+write > input {
+		return input + read + write
+	}
+	return input
+}
+
 // Result is the terminal outcome of a completed run.
 type Result struct {
 	// FinalMessage is the agent's last assistant message — the natural-language

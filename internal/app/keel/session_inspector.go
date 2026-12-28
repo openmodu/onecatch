@@ -10,12 +10,6 @@ import (
 	"time"
 )
 
-func normalizedSessionInput(input, read, write int) int {
-	if read+write > input {
-		return input + read + write
-	}
-	return input
-}
 func sessionCacheRate(input, read int) string {
 	if input <= 0 {
 		return "—"
@@ -168,35 +162,7 @@ func sessionElapsed(ms int64) string {
 	return fmt.Sprintf("%d 秒", seconds)
 }
 
-// One direct task can contain older, unrelated Dsh session IDs. Match
-// the session offered by the resume control, keeping workflow totals intact.
 func inspectorTokens(d *desktopservice.RunDetail) (input, output, cached, created, reasoning int, session string) {
-	if d.Run.WorkflowID == "single_agent" {
-		for _, step := range d.StepRuns {
-			if step.Runtime != "dsh" {
-				session = ""
-				break
-			}
-			if step.SessionIDAfter != "" {
-				session = step.SessionIDAfter
-			} else if step.SessionIDBefore != "" {
-				session = step.SessionIDBefore
-			}
-		}
-	}
-	for _, step := range d.StepRuns {
-		id := step.SessionIDAfter
-		if id == "" {
-			id = step.SessionIDBefore
-		}
-		if session != "" && id != session {
-			continue
-		}
-		input += normalizedSessionInput(step.InputTokens, step.CachedInputTokens, step.CacheCreationInputTokens)
-		output += step.OutputTokens
-		cached += step.CachedInputTokens
-		created += step.CacheCreationInputTokens
-		reasoning += step.ReasoningOutputTokens
-	}
-	return
+	u, session := d.SessionUsage()
+	return u.InputTokens, u.OutputTokens, u.CachedInputTokens, u.CacheCreationInputTokens, u.ReasoningOutputTokens, session
 }

@@ -327,10 +327,8 @@ func (p *piParser) handleMessageUpdate(envelope piEnvelope, line string, at time
 	}
 }
 
-// handleAssistantMessage records the settled state of one assistant turn: its
-// text becomes the candidate final message, its usage the latest accounting,
-// and its stop reason decides whether the run succeeded. Later turns replace
-// earlier ones, so the last message the agent produced is the one reported.
+// Each completed assistant message accounts for one model call. Only the
+// final text, stop reason and context occupancy are replaced on the next call.
 func (p *piParser) handleAssistantMessage(raw json.RawMessage, line string, at time.Time, sink Sink) {
 	if len(raw) == 0 {
 		return
@@ -356,16 +354,18 @@ func (p *piParser) handleAssistantMessage(raw json.RawMessage, line string, at t
 		sink(Event{Kind: KindError, Text: message.ErrorMessage, Raw: line, At: at})
 	}
 	usage := Usage{
-		InputTokens:       message.Usage.Input + message.Usage.CacheRead + message.Usage.CacheWrite,
-		CachedInputTokens: message.Usage.CacheRead,
-
+		InputTokens:              message.Usage.Input + message.Usage.CacheRead + message.Usage.CacheWrite,
+		CachedInputTokens:        message.Usage.CacheRead,
 		CacheCreationInputTokens: message.Usage.CacheWrite,
 		OutputTokens:             message.Usage.Output,
 	}
 	if usage == (Usage{}) {
 		return
 	}
-	p.usage = usage
+	p.usage.InputTokens += usage.InputTokens
+	p.usage.CachedInputTokens += usage.CachedInputTokens
+	p.usage.CacheCreationInputTokens += usage.CacheCreationInputTokens
+	p.usage.OutputTokens += usage.OutputTokens
 	p.usageSeen = true
 	// Occupancy is the prompt pi just sent, which is exactly the input total
 	// above: a cached prefix still occupies the window.
@@ -374,7 +374,7 @@ func (p *piParser) handleAssistantMessage(raw json.RawMessage, line string, at t
 		p.context.Window = p.contextWindow(message.Provider, message.Model)
 	}
 	context := p.context
-	sink(Event{Kind: KindUsage, Usage: &usage, Context: &context, Raw: line, At: at})
+	sink(Event{Kind: KindUsage, Usage: p.usagePointer(), Context: &context, Raw: line, At: at})
 }
 
 func (p *piParser) result() Result {

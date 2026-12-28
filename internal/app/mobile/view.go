@@ -242,8 +242,13 @@ func (a *client) renderRunMenu(cx *el.Context) el.Element {
 	sheet := el.Div().Bg(ui.surface).RoundedCorners(22, 22, 0, 0).Border(1, ui.seam).Px(18).Pt(10).Pb(20).Gap(14)
 	sheet.Child(el.Div().Items(el.Center).Child(el.Div().W(el.Dp(36)).H(el.Dp(4)).Rounded(2).Bg(ui.border)))
 
+	if _, h := cx.ViewportSize(); h > 0 && (a.runMenu.mode == runMenuStatus || a.runMenu.mode == runMenuActions) {
+		sheet.MaxH(el.Dp(h - 24)).ScrollY()
+	}
 	r := a.runMenu.run
 	switch a.runMenu.mode {
+	case runMenuStatus:
+		sheet.Child(a.sessionStatusDetails(), secondaryButton("关闭", a.closeRunMenu))
 	case runMenuActions:
 		subParts := []string{a.projectName(r.WorkspaceID), agentName(string(r.Runtime))}
 		if m := strings.TrimSpace(r.Model); m != "" {
@@ -329,6 +334,9 @@ func (a *client) renderRunMenu(cx *el.Context) el.Element {
 			return item
 		}
 		actions := el.Div().Gap(4)
+		if a.runMenu.fromDetail && usageForSession(a.run).total > 0 {
+			actions.Child(menuRow("chart-no-axes-column", "会话状态", ui.ink, "", false, func() { a.runMenu.mode = runMenuStatus }))
+		}
 		actions.Child(menuRow("square-pen", "编辑标题", ui.ink, "", false, func() {
 			a.runMenu.mode = runMenuRename
 			a.runMenu.titleDraft = title(r)

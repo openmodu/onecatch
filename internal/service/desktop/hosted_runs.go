@@ -266,12 +266,8 @@ func (h *hostedRuns) Get(ctx context.Context, id string, window worker.Transcrip
 	view.EventsTotal = len(view.Events)
 	view.Events, view.EventsOffset = window.Apply(view.Events)
 	result := agentrun.Result{Succeeded: view.Status == "succeeded"}
+	result.Usage, _ = detail.SessionUsage()
 	for _, step := range detail.StepRuns {
-		result.Usage.InputTokens += step.InputTokens
-		result.Usage.OutputTokens += step.OutputTokens
-		result.Usage.CachedInputTokens += step.CachedInputTokens
-		result.Usage.CacheCreationInputTokens += step.CacheCreationInputTokens
-		result.Usage.ReasoningOutputTokens += step.ReasoningOutputTokens
 		result.FinalMessage = step.Summary
 		result.SessionID = step.SessionIDAfter
 	}

@@ -40,6 +40,7 @@ type runMenuMode int
 
 const (
 	runMenuActions runMenuMode = iota
+	runMenuStatus
 	runMenuRename
 	runMenuConfirmDelete
 )
