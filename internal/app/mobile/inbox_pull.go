@@ -20,13 +20,14 @@ const pullSuccessHold = 360 * time.Millisecond
 type inboxPullGesture struct {
 	pullTouch
 	motion pullMotion
+	end    inboxEnd
 }
 
 type pullTouch struct {
-	active   bool
-	id       pointer.ID
-	start    f32.Point
-	distance float32
+	active, bottom bool
+	id             pointer.ID
+	start          f32.Point
+	distance       float32
 }
 
 // The list moves almost with the finger at first, then approaches a
@@ -42,7 +43,11 @@ type pullMotion struct {
 }
 
 func (p *inboxPullGesture) release(now time.Time, refresh bool) {
-	if p.distance > 0 {
+	if p.bottom && p.distance > 0 {
+		p.end.start = now
+		p.end.amplitude = endResistance(p.distance)
+		p.end.impact = false
+	} else if p.distance > 0 {
 		p.motion = pullMotion{from: pullHeight(p.distance), released: now, refreshing: refresh}
 	}
 	p.pullTouch = pullTouch{}
@@ -83,6 +88,9 @@ func (m *pullMotion) sample(now time.Time, busy, failed bool) (height, angle flo
 
 func (p *inboxPullGesture) indicator(cx *el.Context, busy, failed bool) el.Element {
 	height := pullHeight(p.distance)
+	if p.bottom {
+		height = 0
+	}
 	var angle float32
 	var wake time.Time
 	m := &p.motion
@@ -152,9 +160,9 @@ func (p *inboxPullGesture) indicator(cx *el.Context, busy, failed bool) el.Eleme
 	return slot.Child(icon)
 }
 
-// Observe before the scroll container takes the drag. Only capture downward
-// strokes that started at the top, leaving taps and upward swipes to the list.
-func (p *inboxPullGesture) watch(ready bool, refresh func()) func(core.C, func()) {
+// Capture only outward drags that start at a scroll boundary.
+// Let the scroll container handle taps and movement back into the list.
+func (p *inboxPullGesture) watch(ready, atEnd bool, refresh func()) func(core.C, func()) {
 	return func(gtx core.C, draw func()) {
 		if !gtx.Enabled() {
 			draw()
@@ -163,7 +171,7 @@ func (p *inboxPullGesture) watch(ready bool, refresh func()) func(core.C, func()
 		defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
 		event.Op(gtx.Ops, p)
 		before := p.distance
-		if !ready {
+		if (!p.bottom && !ready) || (p.bottom && !atEnd) {
 			p.release(gtx.Now, false)
 		}
 		for {
@@ -174,12 +182,15 @@ func (p *inboxPullGesture) watch(ready bool, refresh func()) func(core.C, func()
 			e := ev.(pointer.Event)
 			switch e.Kind {
 			case pointer.Press:
-				p.pullTouch = pullTouch{active: ready && !p.active && e.Source == pointer.Touch, id: e.PointerID, start: e.Position}
+				p.pullTouch = pullTouch{bottom: atEnd, active: (ready || atEnd) && !p.active && e.Source == pointer.Touch, id: e.PointerID, start: e.Position}
 			case pointer.Drag:
 				if !p.active || e.PointerID != p.id {
 					continue
 				}
 				delta := e.Position.Sub(p.start).Div(gtx.Metric.PxPerDp)
+				if p.bottom {
+					delta.Y = -delta.Y
+				}
 				if p.distance == 0 {
 					if delta.X*delta.X+delta.Y*delta.Y < 16 {
 						continue
@@ -196,7 +207,7 @@ func (p *inboxPullGesture) watch(ready bool, refresh func()) func(core.C, func()
 				if !p.active || e.PointerID != p.id {
 					continue
 				}
-				trigger := p.distance >= pullThreshold
+				trigger := !p.bottom && p.distance >= pullThreshold
 				p.release(gtx.Now, trigger)
 				if trigger {
 					refresh()
@@ -212,4 +223,50 @@ func (p *inboxPullGesture) watch(ready bool, refresh func()) func(core.C, func()
 		}
 		draw()
 	}
+}
+
+// Keep the list's scroll range fixed. Only the list moves, leaving the
+// toolbar and floating compose button in place.
+type inboxEnd struct {
+	offset, limit float32
+	start         time.Time
+	amplitude     float32
+	impact        bool
+}
+
+func endResistance(distance float32) float32 {
+	return 44 * distance / (distance + 88)
+}
+
+func (p *inboxPullGesture) endShift(now time.Time, offset, limit float32) (shift float32, animating bool) {
+	e := &p.end
+	previous := *e
+	e.offset, e.limit = offset, limit
+	if limit <= 0 || offset < limit-0.5 || limit != previous.limit {
+		e.amplitude = 0
+		return 0, false
+	}
+	if p.bottom && p.distance > 0 {
+		e.amplitude = 0
+		return endResistance(p.distance), false
+	}
+	// A fling that reached the edge loses momentum over one small rebound.
+	if step := offset - previous.offset; step > 1 && previous.offset < limit-0.5 {
+		e.start = now
+		e.amplitude = min(16, step*0.4)
+		e.impact = true
+	}
+	if e.amplitude == 0 {
+		return 0, false
+	}
+	t := min(1, max(0, float32(now.Sub(e.start))/float32(300*time.Millisecond)))
+	if t >= 1 {
+		e.amplitude = 0
+		return 0, false
+	}
+	if e.impact {
+		// Peak at one quarter of the animation, then settle without oscillating.
+		return e.amplitude * (256.0 / 27) * t * (1 - t) * (1 - t) * (1 - t), true
+	}
+	return e.amplitude * (1 - t) * (1 - t) * (1 + 2*t), true
 }

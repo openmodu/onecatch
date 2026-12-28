@@ -13,6 +13,7 @@ import (
 	"github.com/dyike/keel/gio/op"
 	"github.com/dyike/keel/gio/unit"
 	"github.com/dyike/keel/ui/el"
+	"github.com/dyike/keel/ui/theme"
 	"github.com/dyike/keel/ui/window"
 	"github.com/dyike/keel/ui/window/windowtest"
 	"github.com/openmodu/onecatch/internal/service/mobile"
@@ -49,7 +50,7 @@ func TestInboxPull(t *testing.T) {
 		for range 30 {
 			list.Child(el.Div().H(el.Dp(55)).NoShrink().OnClick(func() { t.Error("drag clicked row") }))
 		}
-		return el.Div().WFull().HFull().Decorate(p.watch(offset == 0, func() { refreshes++ })).Child(list)
+		return el.Div().WFull().HFull().Decorate(p.watch(offset == 0, false, func() { refreshes++ })).Child(list)
 	}))
 	frame := func() {
 		ops.Reset()
@@ -139,5 +140,88 @@ func TestPullSuccessBeforeReturn(t *testing.T) {
 				t.Fatal("check should stay upright during return")
 			}
 		}
+	}
+}
+
+func TestInboxEndMotion(t *testing.T) {
+	var p inboxPullGesture
+	now := time.Unix(1, 0)
+	p.endShift(now, 240, 300)
+	if shift, moving := p.endShift(now, 300, 300); shift != 0 || !moving {
+		t.Fatal("arrival must start at rest position")
+	}
+	peak, _ := p.endShift(now.Add(75*time.Millisecond), 300, 300)
+	if peak <= 0 || peak > 16.01 {
+		t.Fatalf("impact %f", peak)
+	}
+	if shift, moving := p.endShift(now.Add(300*time.Millisecond), 300, 300); shift != 0 || moving {
+		t.Fatal("impact did not settle")
+	}
+	p.pullTouch = pullTouch{bottom: true, distance: 100}
+	held, moving := p.endShift(now, 300, 300)
+	if moving || held <= 0 || held >= 44 {
+		t.Fatalf("held: %f", held)
+	}
+	p.release(now, false)
+	if shift, _ := p.endShift(now, 300, 300); shift != held {
+		t.Fatal("jump on release")
+	}
+	if shift, _ := p.endShift(now.Add(150*time.Millisecond), 300, 300); shift <= 0 || shift >= held {
+		t.Fatal("expected gradual return")
+	}
+	if shift, moving := p.endShift(now.Add(180*time.Millisecond), 250, 250); shift != 0 || moving {
+		t.Fatal("layout change caused rebound")
+	}
+}
+
+func TestInboxEndTouch(t *testing.T) {
+	previous := theme.ReducedMotion
+	theme.ReducedMotion = false
+	t.Cleanup(func() { theme.ReducedMotion = previous })
+	a := &client{page: inbox}
+	a.host.Projects = []worker.WorkspaceMapping{{ID: "a", Name: "Alpha"}}
+	for i := 0; i < 10; i++ {
+		title := fmt.Sprintf("session-%02d", i)
+		a.host.Runs = append(a.host.Runs, mobile.RunView{ID: title, WorkspaceID: "a", Title: title, StartedAt: time.Unix(int64(100-i), 0)})
+	}
+	root := el.Root(a)
+	var ops op.Ops
+	var r input.Router
+	now := time.Unix(10, 0)
+	frame := func() {
+		now = now.Add(16 * time.Millisecond)
+		ops.Reset()
+		root.Layout(layout.Context{Now: now, Ops: &ops, Source: r.Source(), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Constraints: layout.Exact(image.Pt(360, 510))})
+		r.Frame(&ops)
+	}
+	frame()
+	frame()
+	r.Queue(pointer.Event{Kind: pointer.Scroll, Source: pointer.Mouse, Position: f32.Pt(100, 180), Scroll: f32.Pt(0, 1000)})
+	for range 25 {
+		frame()
+	}
+	if a.inboxPull.end.limit <= 0 || a.inboxPull.end.offset < a.inboxPull.end.limit-0.5 {
+		t.Fatalf("not at bottom: %+v", a.inboxPull.end)
+	}
+	touch := func(kind pointer.Kind, y float32) {
+		r.Queue(pointer.Event{Kind: kind, Source: pointer.Touch, PointerID: 1, Position: f32.Pt(80, y)})
+		frame()
+	}
+	touch(pointer.Press, 300)
+	touch(pointer.Move, 260)
+	touch(pointer.Move, 190)
+	frame()
+	if !a.inboxPull.bottom || a.inboxPull.distance <= 0 {
+		t.Fatalf("missing bottom drag %+v", a.inboxPull)
+	}
+	touch(pointer.Release, 190)
+	if a.inboxPull.end.amplitude <= 0 || a.busy || a.inboxPull.motion.refreshing {
+		t.Fatalf("unexpected release %+v", a.inboxPull)
+	}
+	for range 25 {
+		frame()
+	}
+	if a.inboxPull.end.amplitude != 0 {
+		t.Fatal("still bouncing")
 	}
 }

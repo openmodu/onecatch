@@ -854,9 +854,20 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 
 	contentWrap := el.Div().Grow().H(el.Dp(0))
 	listID := "tasks-" + a.device.ID
-	offset, _, _ := cx.ScrollState(listID)
-	contentWrap.Decorate(a.inboxPull.watch(offset <= 0 && !a.busy && !a.runMenu.open, a.refresh))
-	list := body(listID).Pt(4).Pb(96).Gap(16)
+	offset, viewport, content := cx.ScrollState(listID)
+	limit := content - viewport
+	atEnd := offset > 0 && limit > 0 && offset >= limit-0.5 && !a.runMenu.open && !el.ReducedMotion()
+	contentWrap.Decorate(a.inboxPull.watch(offset <= 0 && !a.busy && !a.runMenu.open, atEnd, a.refresh))
+	list := body(listID).Pt(4).Pb(110).Gap(16)
+	if !el.ReducedMotion() {
+		shift, moving := a.inboxPull.endShift(cx.Now(), offset, limit)
+		if shift > 0 {
+			list.Translate(0, -shift)
+		}
+		if moving {
+			cx.Animating()
+		}
+	}
 	if a.problem != "" {
 		list.Child(a.errorBanner(cx))
 	}
@@ -929,6 +940,15 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 			section.Child(panel)
 		}
 		list.Child(section)
+	}
+	if len(groups) > 0 && limit > 0 {
+		last := groups[len(groups)-1]
+		if !a.collapsedProjects[last.id] && len(last.runs) <= max(projectPageSize, a.projectLimits[last.id]) {
+			list.Pb(78).Child(row().H(el.Dp(16)).NoShrink().Justify(el.Center).Gap(8).Child(
+				el.Div().W(el.Dp(22)).H(el.Dp(1)).Bg(ui.seam),
+				el.Text("已到底").TextSize(microSize).TextColor(ui.faint),
+				el.Div().W(el.Dp(22)).H(el.Dp(1)).Bg(ui.seam)))
+		}
 	}
 	contentWrap.Child(a.inboxPull.indicator(cx, a.busy, a.problem != ""), list)
 
