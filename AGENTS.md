@@ -15,6 +15,12 @@
 - 首帧、连续滚动、窗口缩放分别验证。加载峰值可能在空白首页就出现；缩小窗口后的数据不能替代原尺寸结果。帧提交耗时不等于端到端帧率，单轮 P95 下降也不能掩盖首帧尖峰。
 - 底层修复若来自相邻 Keel 的本地 `go.work`，必须注明尚未进入发布依赖，不能把本地构建效果归到已有发布版本。保留采样和回归证据，再更新经验文档。
 
+## Linux 测试环境
+
+- 无显示器的 Mesa 环境可用 `EGL_PLATFORM=surfaceless go test ./... -count=1` 运行离屏测试。默认 Go 构建缓存不可写时，可将 `GOCACHE` 指向当前用户可写的缓存目录。
+- 全量 Go 测试会监听本机 TCP 和 Unix 套接字，发布测试会启动 Node 子进程。若已知当前沙箱限制这些操作，运行前按环境要求申请相应权限。遇到 `socket: operation not permitted`、`spawnSync EPERM` 或 `eglInitialize failed` 时，先核对运行环境再复测。
+- 托盘与单实例回归入口为 `go test ./internal/app/keel -run 'Test(Tray|SingleInstance)' -count=1`。当前应用入口为 `./cmd/app`。
+
 <!-- onecatch:team-rules -->
 ## 已确认的团队偏好
 

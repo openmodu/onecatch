@@ -610,7 +610,8 @@ ONECATCH_EOF
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	configuration, err := NewClaudeRunner(path).InspectConfiguration(context.Background(), t.TempDir(), os.Environ())
+	home := t.TempDir()
+	configuration, err := NewClaudeRunner(path).InspectConfiguration(context.Background(), home, []string{"HOME=" + home, "PATH=" + os.Getenv("PATH")})
 	if err != nil {
 		t.Fatal(err)
 	}

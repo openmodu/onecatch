@@ -114,6 +114,7 @@ func TestInspectReportsVerbatimPathsForUnstagedAndRenamedFiles(t *testing.T) {
 	repo := t.TempDir()
 	for _, args := range [][]string{
 		{"init", repo},
+		{"-C", repo, "config", "diff.mnemonicPrefix", "true"},
 		{"-C", repo, "config", "user.name", "OneCatch Test"},
 		{"-C", repo, "config", "user.email", "onecatch@example.test"},
 	} {

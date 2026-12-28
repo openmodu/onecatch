@@ -15,8 +15,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-
-	localstore "github.com/openmodu/onecatch/internal/repo/localstore"
 )
 
 type singleInstance struct {
@@ -44,13 +42,13 @@ func activationTokenFromEnv() string {
 	return ""
 }
 
-func singleInstanceSocketPath(paths localstore.Paths) string {
-	candidate := filepath.Join(paths.Locks, "desktop.sock")
+func singleInstanceSocketPath(dataDir, lockDir string) string {
+	candidate := filepath.Join(lockDir, "desktop.sock")
 	// Unix domain socket paths are capped at 104-108 bytes across Darwin/Linux.
 	if len(candidate) < 96 {
 		return candidate
 	}
-	sum := sha256.Sum256([]byte(paths.Root))
+	sum := sha256.Sum256([]byte(dataDir))
 	return filepath.Join(os.TempDir(), "onecatch-"+hex.EncodeToString(sum[:8])+".sock")
 }
 
@@ -59,15 +57,15 @@ func singleInstanceSocketPath(paths localstore.Paths) string {
 // activation token) to the running instance and exits without creating a
 // duplicate tray icon.
 func acquireSingleInstance(dataRoot string) (*singleInstance, bool, error) {
-	paths, err := localstore.ResolvePaths(dataRoot)
+	dataDir, lockDir, err := desktopInstancePaths(dataRoot)
 	if err != nil {
 		return nil, false, err
 	}
-	if err := os.MkdirAll(paths.Locks, 0o700); err != nil {
+	if err := os.MkdirAll(lockDir, 0o700); err != nil {
 		return nil, false, err
 	}
-	lockPath := filepath.Join(paths.Locks, "desktop.lock")
-	sockPath := singleInstanceSocketPath(paths)
+	lockPath := filepath.Join(lockDir, "desktop.lock")
+	sockPath := singleInstanceSocketPath(dataDir, lockDir)
 
 	// Retry once if the previous process is in the middle of exiting (e.g.
 	// during an auto-update relaunch).

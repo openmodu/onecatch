@@ -158,7 +158,13 @@ func DshWebStatus(ctx context.Context) (string, error) {
 
 func (w *dshWeb) probe(ctx context.Context) error {
 	var catalog struct{ Options []struct{ Value string } }
-	if err := w.call(ctx, "permissionPresets/catalog", nil, &catalog); err != nil {
+	err := w.call(ctx, "permissionPresets/catalog", nil, &catalog)
+	// A connection pooled before DSH stopped can return EOF on reuse.
+	// Retry only this read-only probe, never a session mutation.
+	if errors.Is(err, io.EOF) && ctx.Err() == nil {
+		err = w.call(ctx, "permissionPresets/catalog", nil, &catalog)
+	}
+	if err != nil {
 		return err
 	}
 	if len(catalog.Options) == 0 {

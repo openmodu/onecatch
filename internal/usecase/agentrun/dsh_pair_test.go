@@ -84,3 +84,19 @@ func TestDshWebPairing(t *testing.T) {
 		t.Fatal(status, err)
 	}
 }
+
+func TestDshProbeRetriesOnlyOnceOnEOF(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		panic(http.ErrAbortHandler)
+	}))
+	defer server.Close()
+	web := dshWeb{Origin: server.URL}
+	if err := web.probe(t.Context()); err == nil || calls.Load() != 2 {
+		t.Fatalf("probe: err=%v, calls=%d", err, calls.Load())
+	}
+	if err := web.call(t.Context(), "session/start", nil, nil); err == nil || calls.Load() != 3 {
+		t.Fatalf("mutation: err=%v, total calls=%d", err, calls.Load())
+	}
+}

@@ -36,6 +36,13 @@ type backend struct {
 	once           sync.Once
 }
 
+// Resolve paths before opening the store so a second launch can hand off
+// to the resident desktop without initializing another backend.
+func desktopInstancePaths(root string) (dataDir, lockDir string, err error) {
+	paths, err := localstore.ResolvePaths(root)
+	return paths.Root, paths.Locks, err
+}
+
 func openBackend(ctx context.Context, root string) (*backend, error) {
 	return openBackendWithEngine(ctx, root, nil)
 }

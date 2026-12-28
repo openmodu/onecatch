@@ -98,21 +98,22 @@ func (i *Inspector) inspect(ctx context.Context, workspace string, statistics bo
 }
 
 func (i *Inspector) Diff(ctx context.Context, workspace string, staged bool) (string, error) {
-	// core.quotePath=false keeps non-ASCII paths verbatim so diff headers match
-	// the paths reported by parseStatus.
-	args := []string{"-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-color"}
+	return i.run(ctx, workspace, diffArgs(staged)...)
+}
+
+// Keep headers consistent with parseStatus regardless of the user's path
+// quoting, mnemonic prefixes or custom diff prefixes.
+func diffArgs(staged bool) []string {
+	args := []string{"-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"}
 	if staged {
 		args = append(args, "--cached")
 	}
-	return i.run(ctx, workspace, args...)
+	return args
 }
 
 // DiffContext reads additional unchanged lines for the interactive diff viewer.
 func (i *Inspector) DiffContext(ctx context.Context, workspace string, staged bool, lines int) (string, error) {
-	args := []string{"-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-color", fmt.Sprintf("--unified=%d", max(3, min(lines, 2000)))}
-	if staged {
-		args = append(args, "--cached")
-	}
+	args := append(diffArgs(staged), fmt.Sprintf("--unified=%d", max(3, min(lines, 2000))))
 	return i.run(ctx, workspace, args...)
 }
 
@@ -122,10 +123,7 @@ func (i *Inspector) DiffPathsContext(ctx context.Context, workspace string, stag
 	if len(paths) == 0 {
 		return "", nil
 	}
-	args := []string{"-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-color", fmt.Sprintf("--unified=%d", max(3, min(lines, 2000)))}
-	if staged {
-		args = append(args, "--cached")
-	}
+	args := append(diffArgs(staged), fmt.Sprintf("--unified=%d", max(3, min(lines, 2000))))
 	args = append(args, "--")
 	for _, path := range paths {
 		args = append(args, ":(literal)"+path)
