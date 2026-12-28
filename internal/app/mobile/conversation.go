@@ -341,6 +341,23 @@ func transcript(r mobile.RunView) []message {
 			m.body = formatFileChangeBody(e)
 		case agentrun.KindError:
 			m.label = "错误"
+		case agentrun.KindUserInputResolved:
+			// The request may be outside the current history page. Render only
+			// confirmed answers from the resolution, in question order.
+			response := e.UserInputResponse
+			if e.UserInput == nil || response == nil || response.Cancelled || response.Closed {
+				continue
+			}
+			var pairs []string
+			for _, q := range e.UserInput.Questions {
+				if answer := strings.TrimSpace(response.Answers[q.ID]); !q.IsSecret && answer != "" {
+					pairs = append(pairs, q.Question+"\n\n"+answer)
+				}
+			}
+			if len(pairs) == 0 {
+				continue
+			}
+			m.label, m.body = "我", strings.Join(pairs, "\n\n")
 		case agentrun.KindUserInputRequest:
 			if r.Status != "running" || (e.UserInput != nil && answered[e.UserInput.ID]) {
 				continue

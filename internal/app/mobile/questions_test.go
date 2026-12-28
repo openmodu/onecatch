@@ -45,3 +45,31 @@ func TestQuestionDraftRefresh(t *testing.T) {
 		t.Fatal("secret requested in unmasked input")
 	}
 }
+
+func TestQuestionAnswerHistory(t *testing.T) {
+	a := &client{}
+	req := &agentrun.UserInputRequest{ID: "request", Questions: []agentrun.UserInputQuestion{
+		{ID: "scope", Question: "系统？", Options: []agentrun.UserInputOption{{Label: "macOS"}}},
+		{ID: "key", Question: "密钥", IsSecret: true},
+		{ID: "detail", Question: "补充说明"},
+	}}
+	response := &agentrun.UserInputResponse{Answers: map[string]string{"detail": "关闭后重开", "scope": "macOS", "key": "secret"}}
+	a.run.Events = []agentrun.Event{
+		{Kind: agentrun.KindUserInputRequest, UserInput: req},
+		{Kind: agentrun.KindUserInputResolved, UserInput: req, UserInputResponse: response},
+	}
+	for _, status := range []string{"running", "succeeded"} {
+		a.run.Status = status
+		got := transcript(a.run)
+		if len(got) != 1 || got[0].question != nil || got[0].label != "我" || got[0].body != "系统？\n\nmacOS\n\n补充说明\n\n关闭后重开" {
+			t.Fatalf("%s: unexpected answer history: %+v", status, got)
+		}
+		a.run.Events = a.run.Events[1:]
+	}
+	for _, r := range []agentrun.UserInputResponse{{Cancelled: true, Answers: response.Answers}, {Closed: true, Answers: response.Answers}, {Answers: map[string]string{"key": "secret"}}} {
+		a.run.Events = []agentrun.Event{{Kind: agentrun.KindUserInputResolved, UserInput: req, UserInputResponse: &r, Text: "raw"}}
+		if len(transcript(a.run)) != 0 {
+			t.Fatal("unexpected answer for dismissed or secret request")
+		}
+	}
+}
