@@ -415,7 +415,7 @@ func (a *client) renderComposePickerSheet(cx *el.Context) el.Element {
 		)
 		for _, p := range a.orderedProjects() {
 			p := p
-			label := cmp.Or(p.Name, p.ID)
+			label := a.projectName(p.ID)
 			selected := a.project == p.ID
 			iconFg := ui.muted
 			if selected {
@@ -607,5 +607,5 @@ func (a *client) renderComposePickerSheet(cx *el.Context) el.Element {
 		sheet.Child(scrollList)
 	}
 
-	return overlay.Child(backdrop, sheet)
+	return overlay.Child(backdrop, sheet.Mx(sheetMargin(cx)))
 }

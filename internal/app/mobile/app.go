@@ -98,6 +98,8 @@ type client struct {
 	inboxPull               inboxPullGesture
 	inboxOffset             float32
 	detailSlide             detailSlide
+	hideSidebar             bool
+	replyDrafts             map[string]replyDraft
 	pairInputFocused        bool
 	pairScrollSeq           int
 	lastViewportH           int
@@ -281,6 +283,12 @@ func (a *client) navigate(p screen) {
 	if a.page == inbox && p == conversation && !el.ReducedMotion() {
 		a.detailSlide.active = true
 	}
+	if a.page == conversation && p != conversation {
+		a.saveReplyDraft()
+	}
+	if p != conversation {
+		a.hideSidebar = false
+	}
 	a.page = p
 	a.inboxPull = inboxPullGesture{}
 	a.replyProfile = nil
@@ -375,6 +383,7 @@ func (a *client) selectHost(device worker.Info) {
 	a.navigate(inbox)
 	a.device = device
 	a.projectLimits = nil
+	a.replyDrafts = nil
 	a.inboxOffset = 0
 	a.host = mobile.HostSnapshot{}
 	a.usageItems = nil
@@ -440,7 +449,12 @@ func (a *client) refresh() {
 		for i, run := range host.Runs {
 			host.Runs[i].Category = sessionCategory(run)
 		}
-		return func() { a.host = host }, err
+		return func() {
+			a.host = host
+			if err == nil {
+				a.rememberProjectNames()
+			}
+		}, err
 	})
 }
 
@@ -481,6 +495,7 @@ func (a *client) open(run mobile.RunView) {
 	a.opening = true
 	a.messages = nil
 	a.run = run
+	a.restoreReplyDraft(run)
 	a.read(false)
 }
 
@@ -841,6 +856,7 @@ func (a *client) deleteConversation() {
 			if fromDetail && a.page == conversation {
 				a.navigate(inbox)
 			}
+			delete(a.replyDrafts, convID)
 			a.showToast("已删除会话")
 		}, nil
 	})

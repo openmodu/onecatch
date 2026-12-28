@@ -11,10 +11,11 @@ import (
 const mobilePrefsFilename = "mobile-prefs.json"
 
 type mobilePrefs struct {
-	Theme             string          `json:"theme,omitempty"` // "", "dark", "light"
-	LastDeviceID      string          `json:"lastDeviceId,omitempty"`
-	CollapsedProjects map[string]bool `json:"collapsedProjects,omitempty"`
-	LastHarness       string          `json:"lastHarness,omitempty"`
+	ProjectNames      map[string]map[string]string `json:"projectNames,omitempty"`
+	Theme             string                       `json:"theme,omitempty"` // "", "dark", "light"
+	LastDeviceID      string                       `json:"lastDeviceId,omitempty"`
+	CollapsedProjects map[string]bool              `json:"collapsedProjects,omitempty"`
+	LastHarness       string                       `json:"lastHarness,omitempty"`
 }
 
 func mobilePrefsPath(root string) string {
@@ -59,6 +60,7 @@ func (a *client) savePrefs() {
 		return
 	}
 	p := mobilePrefs{
+		ProjectNames: a.prefs.ProjectNames,
 		Theme:        a.prefs.Theme,
 		LastDeviceID: a.prefs.LastDeviceID,
 		LastHarness:  a.prefs.LastHarness,
@@ -81,4 +83,24 @@ func (a *client) savePrefs() {
 		snapshot.CollapsedProjects = maps.Clone(snapshot.CollapsedProjects)
 	}
 	_ = localfile.WriteJSONAtomic(path, snapshot)
+}
+
+// Remember labels only. Cached projects must not become available targets
+// for new tasks while the host is unreachable.
+func (a *client) rememberProjectNames() {
+	names := make(map[string]string)
+	for _, p := range a.host.Projects {
+		if name := strings.TrimSpace(p.Name); name != "" && name != p.ID {
+			names[p.ID] = name
+		}
+	}
+	id := a.device.ID
+	if id == "" || maps.Equal(a.prefs.ProjectNames[id], names) {
+		return
+	}
+	if a.prefs.ProjectNames == nil {
+		a.prefs.ProjectNames = make(map[string]map[string]string)
+	}
+	a.prefs.ProjectNames[id] = names
+	a.savePrefs()
 }

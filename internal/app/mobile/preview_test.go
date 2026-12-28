@@ -31,6 +31,11 @@ func TestPreview(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	wide := func(name string, w, h int) {
+		if err := window.Screenshot(el.Root(a), w, h, filepath.Join(dir, name+".png")); err != nil {
+			t.Fatal(err)
+		}
+	}
 	shot(pairing, "pair")
 	a.device = worker.Info{ID: "mac", Name: "MacBook Pro", BaseURL: "https://192.168.1.10:9232"}
 	a.devices = []worker.Info{a.device}
@@ -50,10 +55,12 @@ func TestPreview(t *testing.T) {
 			StartedAt:   time.Date(2026, 12, 27, 15-i, 28, 0, 0, time.Local),
 		})
 	}
+	a.host.Runs[0].ID = "sample-session"
 	a.host.Runs[0].Worktree = &workspaces.Worktree{Branch: "fix/project-switch"}
 	a.host.Runs[1].Worktree = &workspaces.Worktree{Branch: "test/markdown"}
 	a.host.Runs[1].Category = "test"
 	shot(inbox, "tasks")
+	wide("pad_inbox", 1200, 800)
 	if err := window.Screenshot(el.Root(a), 320, 680, filepath.Join(dir, "tasks_narrow.png")); err != nil {
 		t.Fatal(err)
 	}
@@ -85,6 +92,7 @@ func TestPreview(t *testing.T) {
 	shot(compose, "compose")
 	a.composePicker = composePickerWorktree
 	shot(compose, "compose_picker")
+	wide("pad_picker", 1100, 740)
 	a.composePicker = composePickerNone
 	a.scroll = kit.MessageScroller(nil, 96, a.row)
 	a.run = a.host.Runs[0]
@@ -105,6 +113,10 @@ func TestPreview(t *testing.T) {
 	a.run.Queued = []worker.QueuedInstruction{{ID: "q1", Text: "完成后顺便检查一下暗色模式的对比度"}}
 	a.setMessages()
 	shot(conversation, "chat")
+	wide("fold", 680, 820)
+	wide("portrait", 800, 1200)
+	wide("pad", 1200, 800)
+	wide("cover", 320, 780)
 	a.openQueuedEdit("q1", a.run.Queued[0].Text)
 	shot(conversation, "chat_queued_edit")
 	a.closeQueuedEdit()
@@ -148,6 +160,7 @@ func TestPreview(t *testing.T) {
 	a.dark = true
 	shot(inbox, "tasks_dark")
 	shot(conversation, "chat_dark")
+	wide("pad_dark", 1200, 800)
 
 	// Render live AGY steps dock in both dark and light mode.
 	a.run.Status = "running"

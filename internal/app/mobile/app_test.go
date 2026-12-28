@@ -552,3 +552,21 @@ func TestInboxSessionMetadata(t *testing.T) {
 	ui.Click("更多操作 修复登录")
 	ui.Want("编辑标题")
 }
+
+func TestOfflineProjectNames(t *testing.T) {
+	root := t.TempDir()
+	id := "ws-6d17c98b"
+	a := &client{device: worker.Info{ID: "home"}, prefsPath: mobilePrefsPath(root)}
+	a.host.Projects = []worker.WorkspaceMapping{{ID: id, Name: "OneCatch"}}
+	a.rememberProjectNames()
+	offline := &client{device: a.device, prefs: loadMobilePrefs(root)}
+	offline.host.Runs = []mobile.RunView{{WorkspaceID: id}}
+	if got := offline.projectGroups()[0].name; got != "OneCatch" {
+		t.Fatalf("cached label: %q", got)
+	}
+	offline.device.ID = "other"
+	offline.host.Projects = []worker.WorkspaceMapping{{ID: id, Name: id}}
+	if got := offline.projectGroups()[0].name; got != "未命名项目" {
+		t.Fatalf("unexpected ID or cross-host label: %q", got)
+	}
+}

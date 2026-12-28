@@ -1752,6 +1752,13 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 	} else {
 		bar.Child(subtleIconButton(cx, "ellipsis", "会话操作", func() { a.openRunMenu(a.run, true) }))
 	}
+	if width, _ := cx.ViewportSize(); sidebarWidth(width) > 0 {
+		icon, label := "panel-left-close", "收起会话列表"
+		if a.hideSidebar {
+			icon, label = "panel-left-open", "展开会话列表"
+		}
+		bar.Child(subtleIconButton(cx, icon, label, func() { a.hideSidebar = !a.hideSidebar }))
+	}
 	root.Child(bar, a.renderSessionMetaStrip(cx, compactIME), rule())
 
 	errSlot := el.Div().NoShrink().Px(16).Pt(10).Hidden(a.problem == "")
