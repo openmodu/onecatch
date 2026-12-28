@@ -347,10 +347,14 @@ func (h *hostedRuns) ProjectSandbox(ctx context.Context, id string) (string, err
 	if err != nil {
 		return "", err
 	}
-	if cfg.Security.PhoneSandbox == "read-only" || workspace.DefaultSandbox == string(agentrun.SandboxReadOnly) {
-		return string(agentrun.SandboxReadOnly), nil
+	return phoneSandboxLimit(cfg.Security.PhoneSandbox, workspace.DefaultSandbox), nil
+}
+
+func phoneSandboxLimit(phone, project string) string {
+	if phone == "read-only" || project == string(agentrun.SandboxReadOnly) {
+		return string(agentrun.SandboxReadOnly)
 	}
-	return string(agentrun.SandboxWorkspaceWrite), nil
+	return string(agentrun.SandboxWorkspaceWrite)
 }
 
 func (h *hostedRuns) Start(ctx context.Context, input worker.SharedRunInput) (worker.SharedRun, error) {
@@ -365,6 +369,9 @@ func (h *hostedRuns) Start(ctx context.Context, input worker.SharedRunInput) (wo
 	}
 	if err := h.workspace(ctx, input.WorkspaceID); err != nil {
 		return worker.SharedRun{}, err
+	}
+	if input.Sandbox != "" && (input.ConversationID != "" || (input.Sandbox != "read-only" && input.Sandbox != "workspace-write")) {
+		return worker.SharedRun{}, coded("phone_sandbox_invalid", "invalid permission for this task")
 	}
 	attachmentPaths, cleanup, err := h.stageUploadedImages(input.Images)
 	if err != nil {
@@ -401,6 +408,10 @@ func (h *hostedRuns) Start(ctx context.Context, input worker.SharedRunInput) (wo
 	sandbox, err := h.ProjectSandbox(ctx, input.WorkspaceID)
 	if err != nil {
 		return worker.SharedRun{}, err
+	}
+	// A phone may narrow the live host limit, never raise it.
+	if input.Sandbox == "read-only" {
+		sandbox = "read-only"
 	}
 	input.WorktreeMode = strings.TrimSpace(input.WorktreeMode)
 	input.WorktreeID = strings.TrimSpace(input.WorktreeID)
@@ -584,6 +595,13 @@ func (h *hostedRuns) conversationWorkspace(ctx context.Context, conversationID s
 		return coded("task_not_found", "conversation was not found")
 	}
 	return h.workspace(ctx, task.WorkspaceID)
+}
+
+func (h *hostedRuns) RespondUserInput(ctx context.Context, id, requestID string, response agentrun.UserInputResponse) error {
+	if err := h.checkRunAccess(ctx, id, false); err != nil {
+		return err
+	}
+	return h.app.RespondUserInput(UserInputResponseInput{RunID: id, RequestID: requestID, Answers: response.Answers, Cancelled: response.Cancelled})
 }
 
 func (h *hostedRuns) RespondPermission(ctx context.Context, id, requestID, decision string) error {

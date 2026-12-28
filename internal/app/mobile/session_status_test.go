@@ -60,3 +60,40 @@ func TestSessionStatusAboveFocusedReply(t *testing.T) {
 		t.Fatal("tap should show details and keep draft")
 	}
 }
+
+func TestStatusAndLatestDoNotOverlap(t *testing.T) {
+	a := &client{page: conversation}
+	a.run.ID = "r"
+	a.run.Status = "running"
+	a.run.Result = &agentrun.Result{Usage: agentrun.Usage{InputTokens: 200}}
+	for range 40 {
+		a.run.Events = append(a.run.Events, agentrun.Event{Kind: "user_message", Text: "测试消息"})
+	}
+	a.scroll = kit.MessageScroller(nil, 92, a.row)
+	a.scroll.SetFollow(false)
+	a.setMessages()
+	a.scroll.ScrollToMessage("0")
+	router, frame := mobileTestFrames(a)
+	for range 6 {
+		frame()
+	}
+	var latestBottom, pillTop int
+	var visit func(input.SemanticNode)
+	visit = func(n input.SemanticNode) {
+		switch n.Desc.Label {
+		case "查看会话状态":
+			pillTop = n.Desc.Bounds.Min.Y
+		case "回到底部":
+			latestBottom = max(latestBottom, n.Desc.Bounds.Max.Y)
+		}
+		for _, c := range n.Children {
+			visit(c)
+		}
+	}
+	for _, n := range router.AppendSemantics(nil) {
+		visit(n)
+	}
+	if latestBottom == 0 || latestBottom >= pillTop {
+		t.Fatalf("latest bottom %d status top %d", latestBottom, pillTop)
+	}
+}

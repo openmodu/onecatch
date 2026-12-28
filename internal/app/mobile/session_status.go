@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/dyike/keel/ui/el"
+	"github.com/dyike/keel/ui/kit"
 	"github.com/openmodu/onecatch/internal/app/keel/assets"
 	"github.com/openmodu/onecatch/internal/service/mobile"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
@@ -30,15 +31,20 @@ func usageForSession(run mobile.RunView) sessionUsage {
 	return s
 }
 
-func (a *client) sessionStatusBar(cx *el.Context) el.Element {
-	s := usageForSession(a.run)
-	// Keep the editor at a stable child index when usage arrives mid-typing.
-	slot := el.Div().NoShrink().Items(el.Center).Hidden(s.total == 0)
-	if s.total == 0 {
-		return slot
+func (a *client) sessionStatusBar(cx *el.Context, s sessionUsage) el.Element {
+	slot := el.Div().Absolute().Left(0).Right(0).Bottom(3).Items(el.Center).Gap(6)
+	if a.scroll.IsScrolledUp(cx) {
+		latest := kit.Button("回到底部", a.scroll.ScrollToEnd).Icon(kit.IconChevronDown).Variant(kit.ButtonPrimary).Size(28)
+		slot.Child(el.Div().WFull().Items(el.End).Pr(16).Child(latest.Render(cx)))
 	}
-	pill := row().Name("查看会话状态").Px(10).Gap(5).MinH(el.Dp(30)).Rounded(15).Bg(ui.surface).
-		Active(func(style *el.Style) { style.Bg(ui.subtle) }).
+	tint := ui.surface
+	tint.A = 116
+	if ui.dark {
+		tint.A = 158
+	}
+	pill := row().Name("查看会话状态").Px(11).Gap(5).MinH(el.Dp(32)).Rounded(16).
+		Glass().GlassClarity(0.55).GlassTint(tint).GlassSpecular(-0.4, -0.9).
+		Active(func(style *el.Style) { style.GlassBoost(0.35) }).
 		OnClick(func() {
 			a.openRunMenu(a.run, true)
 			a.runMenu.mode = runMenuStatus

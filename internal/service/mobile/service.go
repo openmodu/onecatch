@@ -34,6 +34,7 @@ type WorkerStatus struct {
 }
 
 type StartRunInput struct {
+	Sandbox         string `json:"sandbox,omitempty"`
 	WorkerID        string `json:"workerId"`
 	WorkspaceID     string `json:"workspaceId"`
 	ConversationID  string `json:"conversationId,omitempty"`
@@ -303,6 +304,7 @@ func (s *Service) StartRun(ctx context.Context, input StartRunInput) (RunView, e
 		return RunView{}, worker.RemoteError{Code: "worker_runtime_unavailable", Message: "runtime is unavailable on this worker"}
 	}
 	sharedWorkspace := false
+	var ceiling string
 	if health.Capabilities["sharedRuns"] {
 		mappings, err := s.client.ListWorkspaces(ctx, config)
 		if err != nil {
@@ -311,9 +313,15 @@ func (s *Service) StartRun(ctx context.Context, input StartRunInput) (RunView, e
 		for _, mapping := range mappings {
 			if mapping.ID == input.WorkspaceID {
 				sharedWorkspace = mapping.Shared
+				ceiling = mapping.PhoneSandbox
 				break
 			}
 		}
+	}
+	// Older servers ignore unknown JSON fields. Never silently start a
+	// writable task when the phone explicitly requested read-only access.
+	if input.Sandbox != "" && (!sharedWorkspace || (ceiling != "read-only" && ceiling != "workspace-write")) {
+		return RunView{}, worker.RemoteError{Code: "phone_sandbox_unsupported", Message: "host does not support project permissions"}
 	}
 	if sharedWorkspace {
 		// Starting a turn used to queue behind the background history sync,
@@ -321,7 +329,7 @@ func (s *Service) StartRun(ctx context.Context, input StartRunInput) (RunView, e
 		// send button for as long as that took. The sync's own sweep is what
 		// needed the lock, and it now leaves runs cached after its listing
 		// alone, so a send goes straight out.
-		view, err := s.client.StartSharedRun(ctx, config, worker.SharedRunInput{WorkspaceID: input.WorkspaceID,
+		view, err := s.client.StartSharedRun(ctx, config, worker.SharedRunInput{WorkspaceID: input.WorkspaceID, Sandbox: input.Sandbox,
 			ConversationID: input.ConversationID, Runtime: input.Runtime, Prompt: input.Prompt, Images: input.Images,
 			Model: input.Model, ReasoningEffort: input.ReasoningEffort, ServiceTier: input.ServiceTier,
 			WorktreeMode: input.WorktreeMode, WorktreeID: input.WorktreeID, Branch: input.Branch})
@@ -764,24 +772,42 @@ func (s *Service) InterruptRun(ctx context.Context, id string) error {
 	return s.client.Interrupt(ctx, config, id)
 }
 
-func (s *Service) RespondPermission(ctx context.Context, input PermissionDecisionInput) error {
-	input.RunID = strings.TrimSpace(input.RunID)
-	input.RequestID = strings.TrimSpace(input.RequestID)
-	input.Decision = strings.TrimSpace(input.Decision)
+func (s *Service) responseTarget(ctx context.Context, id string) (worker.Config, bool, error) {
 	s.mu.RLock()
-	state := s.runs[input.RunID]
+	state := s.runs[id]
 	if state == nil {
 		s.mu.RUnlock()
-		return worker.RemoteError{Code: "mobile_run_not_found", Message: "run was not found on this device"}
+		return worker.Config{}, false, worker.RemoteError{Code: "mobile_run_not_found", Message: "run was not found on this device"}
 	}
 	config, shared, workerID := state.config, state.view.Shared, state.view.WorkerID
 	s.mu.RUnlock()
 	if shared {
-		var err error
-		config, err = s.enabledWorker(ctx, workerID)
-		if err != nil {
-			return err
-		}
+		cfg, err := s.enabledWorker(ctx, workerID)
+		return cfg, true, err
+	}
+	return config, false, nil
+}
+
+func (s *Service) RespondUserInput(ctx context.Context, id, requestID string, response agentrun.UserInputResponse) error {
+	config, shared, err := s.responseTarget(ctx, id)
+	if err != nil {
+		return err
+	}
+	if shared {
+		return s.client.RespondSharedUserInput(ctx, config, id, requestID, response)
+	}
+	return s.client.RespondUserInput(ctx, config, id, requestID, response)
+}
+
+func (s *Service) RespondPermission(ctx context.Context, input PermissionDecisionInput) error {
+	input.RunID = strings.TrimSpace(input.RunID)
+	input.RequestID = strings.TrimSpace(input.RequestID)
+	input.Decision = strings.TrimSpace(input.Decision)
+	config, shared, err := s.responseTarget(ctx, input.RunID)
+	if err != nil {
+		return err
+	}
+	if shared {
 		return s.client.RespondSharedPermission(ctx, config, input.RunID, input.RequestID, input.Decision)
 	}
 	return s.client.RespondPermission(ctx, config, input.RunID, input.RequestID, input.Decision)

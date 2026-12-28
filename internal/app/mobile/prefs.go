@@ -11,6 +11,7 @@ import (
 const mobilePrefsFilename = "mobile-prefs.json"
 
 type mobilePrefs struct {
+	ProjectAccess     map[string]map[string]string `json:"projectAccess,omitempty"`
 	ProjectNames      map[string]map[string]string `json:"projectNames,omitempty"`
 	Theme             string                       `json:"theme,omitempty"` // "", "dark", "light"
 	LastDeviceID      string                       `json:"lastDeviceId,omitempty"`
@@ -55,15 +56,16 @@ func resolveDarkTheme(savedTheme string, systemDark bool) bool {
 	}
 }
 
-func (a *client) savePrefs() {
+func (a *client) savePrefs() error {
 	if a.prefsPath == "" {
-		return
+		return nil
 	}
 	p := mobilePrefs{
-		ProjectNames: a.prefs.ProjectNames,
-		Theme:        a.prefs.Theme,
-		LastDeviceID: a.prefs.LastDeviceID,
-		LastHarness:  a.prefs.LastHarness,
+		ProjectAccess: a.prefs.ProjectAccess,
+		ProjectNames:  a.prefs.ProjectNames,
+		Theme:         a.prefs.Theme,
+		LastDeviceID:  a.prefs.LastDeviceID,
+		LastHarness:   a.prefs.LastHarness,
 	}
 	if len(a.collapsedProjects) > 0 {
 		collapsed := make(map[string]bool)
@@ -82,7 +84,7 @@ func (a *client) savePrefs() {
 	if snapshot.CollapsedProjects != nil {
 		snapshot.CollapsedProjects = maps.Clone(snapshot.CollapsedProjects)
 	}
-	_ = localfile.WriteJSONAtomic(path, snapshot)
+	return localfile.WriteJSONAtomic(path, snapshot)
 }
 
 // Remember labels only. Cached projects must not become available targets

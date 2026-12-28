@@ -77,6 +77,7 @@ type UploadedImage struct {
 }
 
 type SharedRunInput struct {
+	Sandbox         string `json:"sandbox,omitempty"`
 	WorkspaceID     string          `json:"workspaceId"`
 	ConversationID  string          `json:"conversationId,omitempty"`
 	Runtime         string          `json:"runtime"`
@@ -184,6 +185,7 @@ type SharedRuns interface {
 	Start(context.Context, SharedRunInput) (SharedRun, error)
 	Import(context.Context, SharedRun) (SharedRun, error)
 	Interrupt(context.Context, string) error
+	RespondUserInput(context.Context, string, string, agentrun.UserInputResponse) error
 	RespondPermission(context.Context, string, string, string) error
 	// Rename and Remove act on a conversation, not one of its runs: that is
 	// what a phone shows in its list and what the host stores as a task.
@@ -224,6 +226,11 @@ func (s *Server) sharedRunsHandler(w http.ResponseWriter, r *http.Request) {
 	var err error
 	id := r.PathValue("runID")
 	switch {
+	case r.Pattern == "POST /v1/shared-runs/{runID}/user-input/{requestID}":
+		var input agentrun.UserInputResponse
+		if err = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&input); err == nil {
+			err = s.sharedRuns.RespondUserInput(r.Context(), id, r.PathValue("requestID"), input)
+		}
 	case r.URL.Path == "/v1/shared-runs/import":
 		var input SharedRun
 		if err = json.NewDecoder(io.LimitReader(r.Body, 16<<20)).Decode(&input); err == nil {
@@ -391,6 +398,10 @@ func (c *Client) RemoveSharedQueued(ctx context.Context, config Config, id, inst
 func (c *Client) InterruptSharedRun(ctx context.Context, config Config, id string) error {
 	return c.do(ctx, config, http.MethodPost, "/v1/shared-runs/"+url.PathEscape(id)+"/interrupt", nil, nil)
 }
+func (c *Client) RespondSharedUserInput(ctx context.Context, config Config, id, requestID string, response agentrun.UserInputResponse) error {
+	return c.do(ctx, config, http.MethodPost, "/v1/shared-runs/"+url.PathEscape(id)+"/user-input/"+url.PathEscape(requestID), response, nil)
+}
+
 func (c *Client) RespondSharedPermission(ctx context.Context, config Config, id, requestID, decision string) error {
 	return c.do(ctx, config, http.MethodPost, "/v1/shared-runs/"+url.PathEscape(id)+"/permissions/"+url.PathEscape(requestID), PermissionResponse{Decision: decision}, nil)
 }

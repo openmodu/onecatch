@@ -43,6 +43,10 @@ func sectionLabel(s string) el.Element {
 }
 
 func primaryButton(label string, fn func(), muted bool) *el.DivEl {
+	return primaryButtonText(label, fn, muted, el.Text(label).Bold().TextSize(bodySize))
+}
+
+func primaryButtonText(label string, fn func(), muted bool, text *el.TextEl) *el.DivEl {
 	bg, fg := ui.accent, ui.onAccent
 	hoverBg := ui.accentHover
 	b := row().Name(label).MinH(el.Dp(46)).Px(18).Rounded(13).Justify(el.Center)
@@ -54,7 +58,7 @@ func primaryButton(label string, fn func(), muted bool) *el.DivEl {
 	return b.Bg(bg).
 		Active(func(s *el.Style) { s.Bg(hoverBg) }).
 		OnClick(fn).
-		Child(el.Text(label).TextColor(fg).Bold().TextSize(bodySize))
+		Child(text.TextColor(fg))
 }
 
 func secondaryButton(label string, fn func()) *el.DivEl {
@@ -97,11 +101,21 @@ func subtleIconButton(cx *el.Context, name, label string, fn func()) el.Element 
 // its icon smoothly only during active sync, stopping with zero idle redraws
 // as soon as spinning becomes false.
 func spinningIconButton(cx *el.Context, name, label string, spinning bool, fn func()) el.Element {
+	iconWrap := syncIcon(cx, name, spinning)
+	btn := row().W(el.Dp(38)).H(el.Dp(38)).NoShrink().Rounded(19).Justify(el.Center).
+		Bg(ui.surface).Border(1, ui.seam).Name(label).Child(iconWrap)
+	if !spinning && fn != nil {
+		btn.Active(func(s *el.Style) { s.Bg(ui.subtle) }).OnClick(fn)
+	}
+	return btn
+}
+
+func syncIcon(cx *el.Context, name string, spinning bool) el.Element {
 	iconClr := ui.ink
 	if spinning {
 		iconClr = ui.accentInk
 	}
-	iconWrap := el.Div().Center().Decorate(func(gtx core.C, draw func()) {
+	return el.Div().Center().Decorate(func(gtx core.C, draw func()) {
 		if !spinning {
 			draw()
 			return
@@ -116,19 +130,16 @@ func spinningIconButton(cx *el.Context, name, label string, spinning bool, fn fu
 		draw()
 		t.Pop()
 	}).Child(assets.Lucide(cx, name, 17, iconClr))
-
-	btn := row().W(el.Dp(38)).H(el.Dp(38)).NoShrink().Rounded(19).Justify(el.Center).
-		Bg(ui.surface).Border(1, ui.seam).Name(label).Child(iconWrap)
-	if !spinning && fn != nil {
-		btn.Active(func(s *el.Style) { s.Bg(ui.subtle) }).OnClick(fn)
-	}
-	return btn
 }
 
 func (a *client) styledInput(cx *el.Context, id, name, placeholder string, bind *string, readOnly bool) *el.InputEl {
+	return a.styledInputSize(cx, id, name, placeholder, bind, readOnly, bodySize)
+}
+
+func (a *client) styledInputSize(cx *el.Context, id, name, placeholder string, bind *string, readOnly bool, size float32) *el.InputEl {
 	inp := el.Input().
 		ID(id).Name(name).Bind(bind).ReadOnly(readOnly).Placeholder(placeholder).
-		TextSize(bodySize).TextColor(ui.ink).
+		TextSize(size).TextColor(ui.ink).
 		H(el.Dp(48)).Px(14).Rounded(12).Bg(ui.canvas).Border(1, ui.border).
 		FocusStyle(func(s *el.Style) { s.BorderColor(ui.accent).Bg(ui.surface) })
 	return a.attachInputTouch(cx, inp, inputTouchConfig{
@@ -138,7 +149,7 @@ func (a *client) styledInput(cx *el.Context, id, name, placeholder string, bind 
 		padLeftDp:  14,
 		padRightDp: 14,
 		padTopDp:   12,
-		fontSizeSp: bodySize,
+		fontSizeSp: size,
 	})
 }
 
@@ -173,6 +184,9 @@ func (a *client) navBar(cx *el.Context, title string, back, refresh func(), trai
 }
 
 func (a *client) Render(cx *el.Context) el.Element {
+	if !a.runMenu.open && !a.queuedEdit.open && a.composePicker == composePickerNone {
+		a.sheet = sheetMotion{}
+	}
 	root := el.Div().WFull().HFull().Bg(ui.canvas).TextColor(ui.ink).TextSize(bodySize)
 	width, _ := cx.ViewportSize()
 	switch a.page {
@@ -228,22 +242,9 @@ func (a *client) Render(cx *el.Context) el.Element {
 }
 
 func (a *client) renderRunMenu(cx *el.Context) el.Element {
-	scrim := color.NRGBA{R: 0, G: 0, B: 0, A: 110}
-	if ui.dark {
-		scrim.A = 155
-	}
-	overlay := el.Div().Absolute().Top(0).Bottom(0).Left(0).Right(0).Bg(scrim).Justify(el.End)
-	backdrop := el.Div().Grow().OnClick(func() {
-		if !a.busy {
-			a.closeRunMenu()
-		}
-	})
-
-	sheet := el.Div().Bg(ui.surface).RoundedCorners(22, 22, 0, 0).Border(1, ui.seam).Px(18).Pt(10).Pb(20).Gap(14)
-	sheet.Child(el.Div().Items(el.Center).Child(el.Div().W(el.Dp(36)).H(el.Dp(4)).Rounded(2).Bg(ui.border)))
-
+	sheet := el.Div().Px(18).Pb(20).Gap(14)
 	if _, h := cx.ViewportSize(); h > 0 && (a.runMenu.mode == runMenuStatus || a.runMenu.mode == runMenuActions) {
-		sheet.MaxH(el.Dp(h - 24)).ScrollY()
+		sheet.MaxH(el.Dp(max(80, h - 66))).ScrollY()
 	}
 	r := a.runMenu.run
 	switch a.runMenu.mode {
@@ -273,10 +274,10 @@ func (a *client) renderRunMenu(cx *el.Context) el.Element {
 			}
 			if !r.Worktree.Main {
 				isWorktree = true
-				wtPath = strings.TrimSpace(r.Worktree.Path)
+				wtPath = cmp.Or(strings.TrimSpace(r.Worktree.Path), strings.TrimSpace(r.Worktree.Root))
 			}
 		}
-		if branch != "" || wtPath != "" {
+		if branch != "" || isWorktree {
 			infoRow := func(iconName, label, value, copyVal string, accent bool) el.Element {
 				iconClr := ui.muted
 				valClr := ui.ink
@@ -301,20 +302,14 @@ func (a *client) renderRunMenu(cx *el.Context) el.Element {
 			infoCard := el.Div().Rounded(12).Bg(ui.canvas).Border(1, ui.seam)
 			first := true
 			if branch != "" {
-				branchIcon := "git-branch"
-				branchLabel := "分支"
-				if isWorktree {
-					branchIcon = "git-fork"
-					branchLabel = "Worktree"
-				}
-				infoCard.Child(infoRow(branchIcon, branchLabel, branch, branch, isWorktree))
+				infoCard.Child(infoRow("git-branch", "分支", branch, branch, isWorktree))
 				first = false
 			}
-			if wtPath != "" {
+			if isWorktree {
 				if !first {
 					infoCard.Child(rule())
 				}
-				infoCard.Child(infoRow("folder", "目录", shortenPathForMobile(wtPath), wtPath, false))
+				infoCard.Child(infoRow("git-fork", "Worktree", cmp.Or(shortenPathForMobile(wtPath), "独立工作区"), wtPath, false))
 			}
 			sheet.Child(infoCard)
 		}
@@ -396,21 +391,10 @@ func (a *client) renderRunMenu(cx *el.Context) el.Element {
 		)
 	}
 
-	return overlay.Child(backdrop, sheet.Mx(sheetMargin(cx)))
+	return a.bottomSheet(cx, "run", sheet, a.closeRunMenu)
 }
 
 func (a *client) renderQueuedEditSheet(cx *el.Context) el.Element {
-	scrim := color.NRGBA{R: 0, G: 0, B: 0, A: 110}
-	if ui.dark {
-		scrim.A = 155
-	}
-	overlay := el.Div().Absolute().Top(0).Bottom(0).Left(0).Right(0).Bg(scrim).Justify(el.End)
-	backdrop := el.Div().Grow().OnClick(func() {
-		if !a.busy {
-			a.closeQueuedEdit()
-		}
-	})
-
 	ready := strings.TrimSpace(a.queuedEdit.draft) != "" && !a.busy
 	removeBtn := row().Name("撤回消息").Gap(5).MinH(el.Dp(44)).Px(12).Rounded(12).Justify(el.Center).
 		Bg(ui.dangerSoft).Border(1, ui.dangerBorder).
@@ -447,8 +431,7 @@ func (a *client) renderQueuedEditSheet(cx *el.Context) el.Element {
 		padTopDp:   12,
 		fontSizeSp: bodySize,
 	})
-	sheet := el.Div().Bg(ui.surface).RoundedCorners(22, 22, 0, 0).Border(1, ui.seam).Px(18).Pt(10).Pb(16).Gap(12).Child(
-		el.Div().Items(el.Center).Child(el.Div().W(el.Dp(36)).H(el.Dp(4)).Rounded(2).Bg(ui.border)),
+	sheet := el.Div().Px(18).Pb(16).Gap(12).Child(
 		row().Gap(8).Child(
 			assets.Lucide(cx, "clock", 17, ui.accentInk),
 			el.Text("编辑待发送消息").Bold().TextSize(navTitleSize).TextColor(ui.ink).Grow(),
@@ -460,7 +443,7 @@ func (a *client) renderQueuedEditSheet(cx *el.Context) el.Element {
 			saveQueuedBtn,
 		),
 	)
-	return overlay.Child(backdrop, sheet.Mx(sheetMargin(cx)))
+	return a.bottomSheet(cx, "queued", sheet, a.closeQueuedEdit)
 }
 
 func (a *client) renderPair(cx *el.Context, root *el.DivEl) {
@@ -987,14 +970,19 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 			}).
 			Child(
 				assets.Lucide(cx, "folder", 14, ui.muted),
-				el.Text(g.name).MaxW(el.Dp(max(90, width-134))).TextSize(subSize).Bold().TextColor(ui.ink).MaxLines(1),
+				el.Text(g.name).MaxW(el.Dp(max(72, width-180))).TextSize(subSize).Bold().TextColor(ui.ink).MaxLines(1),
 				el.Div().Px(7).Py(1).Rounded(8).Bg(ui.subtle).Child(
 					el.Text(fmt.Sprintf("%d", len(g.runs))).TextSize(microSize).Medium().TextColor(ui.muted),
 				),
 				el.Div().Grow(),
 				assets.Lucide(cx, chevron, 15, ui.faint),
 			)
-		section.Child(header)
+		if a.hasProject(g.id) {
+			section.Child(row().Gap(4).Child(header.Grow().W(el.Dp(0)),
+				subtleIconButton(cx, "settings-2", "项目权限 "+g.name, func() { a.openProjectAccess(g.id) })))
+		} else {
+			section.Child(header)
+		}
 		if !collapsed {
 			panel := el.Div().Rounded(14).Bg(ui.surface).Border(1, ui.seam)
 			limit := min(len(g.runs), max(projectPageSize, a.projectLimits[g.id]))

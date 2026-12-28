@@ -64,6 +64,7 @@ type composePickerKind int
 const (
 	composePickerNone composePickerKind = iota
 	composePickerProject
+	composePickerAccess
 	composePickerAgent
 	composePickerModel
 	composePickerEffort
@@ -71,6 +72,7 @@ const (
 )
 
 type client struct {
+	sheet                   sheetMotion
 	service                 *mobile.Service
 	win                     *window.Window
 	prefsPath               string
@@ -86,6 +88,7 @@ type client struct {
 	address, code, problem  string
 	busy, confirmStop       bool
 	stale, dark             bool
+	accessProject           string
 	project, harness, draft string
 	model, reasoningEffort  string
 	worktreeMode            string
@@ -797,6 +800,9 @@ func (a *client) send() {
 		WorktreeID:      strings.TrimSpace(a.worktreeID),
 		Branch:          strings.TrimSpace(a.worktreeBranch),
 	}
+	if a.page == compose {
+		input.Sandbox = a.projectAccess(a.project)
+	}
 	if a.page == conversation {
 		run := a.run
 		if run.Status == "running" {
@@ -824,6 +830,10 @@ func (a *client) send() {
 	a.request(func(ctx context.Context) (commit, error) {
 		view, err := a.service.StartRun(ctx, input)
 		if err != nil {
+			var remote worker.RemoteError
+			if errors.As(err, &remote) && remote.Code == "phone_sandbox_unsupported" {
+				return nil, errors.New("电脑端不支持项目权限，请更新电脑端后重试")
+			}
 			return nil, errors.New("未能确认任务启动，请刷新任务列表并检查电脑上的 Agent")
 		}
 		return func() {

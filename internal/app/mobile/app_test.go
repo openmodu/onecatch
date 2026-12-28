@@ -260,7 +260,11 @@ func TestAgyLiveStepsDockAndDeduplication(t *testing.T) {
 	a.setMessages()
 	ui.WantNot("执行步骤 1/2 · 验证修复")
 	// Settled steps are available inside the collapsed working group.
-	ui.Want("onecatch/task_agy · Worktree · gpt-5.4 · 思考·高")
+	ui.WantNot("onecatch/task_agy")
+	ui.Click("会话详情")
+	ui.Want("onecatch/task_agy")
+	ui.Want("Worktree")
+	ui.Click("取消")
 	ui.WantNot("检查日志")
 	ui.Click("工作过程 · 运行了 1 个工具")
 	ui.Want("检查日志")

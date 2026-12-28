@@ -3,7 +3,6 @@ package mobile
 import (
 	"cmp"
 	"fmt"
-	"image/color"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -137,7 +136,7 @@ func (a *client) composeWorktreeDisplay() string {
 		if a.worktreeBranch != "" {
 			return "分支 · " + a.worktreeBranch
 		}
-		if a.composeOpts.AutoWorktree {
+		if a.composeOpts.AutoWorktree && !a.projectReadOnly() {
 			return "跟随项目（新建 Worktree）"
 		}
 		if a.composeOpts.CurrentBranch != "" {
@@ -239,6 +238,10 @@ func (a *client) renderCompose(cx *el.Context, root *el.DivEl) {
 				}
 			},
 		),
+		rule(),
+		composeDropdownRow(cx, "设置项目权限", "项目权限", a.accessDisplay(a.project),
+			assets.Lucide(cx, "settings-2", 14, ui.accentInk),
+			func() { a.openProjectAccess(a.project) }),
 		rule(),
 		composeDropdownRow(cx, "选择 Agent", "Agent", cmp.Or(agentName(a.harness), "请选择"),
 			runtimeMark(cx, a.harness, 15),
@@ -357,16 +360,7 @@ func (a *client) renderCompose(cx *el.Context, root *el.DivEl) {
 }
 
 func (a *client) renderComposePickerSheet(cx *el.Context) el.Element {
-	scrim := color.NRGBA{R: 0, G: 0, B: 0, A: 110}
-	if ui.dark {
-		scrim.A = 155
-	}
-	overlay := el.Div().Absolute().Top(0).Bottom(0).Left(0).Right(0).Bg(scrim).Justify(el.End)
-	backdrop := el.Div().Grow().OnClick(func() { a.composePicker = composePickerNone })
-
-	sheet := el.Div().Bg(ui.surface).RoundedCorners(22, 22, 0, 0).Border(1, ui.seam).Px(16).Pt(10).Pb(18).Gap(12)
-	sheet.Child(el.Div().Items(el.Center).Child(el.Div().W(el.Dp(36)).H(el.Dp(4)).Rounded(2).Bg(ui.border)))
-
+	sheet := el.Div().Px(16).Pb(18).Gap(12)
 	optionRow := func(name, titleText, subText string, icon el.Element, selected, disabled bool, fn func()) el.Element {
 		bg := ui.surface
 		if selected {
@@ -406,6 +400,30 @@ func (a *client) renderComposePickerSheet(cx *el.Context) el.Element {
 	scrollList := el.Div().ScrollY().MaxH(el.Dp(listMaxH)).Gap(4)
 
 	switch a.composePicker {
+	case composePickerAccess:
+		id := a.accessProject
+		limit, choice := a.projectLimit(id), a.projectAccess(id)
+		sheet.Child(row().Child(el.Text("项目权限").Bold().TextSize(navTitleSize).TextColor(ui.ink).Grow(),
+			subtleIconButton(cx, "x", "关闭", func() { a.composePicker = composePickerNone })))
+		scrollList.Child(el.Text(a.projectName(id)).Bold().TextSize(subSize).MaxLines(1),
+			note("仅影响本机在此项目中新建的任务。已有会话和电脑端设置不变。"))
+		if limit == "" {
+			scrollList.Child(note("暂时无法读取权限上限。请检查连接并更新电脑端，再刷新项目列表。"))
+		} else {
+			scrollList.Child(note("电脑允许的最高权限 · " + accessLabel(limit)))
+			for _, item := range []struct{ value, title, desc string }{
+				{"", "跟随电脑", "使用电脑允许的最高权限"},
+				{"read-only", "只读", "可以查看项目，不能修改文件或切换分支"},
+				{"workspace-write", "项目内可写", "允许在项目目录内修改文件"},
+			} {
+				disabled := item.value == "workspace-write" && limit == "read-only"
+				if disabled {
+					item.desc = "电脑端限制为只读"
+				}
+				scrollList.Child(optionRow(item.title, item.title, item.desc, nil, choice == item.value, disabled, func() { a.setProjectAccess(id, item.value) }))
+			}
+		}
+		sheet.Child(scrollList)
 	case composePickerProject:
 		sheet.Child(
 			row().Child(
@@ -539,7 +557,7 @@ func (a *client) renderComposePickerSheet(cx *el.Context) el.Element {
 			),
 		)
 		defDesc := "在项目的当前工作目录中执行"
-		if a.composeOpts.AutoWorktree {
+		if a.composeOpts.AutoWorktree && !a.projectReadOnly() {
 			defDesc = "每个新任务自动创建独立 Worktree"
 		}
 		scrollList.Child(
@@ -551,11 +569,11 @@ func (a *client) renderComposePickerSheet(cx *el.Context) el.Element {
 				}),
 			optionRow("新建 Worktree", "新建 Worktree", "从当前分支创建独立工作目录，互不干扰",
 				assets.Lucide(cx, "git-fork", 14, ui.accentInk),
-				a.worktreeMode == "new", false, func() {
+				a.worktreeMode == "new", a.projectReadOnly(), func() {
 					a.worktreeMode, a.worktreeID, a.worktreeBranch = "new", "", ""
 					a.composePicker = composePickerNone
 				}),
-			optionRow("项目目录", "项目目录", "直接在项目主目录中修改代码",
+			optionRow("项目目录", "项目目录", "在项目主目录中执行任务",
 				assets.Lucide(cx, "folder", 14, ui.muted),
 				a.worktreeMode == "project" && a.worktreeBranch == "", false, func() {
 					a.worktreeMode, a.worktreeID, a.worktreeBranch = "project", "", ""
@@ -583,7 +601,7 @@ func (a *client) renderComposePickerSheet(cx *el.Context) el.Element {
 					}))
 			}
 		}
-		if len(a.composeOpts.Branches) > 0 {
+		if len(a.composeOpts.Branches) > 0 && !a.projectReadOnly() {
 			scrollList.Child(el.Div().Pt(6).Pb(2).Px(4).Child(sectionLabel("Git 分支")))
 			for _, br := range a.composeOpts.Branches {
 				br := br
@@ -607,5 +625,5 @@ func (a *client) renderComposePickerSheet(cx *el.Context) el.Element {
 		sheet.Child(scrollList)
 	}
 
-	return overlay.Child(backdrop, sheet.Mx(sheetMargin(cx)))
+	return a.bottomSheet(cx, "picker", sheet, func() { a.composePicker = composePickerNone })
 }

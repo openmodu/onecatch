@@ -229,6 +229,10 @@ func (a *Service) hostedWorkspaces(ctx context.Context) ([]worker.SharedWorkspac
 	if err != nil {
 		return nil, err
 	}
+	cfg, err := a.GetSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
 	shared := make([]worker.SharedWorkspace, 0, len(items))
 	for _, item := range items {
 		if item.Hidden || strings.TrimSpace(item.Path) == "" {
@@ -236,7 +240,8 @@ func (a *Service) hostedWorkspaces(ctx context.Context) ([]worker.SharedWorkspac
 		}
 		mapping := worker.WorkspaceMapping{
 			ID: item.ID, Name: item.Name, Path: item.Path, Shared: true,
-			CreatedAt: item.CreatedAt, UpdatedAt: item.LastOpenedAt,
+			PhoneSandbox: phoneSandboxLimit(cfg.Security.PhoneSandbox, item.DefaultSandbox),
+			CreatedAt:    item.CreatedAt, UpdatedAt: item.LastOpenedAt,
 		}
 		// A Remote FS project's files live on a third machine. The worker can
 		// still serve it, because it runs inside the desktop that already holds

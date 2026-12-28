@@ -98,6 +98,20 @@ func TestHostedRunsShareDesktopExecutionAndSurvivePhoneDisconnect(t *testing.T) 
 	}
 	awaitHostedStatus(t, phone, desktopRun.ID, "succeeded")
 
+	// A phone can opt into read-only on an otherwise writable project.
+	limited, err := phone.StartRun(ctx, mobile.StartRunInput{WorkerID: "test-host", WorkspaceID: workspace.ID, Runtime: "modu", Prompt: "inspect only", Sandbox: "read-only"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req := awaitHostedRequest(t, engine); req.Sandbox != agentrun.SandboxReadOnly {
+		t.Fatalf("requested read-only got %s", req.Sandbox)
+	}
+	engine.release <- struct{}{}
+	awaitHostedStatus(t, phone, limited.ID, "succeeded")
+	if err := app.DeleteTask(ctx, limited.ConversationID); err != nil {
+		t.Fatal(err)
+	}
+
 	// The workspace is not a clean Git clone. Shared tasks must use the desktop
 	// workspace policy, and Modu must receive the coding (bash-enabled) sandbox.
 	started, err := phone.StartRun(ctx, mobile.StartRunInput{WorkerID: "test-host", WorkspaceID: workspace.ID, Runtime: "modu", Prompt: "run pwd"})
@@ -111,6 +125,26 @@ func TestHostedRunsShareDesktopExecutionAndSurvivePhoneDisconnect(t *testing.T) 
 	detail, err := app.GetRunDetail(ctx, started.ID)
 	if err != nil || detail.Task.ID != started.ConversationID || detail.Task.Prompt != "run pwd" {
 		t.Fatalf("same desktop run = %+v, %v", detail, err)
+	}
+	question := agentrun.UserInputRequest{ID: "codex-message-input/thread/turn/item", Questions: []agentrun.UserInputQuestion{{ID: "scope", Question: "Scope?"}}}
+	pending := app.runtimes.registerUserInput(ctx, started.ID, "step", question)
+	answer := agentrun.UserInputResponse{Answers: map[string]string{"scope": "phone"}}
+	if err := phone.RespondUserInput(ctx, started.ID, question.ID, agentrun.UserInputResponse{}); err == nil {
+		t.Fatal("accepted missing answer")
+	}
+	if err := phone.RespondUserInput(ctx, started.ID, question.ID, answer); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-pending.response:
+		if got.Answers["scope"] != "phone" {
+			t.Fatal(got)
+		}
+	default:
+		t.Fatal("answer not delivered")
+	}
+	if err := phone.RespondUserInput(ctx, started.ID, question.ID, answer); err == nil {
+		t.Fatal("accepted duplicate answer")
 	}
 	// A newly lowered phone limit must also cover active, writable sessions.
 	cfg, err := app.GetSettings(ctx)
@@ -807,6 +841,11 @@ func TestPhoneLimitAndProjectInheritance(t *testing.T) {
 	if got, err := runs.ProjectSandbox(ctx, fixed.ID); err != nil || got != "workspace-write" {
 		t.Fatalf("explicit workspace = %s %v", got, err)
 	}
+	for _, access := range []string{"read-only", "full"} {
+		if _, err := runs.Start(ctx, worker.SharedRunInput{WorkspaceID: fixed.ID, Runtime: "modu", Prompt: "test", WorktreeMode: "new", Sandbox: access}); err == nil || !strings.Contains(err.Error(), "phone_") {
+			t.Fatalf("%s sandbox: %v", access, err)
+		}
+	}
 	cfg.Security.PhoneSandbox = "read-only"
 	if _, err = app.UpdateAccessSettings(ctx, cfg.Execution, cfg.Security, cfg.Revision); err != nil {
 		t.Fatal(err)
@@ -814,7 +853,7 @@ func TestPhoneLimitAndProjectInheritance(t *testing.T) {
 	if got, err := runs.ProjectSandbox(ctx, fixed.ID); err != nil || got != "read-only" {
 		t.Fatalf("phone limit = %s %v", got, err)
 	}
-	if _, err := runs.Start(ctx, worker.SharedRunInput{WorkspaceID: fixed.ID, Runtime: "modu", Prompt: "test", WorktreeMode: "new"}); err == nil || !strings.Contains(err.Error(), "phone_read_only") {
+	if _, err := runs.Start(ctx, worker.SharedRunInput{WorkspaceID: fixed.ID, Runtime: "modu", Prompt: "test", WorktreeMode: "new", Sandbox: "workspace-write"}); err == nil || !strings.Contains(err.Error(), "phone_read_only") {
 		t.Fatalf("new worktree = %v", err)
 	}
 }

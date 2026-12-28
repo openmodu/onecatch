@@ -32,6 +32,10 @@ func (testDesktop) EditQueued(_ context.Context, _, instructionID, prompt string
 func (testDesktop) Dequeue(_ context.Context, _, _ string) ([]worker.QueuedInstruction, error) {
 	return []worker.QueuedInstruction{}, nil
 }
+func (testDesktop) RespondUserInput(_ context.Context, id, request string, response agentrun.UserInputResponse) error {
+	return nil
+}
+
 func (testDesktop) RespondPermission(_ context.Context, id, request, decision string) error {
 	if id != "run" || request != "req" || decision != "deny" {
 		return fmt.Errorf("wrong decision: %s %s %s", id, request, decision)
@@ -84,6 +88,9 @@ func TestPairedHostSnapshotAndControls(t *testing.T) {
 	}
 	if err := s.InterruptRun(ctx, "run"); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := s.StartRun(ctx, StartRunInput{WorkerID: paired.ID, WorkspaceID: "project", Runtime: "codex", Prompt: "inspect", Sandbox: "read-only"}); err == nil {
+		t.Fatal("legacy host silently ignored read-only")
 	}
 	started, err := s.StartRun(ctx, StartRunInput{WorkerID: paired.ID, WorkspaceID: "project", Runtime: "codex", Prompt: "start"})
 	if err != nil || started.ID != "new" || started.Prompt != "start" {

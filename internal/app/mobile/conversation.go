@@ -49,6 +49,7 @@ type message struct {
 	queueID                      string
 	canSteer                     bool
 	permTitle, permDesc, permCmd string
+	question                     *questionDraft
 	permNote                     string
 	assistant                    bool
 	doc                          *markdown.Doc
@@ -268,8 +269,12 @@ func transcript(r mobile.RunView) []message {
 		}
 		out = append(out, message{key: "prompt", label: "我", body: r.Prompt, attachments: paths})
 	}
+	answered := map[string]bool{}
 	resolved := map[string]bool{}
 	for _, e := range r.Events {
+		if e.Kind == agentrun.KindUserInputResolved && e.UserInput != nil {
+			answered[e.UserInput.ID] = true
+		}
 		if e.Kind == agentrun.KindPermissionResolved && e.Permission != nil {
 			resolved[e.Permission.ID] = true
 		}
@@ -337,8 +342,16 @@ func transcript(r mobile.RunView) []message {
 		case agentrun.KindError:
 			m.label = "错误"
 		case agentrun.KindUserInputRequest:
+			if r.Status != "running" || (e.UserInput != nil && answered[e.UserInput.ID]) {
+				continue
+			}
 			m.label = "交互请求"
-			m.body = "请在电脑端查看并回答问题。"
+			m.question = newQuestionDraft(r.ID, e.UserInput)
+			if m.question == nil {
+				m.body = "请在电脑端查看并回答问题。"
+			} else {
+				m.body = e.UserInput.Questions[0].Question
+			}
 			legacyQueue = nil
 		case agentrun.KindPermissionRequest:
 			p := e.Permission
@@ -505,10 +518,14 @@ func (a *client) setMessages() {
 	// Reuse documents across snapshots, including when prepending older history.
 	docs := map[string]*markdown.Doc{}
 	var previousActive string
+	drafts := map[string]*questionDraft{}
 	prevSigs := make(map[string]string, len(a.messages))
 	for _, m := range a.messages {
 		if m.activeProcess {
 			previousActive = m.key
+		}
+		if d := m.question; d != nil && d.runID == a.run.ID {
+			drafts[d.request.ID] = d
 		}
 		prevSigs[m.key] = messageSignature(m)
 		if m.doc != nil {
@@ -524,6 +541,11 @@ func (a *client) setMessages() {
 	var keys []string
 	var changed []string
 	for _, m := range transcript(a.run) {
+		if d := m.question; d != nil {
+			if old := drafts[d.request.ID]; old != nil {
+				m.question = old
+			}
+		}
 		if m.activeProcess && m.key == previousActive {
 			previousActive = ""
 		}
@@ -1456,6 +1478,18 @@ func (a *client) sentToggle(cx *el.Context, key string, expanded bool) el.Elemen
 }
 
 func (a *client) row(cx *el.Context, i int) el.Element {
+	content := a.messageRow(cx, i)
+	// Only the first message needs clearance. History scrolls under the glass.
+	if i == 0 {
+		content = el.Div().WFull().Pt(conversationHeaderHeight - 10).Child(content)
+	}
+	if i == len(a.messages)-1 && usageForSession(a.run).total > 0 {
+		return el.Div().WFull().Pb(24).Child(content)
+	}
+	return content
+}
+
+func (a *client) messageRow(cx *el.Context, i int) el.Element {
 	m := &a.messages[i]
 	if m.key == "earlier" {
 		return secondaryButton("加载更早的消息", func() { a.read(true) })
@@ -1496,6 +1530,9 @@ func (a *client) row(cx *el.Context, i int) el.Element {
 		return body
 	}
 
+	if m.question != nil {
+		return a.questionCard(cx, m.question)
+	}
 	switch m.label {
 	case "我":
 		key := m.key
@@ -1670,80 +1707,6 @@ func (a *client) row(cx *el.Context, i int) el.Element {
 	)
 }
 
-func (a *client) renderSessionMetaStrip(cx *el.Context, hidden bool) el.Element {
-	branch := strings.TrimSpace(a.run.Branch)
-	isWorktree := false
-	wtLabel := ""
-	if a.run.Worktree != nil {
-		wt := a.run.Worktree
-		if branch == "" {
-			branch = strings.TrimSpace(wt.Branch)
-		}
-		if !wt.Main {
-			isWorktree = true
-			wtLabel = cmp.Or(branch, filepath.Base(wt.Root))
-		}
-	}
-	primaryText := branch
-	iconName := "git-branch"
-	iconClr := ui.muted
-	if isWorktree {
-		primaryText = wtLabel
-		iconName = "git-fork"
-		iconClr = ui.accentInk
-	}
-
-	var rightTags []string
-	if isWorktree {
-		rightTags = append(rightTags, "Worktree")
-	}
-	if m := strings.TrimSpace(a.run.Model); m != "" {
-		rightTags = append(rightTags, m)
-	}
-	if e := strings.TrimSpace(a.run.ReasoningEffort); e != "" {
-		rightTags = append(rightTags, "思考·"+effortDisplayLabel(e))
-	}
-
-	hasMeta := primaryText != "" || len(rightTags) > 0
-	slot := el.Div().NoShrink().Hidden(hidden || !hasMeta)
-	if !hasMeta {
-		return slot
-	}
-
-	var a11yParts []string
-	if primaryText != "" {
-		a11yParts = append(a11yParts, primaryText)
-	}
-	a11yParts = append(a11yParts, rightTags...)
-	bar := row().Name(strings.Join(a11yParts, " · ")).Gap(7).Px(16).Py(6).MinH(el.Dp(32)).Bg(ui.surface).
-		Active(func(s *el.Style) { s.Bg(ui.subtle) }).
-		OnClick(func() { a.openRunMenu(a.run, true) })
-
-	if primaryText != "" {
-		bar.Child(
-			assets.Lucide(cx, iconName, 13, iconClr),
-			el.Text(primaryText).Mono().TextSize(microSize).TextColor(ui.ink).MaxLines(1).Grow().W(el.Dp(0)),
-		)
-	} else {
-		bar.Child(
-			assets.Lucide(cx, "sparkles", 13, ui.muted),
-			el.Text(strings.Join(rightTags, " · ")).TextSize(microSize).TextColor(ui.muted).MaxLines(1).Grow().W(el.Dp(0)),
-		)
-		rightTags = nil
-	}
-
-	if len(rightTags) > 0 {
-		tagClr := ui.muted
-		if isWorktree && len(rightTags) == 1 {
-			tagClr = ui.accentInk
-		}
-		bar.Child(el.Text(strings.Join(rightTags, " · ")).TextSize(microSize).Medium().TextColor(tagClr).MaxLines(1).NoShrink())
-	}
-	bar.Child(assets.Lucide(cx, "chevron-right", 13, ui.faint))
-
-	return slot.Child(rule(), bar)
-}
-
 func (a *client) replyHint() string {
 	run := a.run
 	if p := a.replyProfile; p != nil {
@@ -1807,50 +1770,67 @@ func (g *replyGrowth) wrap(cx *el.Context, id string, input *el.InputEl) *el.Div
 	})
 }
 
-func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
-	_, vh := cx.ViewportSize()
-	compactIME := vh > 0 && vh < 560
+const conversationHeaderHeight = 64
 
-	statusLabel, statusFg, _ := statusMeta(a.run.Status)
-	metaLine := row().Gap(6).Child(
-		el.Div().W(el.Dp(7)).H(el.Dp(7)).NoShrink().Rounded(4).Bg(statusFg),
-		el.Text(statusLabel).TextSize(captionSize).Medium().TextColor(statusFg),
-		el.Text("· "+agentName(string(a.run.Runtime))+" · "+a.projectName(a.run.WorkspaceID)).Grow().W(el.Dp(0)).MaxLines(1).TextSize(captionSize).TextColor(ui.muted),
+func conversationGlass(surface *el.DivEl) *el.DivEl {
+	tint := ui.surface
+	tint.A = 138
+	if ui.dark {
+		tint.A = 164
+	}
+	return surface.Glass().GlassTint(tint).GlassClarity(0.34).GlassSpecular(-0.4, -0.9).
+		Active(func(s *el.Style) { s.GlassBoost(0.35) })
+}
+
+func (a *client) conversationHeader(cx *el.Context) *el.DivEl {
+	circle := func(label string) *el.DivEl {
+		return conversationGlass(el.Div().W(el.Dp(44)).H(el.Dp(44)).Rounded(22).NoShrink().Center()).Name(label)
+	}
+	button := func(icon, label string, click func()) el.Element {
+		return circle(label).OnClick(click).Child(assets.Lucide(cx, icon, 19, ui.ink))
+	}
+	open := func() {
+		if !a.busy {
+			a.openRunMenu(a.run, true)
+		}
+	}
+	status, fg, _ := statusMeta(a.run.Status)
+	meta := row().Gap(5).Child(
+		el.Div().W(el.Dp(6)).H(el.Dp(6)).NoShrink().Rounded(3).Bg(fg),
+		el.Text(status).Medium().TextSize(microSize).TextColor(fg).NoShrink(),
+		el.Text("· "+agentName(string(a.run.Runtime))+" · "+a.projectName(a.run.WorkspaceID)).
+			Grow().W(el.Dp(0)).MaxLines(1).TextSize(microSize).TextColor(ui.muted),
 	)
-	titleCol := el.Div().Grow().W(el.Dp(0)).Gap(3).
-		OnClick(func() {
-			if !a.busy {
-				a.openRunMenu(a.run, true)
-			}
-		}).
-		Child(
-			el.Text(title(a.run)).Bold().MaxLines(1).TextSize(taskTitleSize).TextColor(ui.ink),
-			metaLine,
-		)
-	bar := row().Gap(10).Px(14).Pt(10).Pb(8).NoShrink().Bg(ui.canvas).Child(
-		subtleIconButton(cx, "chevron-left", "返回", a.back),
-		titleCol,
+	titleCol := conversationGlass(el.Div().Grow().W(el.Dp(0)).H(el.Dp(50)).Rounded(25).Px(15).Gap(2).Justify(el.Center)).
+		Name("会话详情").OnClick(open).Child(
+			el.Text(title(a.run)).Medium().MaxLines(1).TextSize(taskTitleSize).TextColor(ui.ink), meta)
+	bar := row().Gap(8).Px(12).H(el.Dp(conversationHeaderHeight)).NoShrink().Child(
+		button("chevron-left", "返回", a.back), titleCol,
 	)
 	if a.busy {
-		bar.Child(spinningIconButton(cx, "loader-circle", "同步中", true, nil))
+		bar.Child(circle("同步中").Child(syncIcon(cx, "loader-circle", true)))
 	} else {
-		bar.Child(subtleIconButton(cx, "ellipsis", "会话操作", func() { a.openRunMenu(a.run, true) }))
+		bar.Child(button("ellipsis", "会话操作", open))
 	}
 	if width, _ := cx.ViewportSize(); sidebarWidth(width) > 0 {
 		icon, label := "panel-left-close", "收起会话列表"
 		if a.hideSidebar {
 			icon, label = "panel-left-open", "展开会话列表"
 		}
-		bar.Child(subtleIconButton(cx, icon, label, func() { a.hideSidebar = !a.hideSidebar }))
+		bar.Child(button(icon, label, func() { a.hideSidebar = !a.hideSidebar }))
 	}
-	root.Child(bar, a.renderSessionMetaStrip(cx, compactIME), rule())
+	return bar
+}
 
+func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
+	bar := a.conversationHeader(cx)
 	errSlot := el.Div().NoShrink().Px(16).Pt(10).Hidden(a.problem == "")
 	if a.problem != "" {
 		errSlot.Child(a.errorBanner(cx))
 	}
 	root.Child(errSlot)
 	if a.opening {
+		root.Child(bar)
 		// Avoid flashing a loading card when the transcript arrives during entry.
 		opacity := float32(1)
 		if a.detailSlide.active {
@@ -1865,13 +1845,19 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 		return
 	}
 
+	usage := usageForSession(a.run)
+	showUsage := !a.stale && !a.confirmStop && usage.total > 0
+	a.scroll.LatestButton(!showUsage)
 	scrollBox := el.Div().WFull().HFull().Decorate(a.dismissSel.decorate(
 		func() bool {
 			return a.selection.active && a.selection.drag == 0 && time.Since(a.selection.startedAt) > 160*time.Millisecond
 		},
 		func() { a.selection.clear() },
 	)).Child(a.scroll.Render(cx))
-	scrollArea := el.Div().Grow().H(el.Dp(0)).Child(scrollBox)
+	scrollArea := el.Div().Grow().H(el.Dp(0)).Child(scrollBox, bar.Absolute().Top(0).Left(0).Right(0))
+	if showUsage {
+		scrollArea.Child(a.sessionStatusBar(cx, usage))
+	}
 	if loupe := a.selection.magnifierOverlay(); loupe != nil {
 		scrollArea.Child(loupe)
 	}
@@ -1925,7 +1911,7 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 	if strip := a.renderPendingImagesStrip(cx); strip != nil {
 		imgStripSlot.Child(strip)
 	}
-	dock.Child(imgStripSlot, a.sessionStatusBar(cx))
+	dock.Child(imgStripSlot)
 
 	capsule := row().Grow().W(el.Dp(0)).Gap(4).Pl(6).Pr(6).Py(5).Rounded(24).
 		Bg(ui.surface).Border(1, ui.border).Shadow(theme.ElevationSm).Items(el.End)

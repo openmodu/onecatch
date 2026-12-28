@@ -232,6 +232,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/shared-runs/{runID}/image", s.authorize(s.sharedImage))
 	mux.HandleFunc("GET /v1/shared-compose", s.authorize(s.sharedCompose))
 	for _, route := range []string{"GET /v1/shared-runs", "GET /v1/shared-runs/{runID}", "POST /v1/shared-runs", "POST /v1/shared-runs/import", "POST /v1/shared-runs/{runID}/interrupt", "POST /v1/shared-runs/{runID}/permissions/{requestID}",
+		"POST /v1/shared-runs/{runID}/user-input/{requestID}",
 		"POST /v1/shared-runs/{runID}/steer", "POST /v1/shared-runs/{runID}/queue/{instructionID}/steer",
 		"POST /v1/shared-runs/{runID}/queue", "PATCH /v1/shared-runs/{runID}/queue/{instructionID}", "DELETE /v1/shared-runs/{runID}/queue/{instructionID}",
 		"POST /v1/shared-conversations/{conversationID}/rename", "DELETE /v1/shared-conversations/{conversationID}"} {

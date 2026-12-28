@@ -111,6 +111,9 @@ type PatchAckRequest struct {
 }
 
 type WorkspaceMapping struct {
+	// PhoneSandbox is the effective ceiling for new phone tasks. Empty
+	// means this host does not advertise per-task sandbox selection.
+	PhoneSandbox string `json:"phoneSandbox,omitempty"`
 	ID        string `json:"id"`
 	Name      string `json:"name,omitempty"`
 	Path      string `json:"path"`
