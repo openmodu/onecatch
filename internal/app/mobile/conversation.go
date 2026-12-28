@@ -44,6 +44,7 @@ type message struct {
 	at                           time.Time
 	failed                       bool
 	settled                      bool
+	activeProcess                bool
 	queueID                      string
 	canSteer                     bool
 	permTitle, permDesc, permCmd string
@@ -440,7 +441,11 @@ func transcript(r mobile.RunView) []message {
 			out = append(out, m)
 		}
 	}
-	if r.Result != nil && r.Result.FinalMessage != "" && last != r.Result.FinalMessage {
+	// A previous step's summary must not close the live group. Mark it
+	// before appending queued follow-ups, which belong to a later turn.
+	if r.Status == "running" && r.Error == "" && len(out) > 0 && isProcessGroup(out[len(out)-1]) {
+		out[len(out)-1].activeProcess = true
+	} else if r.Result != nil && r.Result.FinalMessage != "" && last != r.Result.FinalMessage {
 		out = append(out, message{key: "result", label: agent, assistant: true, body: r.Result.FinalMessage})
 	}
 	if r.Error != "" {
@@ -462,6 +467,9 @@ func transcript(r mobile.RunView) []message {
 
 func messageSignature(m message) string {
 	var b strings.Builder
+	if m.activeProcess {
+		b.WriteString("active|")
+	}
 	if m.canSteer {
 		b.WriteString("steer|")
 	}
@@ -495,8 +503,12 @@ func messageSignature(m message) string {
 func (a *client) setMessages() {
 	// Reuse documents across snapshots, including when prepending older history.
 	docs := map[string]*markdown.Doc{}
+	var previousActive string
 	prevSigs := make(map[string]string, len(a.messages))
 	for _, m := range a.messages {
+		if m.activeProcess {
+			previousActive = m.key
+		}
 		prevSigs[m.key] = messageSignature(m)
 		if m.doc != nil {
 			docs[m.key] = m.doc
@@ -511,6 +523,9 @@ func (a *client) setMessages() {
 	var keys []string
 	var changed []string
 	for _, m := range transcript(a.run) {
+		if m.activeProcess && m.key == previousActive {
+			previousActive = ""
+		}
 		if d := docs[m.key]; m.assistant && d != nil {
 			if d.Source() != m.body {
 				if rest, ok := strings.CutPrefix(m.body, d.Source()); ok {
@@ -534,6 +549,10 @@ func (a *client) setMessages() {
 		}
 		a.messages = append(a.messages, m)
 		keys = append(keys, m.key)
+	}
+	// Clear only the override made while working, even for offscreen rows.
+	if previousActive != "" {
+		delete(a.expanded, previousActive)
 	}
 	a.scroll.SetKeys(keys)
 	if len(changed) > 0 {
@@ -748,9 +767,9 @@ type mobileProcessSummary struct {
 	duration     string
 }
 
-func (a *client) processSummary(m message, isLast bool) mobileProcessSummary {
+func processSummary(m message) mobileProcessSummary {
 	var s mobileProcessSummary
-	s.active = a.run.Status == "running" && isLast
+	s.active = m.activeProcess
 	var start, end time.Time
 	record := func(at time.Time) {
 		if at.IsZero() {
@@ -918,7 +937,7 @@ func (a *client) activeRunSteps() (string, []stepChecklistItem) {
 	}
 	// Only dock steps while the latest turn is actively working (not already
 	// answered by a final assistant message with no active process group after).
-	if !isProcessGroup(a.messages[lastIdx]) {
+	if !a.messages[lastIdx].activeProcess {
 		return "", nil
 	}
 	for i := lastIdx; i >= 0; i-- {
@@ -1095,21 +1114,11 @@ func (a *client) renderLiveStepsDock(cx *el.Context) el.Element {
 	return card
 }
 
-func (a *client) toolRowIsOpen(key string, defaultOpen bool) bool {
-	if a.toolRowToggled != nil && a.toolRowToggled[key] {
-		return a.toolRowOpen[key]
-	}
-	return defaultOpen
-}
-
-func (a *client) toggleToolRow(key string, defaultOpen bool) {
+func (a *client) toggleToolRow(key string) {
 	if a.toolRowOpen == nil {
 		a.toolRowOpen = map[string]bool{}
-		a.toolRowToggled = map[string]bool{}
 	}
-	cur := a.toolRowIsOpen(key, defaultOpen)
-	a.toolRowOpen[key] = !cur
-	a.toolRowToggled[key] = true
+	a.toolRowOpen[key] = !a.toolRowOpen[key]
 }
 
 func (a *client) renderToolCodeBlock(cx *el.Context, key string, sec toolCodeSection) el.Element {
@@ -1140,7 +1149,7 @@ func (a *client) renderToolCodeBlock(cx *el.Context, key string, sec toolCodeSec
 	return col
 }
 
-func (a *client) renderProcessToolCard(cx *el.Context, items []message, active, isTail, autoOpenSingle bool) el.Element {
+func (a *client) renderProcessToolCard(cx *el.Context, items []message, active, isTail bool) el.Element {
 	card := el.Div().WFull().Bg(ui.surface).Border(1, ui.seam).Rounded(11).
 		Decorate(func(gtx core.C, draw func()) {
 			defer clip.UniformRRect(image.Rectangle{Max: gtx.Constraints.Max}, gtx.Dp(11)).Push(gtx.Ops).Pop()
@@ -1173,8 +1182,7 @@ func (a *client) renderProcessToolCard(cx *el.Context, items []message, active, 
 			card.Child(el.Div().WFull().P(10).Child(a.renderMarkdownSelectable(cx, t.key, t.doc, 8)))
 			continue
 		}
-		defaultOpen := autoOpenSingle && len(items) == 1
-		open := a.toolRowIsOpen(t.key, defaultOpen)
+		open := a.toolRowOpen[t.key]
 		title, body, icon := mobileToolDisplay(t)
 		running := active && isTail && i == len(items)-1 && t.kind == agentrun.KindToolUse && !t.settled && !t.failed
 		caret := "chevron-right"
@@ -1188,7 +1196,7 @@ func (a *client) renderProcessToolCard(cx *el.Context, items []message, active, 
 		key := t.key
 		headRow := row().Name(title).Gap(8).MinH(el.Dp(38)).Px(11).Py(7).
 			Active(func(s *el.Style) { s.Bg(ui.subtle) }).
-			OnClick(func() { a.toggleToolRow(key, defaultOpen) }).
+			OnClick(func() { a.toggleToolRow(key) }).
 			Child(
 				assets.Lucide(cx, icon, 15, ui.muted),
 				el.Text(title).TextSize(subSize).Medium().TextColor(titleColor).MaxLines(1).Grow().W(el.Dp(0)),
@@ -1242,13 +1250,16 @@ func (a *client) renderProcessToolCard(cx *el.Context, items []message, active, 
 	return card
 }
 
-func (a *client) renderProcessGroup(cx *el.Context, m *message, isLast bool) el.Element {
+func (a *client) renderProcessGroup(cx *el.Context, m *message) el.Element {
 	key := m.key
 	if len(m.tools) == 0 && a.isLiveStepsDocked(key) {
 		return el.Div().Hidden(true)
 	}
-	sum := a.processSummary(*m, isLast)
-	open := a.expanded[key]
+	sum := processSummary(*m)
+	open, overridden := a.expanded[key]
+	if !overridden {
+		open = sum.active
+	}
 	caret := "chevron-right"
 	if open {
 		caret = "chevron-down"
@@ -1260,7 +1271,7 @@ func (a *client) renderProcessGroup(cx *el.Context, m *message, isLast bool) el.
 			if a.expanded == nil {
 				a.expanded = map[string]bool{}
 			}
-			a.expanded[key] = !a.expanded[key]
+			a.expanded[key] = !open
 		}).
 		Child(el.Text(label).TextSize(subSize).TextColor(ui.muted).MaxLines(1))
 	if sum.stepsTotal > 0 && sum.tools > 0 {
@@ -1287,27 +1298,19 @@ func (a *client) renderProcessGroup(cx *el.Context, m *message, isLast bool) el.
 		trigger,
 		el.Div().Grow().W(el.Dp(0)).H(el.Dp(1)).Bg(ui.seam),
 	)
-	showInlineSteps := len(m.steps) > 0 && !a.isLiveStepsDocked(key)
-	// Pure step-checklist group: render the default-expanded collapsible card
-	// directly without a redundant collapsed header row above it.
-	if len(m.tools) == 0 && len(m.steps) > 0 {
-		if showInlineSteps {
-			return a.renderStepChecklist(cx, key, m.steps)
-		}
-		return el.Div().Hidden(true)
-	}
-
 	group := el.Div().WFull().Gap(8).Child(header)
-	// Always surface settled 执行步骤 expanded by default even while tool rows stay collapsed.
-	if showInlineSteps {
+	if !open {
+		return group
+	}
+	if len(m.steps) > 0 && !a.isLiveStepsDocked(key) {
 		group.Child(a.renderStepChecklist(cx, key, m.steps))
 	}
-	if !open {
+	if len(m.tools) == 0 {
 		return group
 	}
 
 	if sum.thoughts == 0 {
-		group.Child(a.renderProcessToolCard(cx, m.tools, sum.active, true, true))
+		group.Child(a.renderProcessToolCard(cx, m.tools, sum.active, true))
 		return group
 	}
 
@@ -1342,7 +1345,7 @@ func (a *client) renderProcessGroup(cx *el.Context, m *message, isLast bool) el.
 		for i < len(m.tools) && m.tools[i].kind != agentrun.KindReasoning {
 			i++
 		}
-		timeline.Child(a.renderProcessToolCard(cx, m.tools[start:i], sum.active, i == len(m.tools), len(m.tools) == 1))
+		timeline.Child(a.renderProcessToolCard(cx, m.tools[start:i], sum.active, i == len(m.tools)))
 	}
 	group.Child(timeline)
 	return group
@@ -1419,7 +1422,7 @@ func (a *client) row(cx *el.Context, i int) el.Element {
 		return secondaryButton("加载更早的消息", func() { a.read(true) })
 	}
 	if isProcessGroup(*m) {
-		elRow := a.renderProcessGroup(cx, m, i == a.lastNonQueuedIndex())
+		elRow := a.renderProcessGroup(cx, m)
 		if i > 0 && a.messages[i-1].label == "我" {
 			return el.Div().WFull().Pt(8).Child(elRow)
 		}
@@ -1693,6 +1696,33 @@ func (a *client) renderSessionMetaStrip(cx *el.Context, hidden bool) el.Element 
 	return slot.Child(rule(), bar)
 }
 
+func (a *client) replyHint() string {
+	run := a.run
+	if p := a.replyProfile; p != nil {
+		run.Model = cmp.Or(strings.TrimSpace(run.Model), p.model)
+		if v := strings.TrimSpace(run.ReasoningEffort); v == "" || strings.EqualFold(v, "default") {
+			run.ReasoningEffort = p.effort
+		}
+	}
+	return replyPlaceholder(run)
+}
+
+func replyPlaceholder(run mobile.RunView) string {
+	model := cmp.Or(strings.TrimSpace(run.Model), "默认模型")
+	effort := strings.TrimSpace(run.ReasoningEffort)
+	switch strings.ToLower(effort) {
+	case "", "default":
+		if strings.TrimSpace(run.Model) == "" {
+			return model
+		}
+		return model + " · 默认"
+	case "ultra":
+		return model + " · Ultra"
+	default:
+		return model + " · " + effortDisplayLabel(effort)
+	}
+}
+
 func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 	_, vh := cx.ViewportSize()
 	compactIME := vh > 0 && vh < 560
@@ -1788,10 +1818,8 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 	}
 
 	sendLabel := "发送"
-	hint := "继续对话…"
 	if a.run.Status == "running" {
 		sendLabel = "排队"
-		hint = "追加指令…"
 	}
 
 	dock := el.Div().NoShrink().Bg(ui.canvas).Px(12).Pt(6).Pb(12).Gap(8)
@@ -1823,7 +1851,7 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 	replyID := "reply-" + a.run.ID
 	input := el.TextArea().
 		ID(replyID).Name("追加指令").Bind(&a.draft).
-		Placeholder(hint).ReadOnly(a.busy).AutoGrow(1, 3).
+		Placeholder(a.replyHint()).ReadOnly(a.busy).AutoGrow(1, 3).
 		TextSize(bodySize).TextColor(ui.ink).
 		MinH(el.Dp(36)).Pl(8).Pr(4).Py(7).
 		Bg(transparent()).Border(0, transparent()).

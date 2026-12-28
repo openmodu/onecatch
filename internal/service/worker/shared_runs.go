@@ -31,6 +31,7 @@ type SharedRun struct {
 	Branch          string                     `json:"branch,omitempty"`
 	Worktree        *domainworkspaces.Worktree `json:"worktree,omitempty"`
 	Prompt          string                     `json:"prompt"`
+	Category       string                   `json:"category,omitempty"`
 	Title          string                   `json:"title,omitempty"`
 	TurnCount      int                      `json:"turnCount,omitempty"`
 	Status         string                   `json:"status"`

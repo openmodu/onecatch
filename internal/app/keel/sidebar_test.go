@@ -24,6 +24,7 @@ import (
 	"github.com/dyike/keel/ui/locale"
 	"github.com/dyike/keel/ui/theme"
 	"github.com/dyike/keel/ui/window"
+	"github.com/openmodu/onecatch/internal/app/tasklabels"
 	domaintasks "github.com/openmodu/onecatch/internal/domain/tasks"
 	workspaces "github.com/openmodu/onecatch/internal/domain/workspaces"
 	desktopservice "github.com/openmodu/onecatch/internal/service/desktop"
@@ -748,8 +749,8 @@ func sidebarControl(nodes []input.SemanticNode, name string) (image.Rectangle, b
 			if n.Desc.Label == name {
 				return n.Desc.Bounds, true
 			}
-			for _, category := range taskCategories {
-				if n.Desc.Label == uiText(category.zh) {
+			for _, category := range tasklabels.Categories {
+				if n.Desc.Label == uiText(category.Label) {
 					if _, ok := alignmentNode(n.Children, name, false); ok {
 						return n.Desc.Bounds, true
 					}

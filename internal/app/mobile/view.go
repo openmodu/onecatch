@@ -15,6 +15,8 @@ import (
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/theme"
 	"github.com/openmodu/onecatch/internal/app/keel/assets"
+	"github.com/openmodu/onecatch/internal/app/tasklabels"
+	"github.com/openmodu/onecatch/internal/domain/tasks"
 	"github.com/openmodu/onecatch/internal/service/mobile"
 	"github.com/openmodu/onecatch/internal/service/worker"
 )
@@ -647,12 +649,60 @@ func statusMeta(s string) (label string, fg, bg color.NRGBA) {
 	return s, ui.muted, ui.subtle
 }
 
-func statusBadge(s string) el.Element {
-	label, fg, bg := statusMeta(s)
-	return row().Gap(5).Px(8).Py(3).Rounded(10).Bg(bg).NoShrink().Child(
-		el.Div().W(el.Dp(6)).H(el.Dp(6)).NoShrink().Rounded(3).Bg(fg),
-		el.Text(label).TextSize(microSize).Medium().TextColor(fg),
+func sessionLocation(r mobile.RunView) (string, string) {
+	switch {
+	case r.Worktree != nil && r.Worktree.Unavailable:
+		return "git-fork", "已清理"
+	case r.Worktree == nil || r.Worktree.Main:
+		return "folder", "项目目录"
+	default:
+		return "git-fork", "Worktree"
+	}
+}
+
+func sessionCategory(r mobile.RunView) string {
+	return tasklabels.Resolve(tasks.Task{Category: r.Category, Title: r.Title, Prompt: r.Prompt, Worktree: r.Worktree})
+}
+
+func (a *client) inboxRow(cx *el.Context, r mobile.RunView, now time.Time) el.Element {
+	icon, location := sessionLocation(r)
+	locationColor := ui.muted
+	if r.Worktree != nil && !r.Worktree.Main && !r.Worktree.Unavailable {
+		locationColor = ui.accentInk
+	}
+	category := tasklabels.Label(sessionCategory(r))
+	status, fg, _ := statusMeta(r.Status)
+	width, _ := cx.ViewportSize()
+	gap := float32(9)
+	stamp := formatActivityStamp(runActivity(r), now)
+	if width < 360 {
+		gap = 6
+		if date, clock, ok := strings.Cut(stamp, " "); ok {
+			if date == "今天" {
+				stamp = clock
+			} else {
+				stamp = date
+			}
+		}
+	}
+	meta := row().Gap(gap).Child(
+		el.Div().Px(5).Py(1).Rounded(4).Bg(ui.subtle).NoShrink().Child(
+			el.Text(category).Medium().TextSize(microSize).TextColor(ui.muted)),
+		row().Gap(4).NoShrink().Child(assets.Lucide(cx, icon, 12, locationColor), el.Text(location).TextSize(microSize).TextColor(locationColor)),
+		row().Gap(4).NoShrink().Child(el.Div().Size(el.Dp(5)).Rounded(3).Bg(fg), el.Text(status).TextSize(microSize).TextColor(fg)),
 	)
+	label := strings.Join([]string{title(r), agentName(string(r.Runtime)), category, location, status}, " · ")
+	main := row().Grow().W(el.Dp(0)).Gap(10).Name(label).OnClick(func() { a.open(r) }).Child(
+		agentIconBadge(cx, string(r.Runtime), 30, 17),
+		el.Div().Grow().W(el.Dp(0)).Gap(5).Child(
+			el.Text(title(r)).Medium().MaxLines(1).TextSize(taskTitleSize).TextColor(ui.ink),
+			meta,
+		),
+	)
+	more := el.Div().Name("更多操作 "+title(r)).NoShrink().Items(el.End).Gap(3).MinW(el.Dp(36)).MinH(el.Dp(44)).Justify(el.Center).Rounded(8).
+		Active(func(s *el.Style) { s.Bg(ui.subtle) }).OnClick(func() { a.openRunMenu(r, false) }).
+		Child(assets.Lucide(cx, "ellipsis", 17, ui.muted), el.Text(stamp).TextSize(microSize).TextColor(ui.faint))
+	return row().Gap(6).Px(12).Py(9).Active(func(s *el.Style) { s.Bg(ui.subtle) }).Child(main, more)
 }
 
 func (a *client) projectName(id string) string {
@@ -777,14 +827,19 @@ func (a *client) orderedProjects() []worker.WorkspaceMapping {
 	return projects
 }
 
+const projectPageSize = 10
+
 func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
-	switcher := row().Gap(6).MinH(el.Dp(36)).Px(11).MaxW(el.Dp(156)).Rounded(18).
+	width, _ := cx.ViewportSize()
+	// Reserve the title and the three fixed-width actions on narrow phones.
+	switchWidth := max(float32(72), min(float32(156), width-228))
+	switcher := row().Gap(6).MinH(el.Dp(36)).Px(11).MaxW(el.Dp(switchWidth)).Rounded(18).
 		Bg(ui.surface).Border(1, ui.seam).Name("切换电脑").
 		Active(func(s *el.Style) { s.Bg(ui.subtle) }).
 		OnClick(func() { a.navigate(pairing) }).
 		Child(
 			el.Div().W(el.Dp(7)).H(el.Dp(7)).NoShrink().Rounded(4).Bg(ui.success),
-			el.Text(a.device.Name).TextSize(subSize).Medium().MaxLines(1).TextColor(ui.ink),
+			el.Text(a.device.Name).MaxW(el.Dp(switchWidth-57)).TextSize(subSize).Medium().MaxLines(1).TextColor(ui.ink),
 			assets.Lucide(cx, "chevron-down", 14, ui.muted),
 		)
 
@@ -793,12 +848,15 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 		switcher,
 		subtleIconButton(cx, "chart-no-axes-column", "用量", a.openUsage),
 		subtleIconButton(cx, "sun-moon", "切换深浅外观", a.toggleTheme),
-		spinningIconButton(cx, "refresh-cw", "刷新", a.busy, a.refresh),
+		spinningIconButton(cx, "refresh-cw", "刷新", a.busy && !a.inboxPull.motion.refreshing, a.refresh),
 	)
 	root.Child(topBar)
 
 	contentWrap := el.Div().Grow().H(el.Dp(0))
-	list := body("tasks-"+a.device.ID).Pt(4).Pb(96).Gap(16)
+	listID := "tasks-" + a.device.ID
+	offset, _, _ := cx.ScrollState(listID)
+	contentWrap.Decorate(a.inboxPull.watch(offset <= 0 && !a.busy && !a.runMenu.open, a.refresh))
+	list := body(listID).Pt(4).Pb(96).Gap(16)
 	if a.problem != "" {
 		list.Child(a.errorBanner(cx))
 	}
@@ -818,26 +876,30 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 			),
 		)
 	}
+	now := time.Now()
 	for _, g := range groups {
 		g := g
 		collapsed := a.collapsedProjects[g.id]
 		chevron := "chevron-down"
+		action := "收起"
 		if collapsed {
 			chevron = "chevron-right"
+			action = "展开"
 		}
 		section := el.Div().Gap(8)
-		header := row().Gap(7).Px(4).Py(4).Rounded(10).
+		header := row().Name(action+" "+g.name).Gap(7).Px(4).Py(4).Rounded(10).
 			Active(func(s *el.Style) { s.Bg(ui.subtle) }).
 			OnClick(func() {
 				if a.collapsedProjects == nil {
 					a.collapsedProjects = map[string]bool{}
 				}
 				a.collapsedProjects[g.id] = !a.collapsedProjects[g.id]
+				delete(a.projectLimits, g.id)
 				a.savePrefs()
 			}).
 			Child(
 				assets.Lucide(cx, "folder", 14, ui.muted),
-				el.Text(g.name).TextSize(subSize).Bold().TextColor(ui.ink).MaxLines(1),
+				el.Text(g.name).MaxW(el.Dp(max(90, width-134))).TextSize(subSize).Bold().TextColor(ui.ink).MaxLines(1),
 				el.Div().Px(7).Py(1).Rounded(8).Bg(ui.subtle).Child(
 					el.Text(fmt.Sprintf("%d", len(g.runs))).TextSize(microSize).Medium().TextColor(ui.muted),
 				),
@@ -846,39 +908,29 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 			)
 		section.Child(header)
 		if !collapsed {
-			for _, r := range g.runs {
-				r := r
-				stamp := formatActivityStamp(runActivity(r), time.Now())
-				borderColor := ui.seam
-				if r.Status == "running" {
-					borderColor = ui.accentBorder
+			panel := el.Div().Rounded(14).Bg(ui.surface).Border(1, ui.seam)
+			limit := min(len(g.runs), max(projectPageSize, a.projectLimits[g.id]))
+			for i, r := range g.runs[:limit] {
+				if i > 0 {
+					panel.Child(el.Div().Pl(52).Pr(12).Child(rule()))
 				}
-				taskBody := el.Div().Name(title(r)).Grow().W(el.Dp(0)).Gap(10).
-					OnClick(func() { a.open(r) }).
-					Child(
-						row().Gap(10).Items(el.Center).Child(
-							agentIconBadge(cx, string(r.Runtime), 28, 16),
-							el.Text(title(r)).Grow().W(el.Dp(0)).Medium().MaxLines(2).TextSize(taskTitleSize).TextColor(ui.ink).LineHeight(1.35),
-						),
-						row().Gap(8).Child(
-							statusBadge(r.Status),
-							el.Text(agentName(string(r.Runtime))).MaxLines(1).TextSize(captionSize).TextColor(ui.muted).Grow().W(el.Dp(0)),
-							el.Text(stamp).TextSize(microSize).TextColor(ui.faint).NoShrink(),
-						),
-					)
-				moreBtn := row().Name("更多操作 "+title(r)).W(el.Dp(32)).H(el.Dp(32)).NoShrink().Rounded(16).Justify(el.Center).
-					Active(func(s *el.Style) { s.Bg(ui.subtle) }).
-					OnClick(func() { a.openRunMenu(r, false) }).
-					Child(assets.Lucide(cx, "ellipsis", 16, ui.faint))
-				taskCard := row().Items(el.Start).Gap(4).Rounded(15).Bg(ui.surface).Border(1, borderColor).Pl(14).Pr(8).Py(13).
-					Active(func(s *el.Style) { s.Bg(ui.subtle) }).
-					Child(taskBody, moreBtn)
-				section.Child(taskCard)
+				panel.Child(a.inboxRow(cx, r, now))
 			}
+			if limit < len(g.runs) {
+				id := g.id
+				panel.Child(rule(), row().H(el.Dp(38)).Gap(4).Justify(el.Center).Name("查看更多 "+g.name).
+					OnClick(func() {
+						if a.projectLimits == nil {
+							a.projectLimits = make(map[string]int)
+						}
+						a.projectLimits[id] = limit + projectPageSize
+					}).Child(el.Text("查看更多").TextSize(captionSize).TextColor(ui.muted), assets.Lucide(cx, "chevron-down", 13, ui.muted)))
+			}
+			section.Child(panel)
 		}
 		list.Child(section)
 	}
-	contentWrap.Child(list)
+	contentWrap.Child(a.inboxPull.indicator(cx, a.busy, a.problem != ""), list)
 
 	if projects := a.orderedProjects(); len(projects) > 0 {
 		fab := row().Name("新建任务").Gap(7).H(el.Dp(50)).Px(20).Rounded(25).

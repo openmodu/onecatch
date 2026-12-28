@@ -50,7 +50,13 @@ func TestPreview(t *testing.T) {
 			StartedAt:   time.Date(2026, 12, 27, 15-i, 28, 0, 0, time.Local),
 		})
 	}
+	a.host.Runs[0].Worktree = &workspaces.Worktree{Branch: "fix/project-switch"}
+	a.host.Runs[1].Worktree = &workspaces.Worktree{Branch: "test/markdown"}
+	a.host.Runs[1].Category = "test"
 	shot(inbox, "tasks")
+	if err := window.Screenshot(el.Root(a), 320, 680, filepath.Join(dir, "tasks_narrow.png")); err != nil {
+		t.Fatal(err)
+	}
 	a.openCompose("onecatch")
 	a.harness = "codex"
 	a.model = "gpt-5.4"
@@ -104,15 +110,12 @@ func TestPreview(t *testing.T) {
 	a.closeQueuedEdit()
 	a.expanded = map[string]bool{"tools-0": true}
 	a.toolRowOpen = nil
-	a.toolRowToggled = nil
 	a.setMessages()
 	shot(conversation, "chat_tools")
 	a.toolRowOpen = map[string]bool{"2": true}
-	a.toolRowToggled = map[string]bool{"2": true}
 	shot(conversation, "chat_tools_open")
 	a.expanded = nil
 	a.toolRowOpen = nil
-	a.toolRowToggled = nil
 	a.setMessages()
 	// First render ensures m.doc.RenderedText() is populated, then highlight a slice in-place.
 	shot(conversation, "chat")

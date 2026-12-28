@@ -94,14 +94,16 @@ type client struct {
 	composePicker           composePickerKind
 	customModelDraft        string
 	collapsedProjects       map[string]bool
+	projectLimits           map[string]int
+	inboxPull               inboxPullGesture
 	pairInputFocused        bool
 	pairScrollSeq           int
 	lastViewportH           int
 	run                     mobile.RunView
+	replyProfile            *replyProfile
 	messages                []message
 	expanded                map[string]bool
 	toolRowOpen             map[string]bool
-	toolRowToggled          map[string]bool
 	liveStepsCollapsed      map[string]bool
 	stepsCollapsed          map[string]bool
 	fullTools               map[string]bool
@@ -274,6 +276,8 @@ func (a *client) stopPoll() {
 func (a *client) navigate(p screen) {
 	a.stopPoll()
 	a.page = p
+	a.inboxPull = inboxPullGesture{}
+	a.replyProfile = nil
 	a.busy = false
 	a.problem = ""
 	a.confirmStop = false
@@ -293,7 +297,6 @@ func (a *client) navigate(p screen) {
 		a.remoteImages = nil
 		a.expanded = nil
 		a.toolRowOpen = nil
-		a.toolRowToggled = nil
 		a.liveStepsCollapsed = nil
 		a.stepsCollapsed = nil
 		a.fullTools = nil
@@ -365,6 +368,7 @@ func (a *client) pair() {
 func (a *client) selectHost(device worker.Info) {
 	a.navigate(inbox)
 	a.device = device
+	a.projectLimits = nil
 	a.host = mobile.HostSnapshot{}
 	a.usageItems = nil
 	a.usageFilter = ""
@@ -425,6 +429,10 @@ func (a *client) refresh() {
 		if err != nil {
 			err = errors.New("同步失败，当前仅显示缓存。请检查电脑连接后重试")
 		}
+		// Resolve legacy categories once per snapshot, outside the UI frame.
+		for i, run := range host.Runs {
+			host.Runs[i].Category = sessionCategory(run)
+		}
 		return func() { a.host = host }, err
 	})
 }
@@ -457,6 +465,9 @@ func (a *client) open(run mobile.RunView) {
 }
 
 func (a *client) read(earlier bool) {
+	if !earlier && a.replyProfile != nil && a.replyProfile.failed {
+		a.replyProfile = nil
+	}
 	id := a.run.ID
 	a.request(func(context.Context) (commit, error) {
 		load := a.service.GetRun
@@ -478,10 +489,53 @@ func (a *client) read(earlier bool) {
 	})
 }
 
+// Inherited settings are display-only. Keep them separate from the run so
+// polling does not erase them or turn them into explicit overrides.
+type replyProfile struct {
+	workerID, workspaceID, runtime string
+	model, effort                  string
+	failed                         bool
+}
+
+func (a *client) loadReplyProfile() {
+	r := a.run
+	if a.service == nil || r.WorkerID == "" || r.WorkspaceID == "" || r.Runtime == "" {
+		a.replyProfile = nil
+		return
+	}
+	if p := a.replyProfile; p != nil && p.workerID == r.WorkerID && p.workspaceID == r.WorkspaceID && p.runtime == string(r.Runtime) {
+		return
+	}
+	a.replyProfile = nil
+	if r.Model != "" && r.ReasoningEffort != "" && r.ReasoningEffort != "default" {
+		return
+	}
+	p := &replyProfile{workerID: r.WorkerID, workspaceID: r.WorkspaceID, runtime: string(r.Runtime)}
+	a.replyProfile = p
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		opts, err := a.service.ComposeOptions(ctx, p.workerID, p.workspaceID, p.runtime)
+		core.UpdateIf(func() bool {
+			if a.replyProfile != p {
+				return false
+			}
+			if err != nil {
+				p.failed = true
+				return false
+			}
+			before := a.replyHint()
+			p.model, p.effort = opts.DefaultModel, opts.DefaultEffort
+			return before != a.replyHint()
+		})
+	}()
+}
+
 func (a *client) show(view mobile.RunView) {
 	a.stale = false
 	a.pollFailures = 0
 	a.run = view
+	a.loadReplyProfile()
 	a.setMessages()
 	if a.opening {
 		a.opening = false

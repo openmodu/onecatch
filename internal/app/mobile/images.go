@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dyike/keel/gio/op/paint"
 	"github.com/dyike/keel/ui/core"
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/kit"
@@ -46,15 +47,16 @@ type remoteImageState struct {
 	loading bool
 	errMsg  string
 	inline  *kit.ImageView
-	full    *kit.ImageView
+	full    paint.ImageOp
 	natW    int
 	natH    int
 }
 
 type imagePreviewState struct {
-	open  bool
-	title string
-	view  *kit.ImageView
+	open    bool
+	title   string
+	view    paint.ImageOp
+	gesture imageGesture
 }
 
 type mdSegment struct {
@@ -590,7 +592,7 @@ func (a *client) loadRemoteImage(src, alt string) {
 			}
 			cur.natW, cur.natH = natW, natH
 			cur.inline = kit.Image(inlineImg, label).Fit(kit.ImageContain).Rounded(10)
-			cur.full = kit.Image(fullImg, label).Fit(kit.ImageContain).Rounded(8)
+			cur.full = paint.NewImageOp(fullImg)
 			return true
 		})
 	}()
@@ -623,15 +625,16 @@ func describeImageLoadError(err error) string {
 	return "加载图片失败，点击重试"
 }
 
-func (a *client) openImagePreview(title string, view *kit.ImageView) {
-	if view == nil {
+func (a *client) openImagePreview(title string, view paint.ImageOp) {
+	if view.Size().X == 0 {
 		return
 	}
 	a.selection.clear()
 	a.imagePreview = imagePreviewState{
-		open:  true,
-		title: cmp.Or(strings.TrimSpace(title), "图片预览"),
-		view:  view,
+		open:    true,
+		title:   cmp.Or(strings.TrimSpace(title), "图片预览"),
+		view:    view,
+		gesture: imageGesture{zoom: 1},
 	}
 }
 
@@ -781,15 +784,9 @@ func (a *client) renderMessageAttachments(cx *el.Context, paths []string, onBubb
 }
 
 func (a *client) renderImagePreviewOverlay(cx *el.Context) el.Element {
-	if !a.imagePreview.open || a.imagePreview.view == nil {
+	if !a.imagePreview.open {
 		return nil
 	}
-	vw, vh := cx.ViewportSize()
-	imgW := max(160, vw-24)
-	imgH := max(200, vh-120)
-	v := *a.imagePreview.view
-	v.Size(imgW, imgH)
-
 	scrim := color.NRGBA{R: 10, G: 12, B: 16, A: 242}
 	white := color.NRGBA{R: 255, G: 255, B: 255, A: 255}
 	pillBg := color.NRGBA{R: 255, G: 255, B: 255, A: 32}
@@ -803,9 +800,8 @@ func (a *client) renderImagePreviewOverlay(cx *el.Context) el.Element {
 				el.Text("关闭").TextSize(captionSize).Medium().TextColor(white),
 			),
 	)
-	canvas := el.Div().Grow().WFull().Center().P(12).
-		OnClick(a.closeImagePreview).
-		Child(v.Render(cx))
+	canvas := el.Widget(core.Func(a.layoutImagePreview)).Grow().WFull().H(el.Dp(0)).
+		Role("image").Name(a.imagePreview.title)
 
 	return el.Div().Absolute().Top(0).Bottom(0).Left(0).Right(0).Bg(scrim).Child(
 		topBar,

@@ -89,6 +89,8 @@ func TestConversationToolDisclosure(t *testing.T) {
 	ui := windowtest.New(t, window.Options{Width: 360, Height: 730, Content: root})
 	ui.WantNot("large output")
 	ui.Click("运行了 1 个工具")
+	ui.WantNot("large output")
+	ui.Click("执行命令 · go test")
 	ui.Want("large output")
 	doc := a.messages[len(a.messages)-1].doc
 	if doc == nil {
@@ -257,8 +259,10 @@ func TestAgyLiveStepsDockAndDeduplication(t *testing.T) {
 	a.run.Worktree = &workspaces.Worktree{Branch: "onecatch/task_agy", Path: "/tmp/wt/task_agy", Root: "/tmp/wt/task_agy"}
 	a.setMessages()
 	ui.WantNot("执行步骤 1/2 · 验证修复")
-	// Settled steps remain expanded by default and session header shows worktree/model/effort metadata.
+	// Settled steps are available inside the collapsed working group.
 	ui.Want("onecatch/task_agy · Worktree · gpt-5.4 · 思考·高")
+	ui.WantNot("检查日志")
+	ui.Click("工作过程 · 运行了 1 个工具")
 	ui.Want("检查日志")
 	ui.Click("执行步骤 1/2")
 	ui.WantNot("检查日志")
@@ -462,4 +466,89 @@ func TestMobilePrefsPersistAndRestore(t *testing.T) {
 	if !resolveDarkTheme("", true) || resolveDarkTheme("", false) {
 		t.Fatal("empty preference must follow system appearance")
 	}
+}
+
+func TestWorkingProcessFollowsLiveTurn(t *testing.T) {
+	a := &client{page: conversation, run: mobile.RunView{ID: "run", Status: "running", Runtime: "codex",
+		Events: []agentrun.Event{{Kind: agentrun.KindReasoning, Text: "检查构建环境"}},
+		Queued: []worker.QueuedInstruction{{ID: "q", Text: "下一条"}}}}
+	a.scroll = kit.MessageScroller(nil, 92, a.row)
+	a.setMessages()
+	ui := windowtest.New(t, window.Options{Width: 360, Height: 740, Content: el.Root(a)})
+	ui.Want("检查构建环境")
+	ui.Click("思考中…")
+	a.run.Result = &agentrun.Result{FinalMessage: "上一轮摘要"}
+	a.run.Events[0].Text = "检查构建环境和依赖"
+	a.setMessages()
+	ui.WantNot("检查构建环境和依赖")
+	ui.Click("思考中…")
+	ui.Want("检查构建环境和依赖")
+	a.run.Result = nil
+	a.run.Events = append(a.run.Events, agentrun.Event{Kind: agentrun.KindMessage, Text: "检查完成"})
+	a.setMessages()
+	ui.Want("检查完成")
+	ui.WantNot("检查构建环境和依赖")
+	ui.Click("思考过程")
+	ui.Want("检查构建环境和依赖")
+	a.run.Events = append(a.run.Events, agentrun.Event{Kind: agentrun.KindToolUse, Text: "go test"}, agentrun.Event{Kind: agentrun.KindToolResult, Text: "测试输出"})
+	a.setMessages()
+	ui.Want("执行命令 · go test")
+	ui.WantNot("测试输出")
+	ui.Click("执行命令 · go test")
+	ui.Want("测试输出")
+	a.run.Status = "succeeded"
+	a.setMessages()
+	ui.WantNot("测试输出")
+	ui.Want("检查构建环境和依赖")
+}
+
+func TestReplyPlaceholder(t *testing.T) {
+	for _, tc := range []struct{ model, effort, want string }{
+		{"gpt-5.4", "high", "gpt-5.4 · 高"},
+		{" gpt-5.4-mini ", " xhigh ", "gpt-5.4-mini · 极高"},
+		{"opus", "ultra", "opus · Ultra"},
+		{"", "medium", "默认模型 · 中等"},
+		{"", "", "默认模型"},
+		{"gpt-5.4", "", "gpt-5.4 · 默认"},
+	} {
+		if got := replyPlaceholder(mobile.RunView{Model: tc.model, ReasoningEffort: tc.effort}); got != tc.want {
+			t.Errorf("placeholder = %q, want %q", got, tc.want)
+		}
+	}
+}
+
+func TestReplyHintInheritsDesktopConfiguration(t *testing.T) {
+	a := &client{replyProfile: &replyProfile{model: "gpt-6.3-astra", effort: "medium"}}
+	if got := a.replyHint(); got != "gpt-6.3-astra · 中等" {
+		t.Fatal(got)
+	}
+	if a.run.Model != "" || a.run.ReasoningEffort != "" {
+		t.Fatal("hint changed run configuration")
+	}
+	a.run.Model = "custom"
+	if got := a.replyHint(); got != "custom · 中等" {
+		t.Fatal(got)
+	}
+	a.run.ReasoningEffort = "high"
+	if got := a.replyHint(); got != "custom · 高" {
+		t.Fatal(got)
+	}
+	a.navigate(inbox)
+	if a.replyProfile != nil {
+		t.Fatal("defaults leaked across conversations")
+	}
+}
+
+func TestInboxSessionMetadata(t *testing.T) {
+	a := &client{page: inbox, device: worker.Info{Name: "Desktop"}, host: mobile.HostSnapshot{Runs: []mobile.RunView{
+		{ID: "one", Title: "修复登录", Category: "test", Status: "running", Runtime: "codex", Worktree: &workspaces.Worktree{Branch: "fix/login"}},
+		{ID: "two", Title: "更新文档", Status: "succeeded", Runtime: "claude", Worktree: &workspaces.Worktree{Main: true}},
+		{ID: "three", Title: "旧任务", Status: "paused", Runtime: "agy", Worktree: &workspaces.Worktree{Unavailable: true}},
+	}}}
+	ui := windowtest.New(t, window.Options{Width: 320, Height: 680, Content: el.Root(a)})
+	ui.Want("修复登录 · Codex · 测试 · Worktree · 运行中")
+	ui.Want("更新文档 · Claude · 文档 · 项目目录 · 已完成")
+	ui.Want("旧任务 · Antigravity · 其他 · 已清理 · 已暂停")
+	ui.Click("更多操作 修复登录")
+	ui.Want("编辑标题")
 }

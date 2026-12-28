@@ -121,7 +121,7 @@ func hostedRunView(run domainworkflows.Run, task domaintasks.Task, active bool) 
 	updatedAt := maxTime(run.UpdatedAt, run.CompletedAt, task.UpdatedAt, run.StartedAt)
 	view := worker.SharedRun{ID: run.ID, ConversationID: task.ID, WorkerID: hostWorkerID(), WorkspaceID: task.WorkspaceID,
 		Runtime: agentrun.Runtime(task.Harness), Model: strings.TrimSpace(task.Model), ReasoningEffort: strings.TrimSpace(task.ReasoningEffort),
-		Prompt: task.Prompt, Title: task.Title, Attachments: task.Attachments,
+		Prompt: task.Prompt, Title: task.Title, Category: task.Category, Attachments: task.Attachments,
 		Status: status, CanSteer: active, Shared: true, UpdatedAt: updatedAt, StartedAt: run.StartedAt, Error: run.LastError}
 	if task.Worktree != nil {
 		wt := *task.Worktree

@@ -276,7 +276,7 @@ func sameRunMetadata(left, right RunView) bool {
 	return left.ID == right.ID && left.ConversationID == right.ConversationID && left.WorkerID == right.WorkerID &&
 		slices.Equal(left.Attachments, right.Attachments) && left.WorkspaceID == right.WorkspaceID && left.Runtime == right.Runtime &&
 		left.Model == right.Model && left.ReasoningEffort == right.ReasoningEffort && left.Branch == right.Branch && sameWT &&
-		left.Prompt == right.Prompt && left.Title == right.Title && left.TurnCount == right.TurnCount && left.Status == right.Status &&
+		left.Prompt == right.Prompt && left.Title == right.Title && left.Category == right.Category && left.TurnCount == right.TurnCount && left.Status == right.Status &&
 		left.Shared == right.Shared && left.Error == right.Error &&
 		left.UpdatedAt.Equal(right.UpdatedAt) && left.StartedAt.Equal(right.StartedAt) && sameOptionalTime(left.FinishedAt, right.FinishedAt)
 }

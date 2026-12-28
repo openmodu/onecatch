@@ -70,6 +70,14 @@ func TestHostedRunsShareDesktopExecutionAndSurvivePhoneDisconnect(t *testing.T) 
 	if len(views) != 1 || views[0].ID != desktopRun.ID || views[0].ConversationID != task.ID || !views[0].Shared {
 		t.Fatalf("desktop history = %+v", views)
 	}
+	// A category-only edit must invalidate the phone's cached list entry.
+	if _, err := app.UpdateTaskDetails(ctx, task.ID, task.Title, "research"); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := phone.RefreshHost(ctx, "test-host")
+	if err != nil || len(updated.Runs) != 1 || updated.Runs[0].Category != "research" {
+		t.Fatalf("category refresh = %+v, %v", updated.Runs, err)
+	}
 	engine.release <- struct{}{}
 	awaitHostedStatus(t, phone, desktopRun.ID, "succeeded")
 
