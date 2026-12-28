@@ -1,0 +1,59 @@
+#import <UIKit/UIKit.h>
+#import <objc/runtime.h>
+
+// UIKit owns the marked text. Gio owns the document, selection and undo stack.
+// Only transfer committed text, and never echo it on the next delegate callback.
+@interface OneCatchKeyboard : UITextView <UITextViewDelegate>
+@property(nonatomic, weak) UIView<UIKeyInput> *editor;
+@end
+
+@implementation OneCatchKeyboard
+- (void)flushCommit {
+    if (self.markedTextRange || !self.hasText) return;
+    NSString *commit = [self.text copy];
+    self.text = @"";
+    [self.editor insertText:commit];
+}
+- (void)textViewDidChange:(UITextView *)view {
+    [self flushCommit];
+}
+- (void)unmarkText {
+    [super unmarkText];
+    [self flushCommit];
+}
+- (void)deleteBackward {
+    if (self.markedTextRange || self.hasText) {
+        [super deleteBackward];
+    } else {
+        [self.editor deleteBackward];
+    }
+}
+@end
+
+void onecatchKeyboard(uintptr_t handle, int show) {
+    static char keyboardKey;
+    UIView<UIKeyInput> *editor = (__bridge UIView<UIKeyInput> *)(void *)handle;
+    OneCatchKeyboard *input = objc_getAssociatedObject(editor, &keyboardKey);
+    if (!show) {
+        if (editor.isFirstResponder) [editor resignFirstResponder];
+        input.editor = nil;
+        [input resignFirstResponder];
+        [input removeFromSuperview];
+        objc_setAssociatedObject(editor, &keyboardKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    if (!input) {
+        input = [[OneCatchKeyboard alloc] initWithFrame:CGRectMake(0, 0, 1, 1)];
+        input.editor = editor;
+        input.delegate = input;
+        input.alpha = 0.01;
+        input.accessibilityElementsHidden = YES;
+        input.autocorrectionType = UITextAutocorrectionTypeNo;
+        input.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        input.smartQuotesType = UITextSmartQuotesTypeNo;
+        input.smartDashesType = UITextSmartDashesTypeNo;
+        [editor addSubview:input];
+        objc_setAssociatedObject(editor, &keyboardKey, input, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (![input becomeFirstResponder]) [editor becomeFirstResponder];
+}

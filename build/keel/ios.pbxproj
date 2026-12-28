@@ -1,0 +1,44 @@
+// !$*UTF8*$!
+{
+    archiveVersion = 1;
+    objectVersion = 56;
+    rootObject = Project;
+    objects = {
+        Project = {
+            isa = PBXProject;
+            compatibilityVersion = "Xcode 14.0";
+            buildConfigurationList = ProjectConfigs;
+            mainGroup = Main;
+            targets = (App);
+        };
+        Main = { isa = PBXGroup; children = (Source, Product); sourceTree = "<group>"; };
+        Source = { isa = PBXFileReference; path = main.c; sourceTree = "<group>"; lastKnownFileType = sourcecode.c.c; };
+        Product = { isa = PBXFileReference; path = Signing.app; sourceTree = BUILT_PRODUCTS_DIR; explicitFileType = wrapper.application; };
+        File = { isa = PBXBuildFile; fileRef = Source; };
+        Sources = { isa = PBXSourcesBuildPhase; files = (File); };
+        App = {
+            isa = PBXNativeTarget;
+            name = Signing;
+            productName = Signing;
+            productType = "com.apple.product-type.application";
+            productReference = Product;
+            buildConfigurationList = AppConfigs;
+            buildPhases = (Sources);
+        };
+        ProjectConfigs = { isa = XCConfigurationList; buildConfigurations = (ProjectDebug); defaultConfigurationName = Debug; };
+        ProjectDebug = { isa = XCBuildConfiguration; name = Debug; buildSettings = {
+            SDKROOT = iphoneos;
+            IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+        }; };
+        AppConfigs = { isa = XCConfigurationList; buildConfigurations = (AppDebug); defaultConfigurationName = Debug; };
+        AppDebug = { isa = XCBuildConfiguration; name = Debug; buildSettings = {
+            PRODUCT_NAME = Signing;
+            ALWAYS_SEARCH_USER_PATHS = NO;
+            CODE_SIGN_STYLE = Automatic;
+            GENERATE_INFOPLIST_FILE = YES;
+            INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+            INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+            TARGETED_DEVICE_FAMILY = "1,2";
+        }; };
+    };
+}

@@ -1,0 +1,14 @@
+package app
+
+// #cgo LDFLAGS: -framework UIKit -framework Foundation
+// #include <stdint.h>
+// void onecatchKeyboard(uintptr_t view, int show);
+import "C"
+
+func nativeKeyboard(view uintptr, show bool) {
+	var visible C.int
+	if show {
+		visible = 1
+	}
+	C.onecatchKeyboard(C.uintptr_t(view), visible)
+}
