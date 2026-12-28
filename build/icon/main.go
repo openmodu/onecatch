@@ -42,6 +42,12 @@ func main() {
 	linux := image.NewNRGBA(resized.Bounds())
 	draw.CatmullRom.Scale(linux, linux.Bounds().Inset(48), resized, resized.Bounds(), draw.Src, nil)
 	writeIcon("build/keel/linux.png", linux)
+	// Android masks the central 72dp of a 108dp adaptive icon. Keep the
+	// diagonal tips inside the circular mask and extend the dark background.
+	android := image.NewNRGBA(resized.Bounds())
+	draw.Draw(android, android.Bounds(), image.NewUniform(resized.At(256, 48)), image.Point{}, draw.Src)
+	draw.CatmullRom.Scale(android, android.Bounds().Inset(112), resized, resized.Bounds(), draw.Over, nil)
+	writeIcon("build/keel/android.png", android)
 }
 
 // The source artwork has opaque black outside its painted rounded rectangle.
