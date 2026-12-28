@@ -85,7 +85,7 @@ func TestAddingAndRemovingPendingImagesKeepsReplyInputFocused(t *testing.T) {
 	a := &client{
 		page:   conversation,
 		device: worker.Info{ID: "mac", Name: "MacBook Pro"},
-		run:    mobile.RunView{ID: "r1", Title: "Test", Status: "succeeded", Runtime: "codex", WorkspaceID: "p1", Prompt: "hi"},
+		run:    mobile.RunView{ID: "r1", Title: "Test", Status: "running", Runtime: "codex", WorkspaceID: "p1", Prompt: "hi"},
 	}
 	a.scroll = kit.MessageScroller(nil, 92, a.row)
 	a.setMessages()
@@ -126,9 +126,15 @@ func TestAddingAndRemovingPendingImagesKeepsReplyInputFocused(t *testing.T) {
 	if st := frame(440); st == input.TextInputClose {
 		t.Fatal("adding pending image unexpectedly closed reply IME")
 	}
+	if _, ok := findSemanticTextboxCenter(&router, "排队"); !ok {
+		t.Fatal("image-only draft should show the queue button")
+	}
 	a.removePendingImage(0)
 	if st := frame(440); st == input.TextInputClose {
 		t.Fatal("removing pending image unexpectedly closed reply IME")
+	}
+	if _, ok := findSemanticTextboxCenter(&router, "中断"); !ok {
+		t.Fatal("removing the last image should restore the stop button")
 	}
 }
 

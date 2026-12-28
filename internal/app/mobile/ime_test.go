@@ -429,6 +429,9 @@ func TestSendKeepsConversationMounted(t *testing.T) {
 			next.CanSteer = true
 			a.finishSend(next)
 			check("success")
+			if stop, ok := findSemanticTextboxCenter(router, "中断"); !ok || stop.X != pos.X || stop.Y < pos.Y-1 || stop.Y > pos.Y+1 {
+				t.Fatalf("stop button at %v (present %v), want send position %v", stop, ok, pos)
+			}
 			if a.opening || a.scroll != scroller || len(a.messages) == 0 || a.draft != "" {
 				t.Fatal("send reset conversation or left draft in place")
 			}

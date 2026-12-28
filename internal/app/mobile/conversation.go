@@ -1840,17 +1840,25 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 	})
 	capsule.Child(input)
 
-	hasDraft := (strings.TrimSpace(a.draft) != "" || len(a.pendingImages) > 0) && !a.busy
-	sendBg, sendFg := ui.accent, ui.onAccent
-	if !hasDraft {
-		sendBg, sendFg = ui.subtle, ui.faint
+	hasDraft := strings.TrimSpace(a.draft) != "" || len(a.pendingImages) > 0
+	action := el.Div().W(el.Dp(36)).H(el.Dp(36)).NoShrink().Rounded(18).Center()
+	if a.run.Status == "running" && !hasDraft {
+		action.Name("中断").Bg(ui.dangerSoft).
+			Active(func(s *el.Style) { s.Bg(ui.dangerBorder) }).
+			Child(el.Div().W(el.Dp(12)).H(el.Dp(12)).Rounded(3).Bg(ui.danger))
+		a.attachReliableTap(cx, "stop-"+a.run.ID, action, a.busy, func() { a.confirmStop = true })
+	} else {
+		enabled := hasDraft && !a.busy
+		sendBg, sendFg := ui.accent, ui.onAccent
+		if !enabled {
+			sendBg, sendFg = ui.subtle, ui.faint
+		}
+		action.Name(sendLabel).Bg(sendBg).
+			Active(func(s *el.Style) { s.Bg(ui.accentHover) }).
+			Child(assets.Lucide(cx, "arrow-up", 18, sendFg))
+		a.attachTap(cx, "send-"+a.run.ID, action, !enabled, a.send, replyID)
 	}
-	sendBtn := el.Div().Name(sendLabel).W(el.Dp(36)).H(el.Dp(36)).NoShrink().Rounded(18).Center().
-		Bg(sendBg).
-		Active(func(s *el.Style) { s.Bg(ui.accentHover) }).
-		Child(assets.Lucide(cx, "arrow-up", 18, sendFg))
-	a.attachTap(cx, "send-"+a.run.ID, sendBtn, !hasDraft, a.send, replyID)
-	capsule.Child(sendBtn)
+	capsule.Child(action)
 
 	dock.Child(row().Gap(6).Items(el.Center).Child(attachBtn, capsule))
 	root.Child(dock)
