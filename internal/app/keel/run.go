@@ -71,6 +71,8 @@ func Run(options Options) error {
 	// Tray creation must happen before Main, outside the UI frame lock.
 	if err := a.installTray(icon); err != nil {
 		a.errorText = "初始化托盘失败：" + err.Error()
+	} else if !installDockReopen(a.trayAction(a.showMainWindow)) {
+		a.errorText = "无法注册 Dock 重开事件，请使用托盘菜单显示主窗口"
 	}
 	instance.setHandler(func(token string) {
 		a.trayAction(func() { a.showMainWindowWithToken(token) })()

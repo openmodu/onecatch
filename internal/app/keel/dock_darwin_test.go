@@ -1,0 +1,47 @@
+//go:build darwin && !ios
+
+package keeldesktop
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/ebitengine/purego/objc"
+)
+
+func TestTrayDockReopen(t *testing.T) {
+	base := objc.GetClass("GioAppDelegate")
+	if base == 0 {
+		t.Fatal("Keel did not register its application delegate")
+	}
+	// A private subclass exercises native dispatch without altering the app.
+	class, err := objc.RegisterClass(fmt.Sprintf("OneCatchDockTest%d", time.Now().UnixNano()), base, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pending []func()
+	a := &app{}
+	a.postUpdate = func(fn func()) { pending = append(pending, fn) }
+	calls := 0
+	if !addDockReopen(class, a.trayAction(func() { calls++ })) {
+		t.Fatal("failed to register Dock callback")
+	}
+	delegate := objc.ID(class).Send(objc.RegisterName("new"))
+	defer delegate.Send(objc.RegisterName("release"))
+	sel := objc.RegisterName("applicationShouldHandleReopen:hasVisibleWindows:")
+	for _, visible := range []uintptr{0, 1} {
+		if got := objc.Send[uintptr](delegate, sel, objc.ID(0), visible); got&1 != visible {
+			t.Fatalf("default handling = %d, visible = %d", got, visible)
+		}
+	}
+	if calls != 0 || len(pending) != 2 {
+		t.Fatal("Dock must marshal both reopen events to the UI thread")
+	}
+	pending[0]()
+	a.closed = true
+	pending[1]()
+	if calls != 1 {
+		t.Fatal("reopen must ignore requests queued before quit")
+	}
+}

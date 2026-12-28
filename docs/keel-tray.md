@@ -12,6 +12,14 @@ Keel v0.2.3 的托盘菜单提供显示、隐藏、新建任务、最近活跃�
 
 退出托盘、应用菜单或自动更新器时调用 `window.Quit()`；不要用 `a.window.Close()` 代替退出，否则启用托盘后会变成关闭窗口并常驻。清理由应用 `OnQuit` 调用幂等的 `app.close`，移除托盘并关闭终端、订阅、上下文和后端。
 
+## macOS Dock 重开
+
+点击红色关闭按钮后，托盘仍在运行。此时点击 Dock 图标会向现有进程发送 AppKit 重开事件，不能依赖第二次启动的单实例通知。Keel v0.6.10 在包初始化时注册 `GioAppDelegate`，在进入主循环时将实例设置为应用代理。OneCatch 在两者之间添加 `applicationShouldHandleReopen:hasVisibleWindows:`，保留原有启动和 URL 回调。升级 Keel 时需复核该类名、注册时机以及上游是否已经实现此方法。
+
+回调通过 `trayAction` 将 `showMainWindow` 排到 UI 队列。主窗口已关闭时复用原界面根节点重新创建窗口，仍存在时将它前置。退出后排队的事件会被忽略。
+
+macOS 专用测试 `TestTrayDockReopen` 用独立代理子类验证原生消息分发、排队和退出保护。实际客户端验收还需在 Mac 上打开有草稿的会话，关闭主窗口，点击 Dock 图标，确认只恢复一个窗口且草稿仍在。再检查托盘隐藏后重开、已有窗口时连续点击 Dock、托盘退出后进程结束。
+
 ## 原生接口边界
 
 托盘回调在 Go goroutine 中串行执行，UI 修改需要进入 `core.Update`，并忽略应用关闭后排队的回调。macOS 的 `tray.New` 要放在 `window.MainWithOptions` 前、UI frame lock 外；持锁创建会有主线程等待风险。
