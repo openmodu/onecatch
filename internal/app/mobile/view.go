@@ -180,6 +180,8 @@ func (a *client) Render(cx *el.Context) el.Element {
 		a.renderCompose(cx, root)
 	case conversation:
 		a.renderConversation(cx, root)
+	case usage:
+		a.renderUsage(cx, root)
 	}
 	if a.composePicker != composePickerNone {
 		root.Child(a.renderComposePickerSheet(cx))
@@ -770,7 +772,7 @@ func (a *client) orderedProjects() []worker.WorkspaceMapping {
 }
 
 func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
-	switcher := row().Gap(7).MinH(el.Dp(36)).Px(12).Rounded(18).
+	switcher := row().Gap(6).MinH(el.Dp(36)).Px(11).MaxW(el.Dp(156)).Rounded(18).
 		Bg(ui.surface).Border(1, ui.seam).Name("切换电脑").
 		Active(func(s *el.Style) { s.Bg(ui.subtle) }).
 		OnClick(func() { a.navigate(pairing) }).
@@ -780,9 +782,10 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 			assets.Lucide(cx, "chevron-down", 14, ui.muted),
 		)
 
-	topBar := row().Gap(8).Px(16).Pt(12).Pb(8).NoShrink().Bg(ui.canvas).Child(
+	topBar := row().Gap(7).Px(16).Pt(12).Pb(8).NoShrink().Bg(ui.canvas).Child(
 		el.Text("会话").TextSize(headingSize).Bold().TextColor(ui.ink).Grow(),
 		switcher,
+		subtleIconButton(cx, "chart-no-axes-column", "用量", a.openUsage),
 		subtleIconButton(cx, "sun-moon", "切换深浅外观", a.toggleTheme),
 		spinningIconButton(cx, "refresh-cw", "刷新", a.busy, a.refresh),
 	)

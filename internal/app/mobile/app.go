@@ -23,6 +23,7 @@ import (
 	"github.com/openmodu/onecatch/internal/platform/landiscovery"
 	"github.com/openmodu/onecatch/internal/service/mobile"
 	"github.com/openmodu/onecatch/internal/service/worker"
+	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
 
 type screen int
@@ -32,6 +33,7 @@ const (
 	inbox
 	compose
 	conversation
+	usage
 )
 
 type runMenuMode int
@@ -119,6 +121,14 @@ type client struct {
 	pendingImages           []pendingImage
 	remoteImages            map[string]*remoteImageState
 	imagePreview            imagePreviewState
+	usageItems              []agentrun.AccountUsage
+	usageFilter             string
+	usageRangeDays          int
+	usageSelectedDay        string
+	usageLoading            bool
+	usageLoadedFor          string
+	usageErr                string
+	usageReqGen             uint64
 	scroll                  *kit.MessageScrollerView
 	poll                    *time.Timer
 	pollFailures            int
@@ -174,7 +184,7 @@ type mobileRoot struct {
 
 func (m *mobileRoot) Layout(gtx core.C) core.D {
 	a := m.client
-	if a.inputMenu.open || a.imagePreview.open || a.composePicker != composePickerNone || a.queuedEdit.open || a.runMenu.open || a.selection.active || a.page == conversation || a.page == compose || a.page == pairing && a.device.ID != "" {
+	if a.inputMenu.open || a.imagePreview.open || a.composePicker != composePickerNone || a.queuedEdit.open || a.runMenu.open || a.selection.active || a.page == conversation || a.page == compose || a.page == usage || a.page == pairing && a.device.ID != "" {
 		if ev, ok := gtx.Event(key.Filter{Name: key.NameBack}); ok {
 			if k, ok := ev.(key.Event); ok && k.State == key.Press {
 				core.Call(gtx, func() {
@@ -208,6 +218,8 @@ func (m *mobileRoot) Layout(gtx core.C) core.D {
 					}
 					if a.page == conversation {
 						a.back()
+					} else if a.page == usage {
+						a.navigate(inbox)
 					} else if !a.busy {
 						a.navigate(inbox)
 					}
@@ -354,11 +366,56 @@ func (a *client) selectHost(device worker.Info) {
 	a.navigate(inbox)
 	a.device = device
 	a.host = mobile.HostSnapshot{}
+	a.usageItems = nil
+	a.usageFilter = ""
+	a.usageSelectedDay = ""
+	a.usageLoadedFor = ""
+	a.usageErr = ""
+	a.usageLoading = false
+	a.usageReqGen++
 	if device.ID != "" && a.prefs.LastDeviceID != device.ID {
 		a.prefs.LastDeviceID = device.ID
 		a.savePrefs()
 	}
 	a.refresh()
+}
+
+func (a *client) openUsage() {
+	a.navigate(usage)
+	if a.usageRangeDays != 30 {
+		a.usageRangeDays = 14
+	}
+	if a.usageLoadedFor != a.device.ID || len(a.usageItems) == 0 {
+		a.loadUsage(false)
+	}
+}
+
+func (a *client) loadUsage(refresh bool) {
+	if a.usageLoading || a.service == nil || a.device.ID == "" {
+		return
+	}
+	a.usageReqGen++
+	gen := a.usageReqGen
+	workerID := a.device.ID
+	a.usageLoading = true
+	a.usageErr = ""
+	go func() {
+		items, err := a.service.AccountUsage(workerID, refresh)
+		core.UpdateIf(func() bool {
+			if a.usageReqGen != gen || a.device.ID != workerID {
+				return false
+			}
+			a.usageLoading = false
+			if err != nil {
+				a.usageErr = "获取用量失败，请检查电脑连接后重试"
+				return true
+			}
+			a.usageItems = items
+			a.usageLoadedFor = workerID
+			a.usageErr = ""
+			return true
+		})
+	}()
 }
 
 func (a *client) refresh() {

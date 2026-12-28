@@ -158,4 +158,82 @@ func TestPreview(t *testing.T) {
 	applyTheme(false)
 	a.dark = false
 	shot(conversation, "chat_agy_steps")
+
+	// Render the mobile Usage screen in both light and dark modes with realistic
+	// multi-provider rate limits, daily series, and token breakdowns.
+	now := time.Now()
+	var codexDays, claudeDays []agentrun.AccountDailyUsage
+	pattern := []int64{420_000, 1_850_000, 0, 2_400_000, 3_650_000, 1_120_000, 4_820_000, 2_100_000, 950_000, 3_900_000, 5_400_000, 2_760_000, 4_120_000, 1_980_000}
+	for i := 0; i < 90; i++ {
+		d := now.AddDate(0, 0, -(89 - i)).Format("2006-01-02")
+		v := pattern[i%len(pattern)]
+		if i%11 == 0 {
+			v = 0
+		}
+		if v > 0 {
+			codexDays = append(codexDays, agentrun.AccountDailyUsage{
+				StartDate: d,
+				Tokens:    v,
+				Breakdown: &agentrun.AccountTokenBreakdown{
+					Input:     v * 52 / 100,
+					Output:    v * 18 / 100,
+					CacheRead: v * 30 / 100,
+				},
+			})
+			if i%2 == 0 {
+				claudeDays = append(claudeDays, agentrun.AccountDailyUsage{
+					StartDate: d,
+					Tokens:    v * 45 / 100,
+				})
+			}
+		}
+	}
+	lifeCodex := int64(184_200_000)
+	lifeClaude := int64(68_900_000)
+	a.usageItems = []agentrun.AccountUsage{
+		{
+			Runtime:   "codex",
+			Scope:     agentrun.AccountUsageScopeAccount,
+			Source:    "Codex App Server",
+			FetchedAt: now,
+			RateLimits: []agentrun.AccountRateLimit{{
+				ID:       "codex",
+				PlanType: "Pro",
+				Primary:  &agentrun.AccountRateLimitWindow{UsedPercent: 38, WindowDurationMins: 300, ResetsAt: now.Add(2*time.Hour + 24*time.Minute).Unix()},
+				Secondary: &agentrun.AccountRateLimitWindow{UsedPercent: 78, WindowDurationMins: 10080, ResetsAt: now.Add(2*24*time.Hour + 6*time.Hour).Unix()},
+			}},
+			DailyUsage: codexDays,
+			Summary:    agentrun.AccountUsageSummary{LifetimeTokens: &lifeCodex},
+		},
+		{
+			Runtime:   "claude",
+			Scope:     agentrun.AccountUsageScopeMixed,
+			Source:    "Claude Code",
+			FetchedAt: now,
+			RateLimits: []agentrun.AccountRateLimit{{
+				ID:       "claude",
+				PlanType: "Max",
+				Primary:  &agentrun.AccountRateLimitWindow{UsedPercent: 92, WindowDurationMins: 300, ResetsAt: now.Add(48 * time.Minute).Unix()},
+				Secondary: &agentrun.AccountRateLimitWindow{UsedPercent: 46, WindowDurationMins: 10080, ResetsAt: now.Add(4 * 24 * time.Hour).Unix()},
+			}},
+			DailyUsage: claudeDays,
+			Summary:    agentrun.AccountUsageSummary{LifetimeTokens: &lifeClaude},
+		},
+	}
+	a.usageLoadedFor = a.device.ID
+	a.usageRangeDays = 14
+	a.usageFilter = ""
+	a.usageSelectedDay = ""
+	applyTheme(false)
+	a.dark = false
+	shot(usage, "usage")
+	if err := window.Screenshot(el.Root(a), 390, 1360, filepath.Join(dir, "usage_full.png")); err != nil {
+		t.Fatal(err)
+	}
+	applyTheme(true)
+	a.dark = true
+	shot(usage, "usage_dark")
+	if err := window.Screenshot(el.Root(a), 390, 1360, filepath.Join(dir, "usage_full_dark.png")); err != nil {
+		t.Fatal(err)
+	}
 }
