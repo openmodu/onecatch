@@ -386,3 +386,11 @@ go vet ./internal/repo/workflows ./internal/usecase/workflows ./internal/service
 队列操作现在区分活动执行与中断恢复。活动时继续使用“调整方向”。未接管的 running 或因 interrupted 暂停时显示“恢复并发送”。对前者，服务在更改消息优先级前通过 `recoverBeforeSend` 检查同一执行的失效锁，并在恢复时重新取得工作目录锁。没有锁不能证明进程已退出。读取历史或打开队列不会自动发送消息。
 
 `TestSteerInstructionAfterDesktopCrash` 修复前复现原始报错，修复后检查活锁拒绝、失败不记录成功事件，以及恢复后仅选中消息进入本轮，另两条仍在队列。`TestPendingInstructionDeleteThroughNativeControlKeepsDraft` 覆盖离屏按钮状态。实际任务已单独备份并恢复到暂停，队列文件与备份逐字节一致。未在安装客户端发送真实队列消息。
+
+## 手机续发文字后桌面会话缺少用户消息（2026-12-28）
+
+用户反馈手机发出的文字要退出桌面会话再进入才显示。已打开的窗口通过 `runstate.View.Instructions` 更新用户消息，重新打开则由 `GetRunDetail` 额外读取工作流事件。旧的 `hostedRuns.Start` 在续发纯文字时直接调用 `ResumeRunConfigured`，正文只进入 `run.resumed` 事件，实时推送里没有这条消息。
+
+手机续发文字与附件现在统一走 `SubmitRunMessage`。空闲时写入 ready，领取后同一 ID 变为 applied，运行中仍按队列规则处理。保留历史 `run.resumed` 的读取逻辑。无需增加轮询或重新加载对话。
+
+`TestHostedRunsShareDesktopExecutionAndSurvivePhoneDisconnect` 在模拟引擎仍阻塞时检查桌面推送，修复前失败，修复后通过，并检查重新读历史时正文只出现一次。`TestDirectInstructionIsVisibleBeforeDispatchClaimsIt` 覆盖桌面正文从 ready 到 applied 的去重。以上是自动化测试，尚未进行已安装客户端的手机和桌面联调。

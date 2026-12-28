@@ -345,20 +345,16 @@ func (h *hostedRuns) Start(ctx context.Context, input worker.SharedRunInput) (wo
 			return worker.SharedRun{}, coded("run_not_found", "conversation has no run")
 		}
 		sort.Slice(runs, func(i, j int) bool { return runs[i].StartedAt.After(runs[j].StartedAt) })
-		if len(attachmentPaths) > 0 {
-			if _, err := h.app.SubmitRunMessage(ctx, runs[0].ID, RunMessageInput{
-				Resume:          ResumeRunInput{Instruction: input.Prompt, Harness: input.Runtime, Model: input.Model, ReasoningEffort: input.ReasoningEffort, ServiceTier: input.ServiceTier},
-				AttachmentPaths: attachmentPaths,
-			}); err != nil {
-				return worker.SharedRun{}, err
-			}
-			return h.Get(ctx, runs[0].ID, worker.TranscriptWindow{})
-		}
-		run, err := h.app.ResumeRunConfigured(ctx, runs[0].ID, ResumeRunInput{Instruction: input.Prompt, Harness: input.Runtime, Model: input.Model, ReasoningEffort: input.ReasoningEffort, ServiceTier: input.ServiceTier})
-		if err != nil {
+		// Open desktop conversations receive instructions via run-state pushes.
+		// A text-only ResumeRunConfigured would put the prompt only in history.
+		runID := runs[0].ID
+		if _, err := h.app.SubmitRunMessage(ctx, runID, RunMessageInput{
+			Resume:          ResumeRunInput{Instruction: input.Prompt, Harness: input.Runtime, Model: input.Model, ReasoningEffort: input.ReasoningEffort, ServiceTier: input.ServiceTier},
+			AttachmentPaths: attachmentPaths,
+		}); err != nil {
 			return worker.SharedRun{}, err
 		}
-		return h.Get(ctx, run.ID, worker.TranscriptWindow{})
+		return h.Get(ctx, runID, worker.TranscriptWindow{})
 	}
 	input.WorktreeMode = strings.TrimSpace(input.WorktreeMode)
 	input.WorktreeID = strings.TrimSpace(input.WorktreeID)

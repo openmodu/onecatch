@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
 	"github.com/openmodu/onecatch/internal/service/mobile"
 	"github.com/openmodu/onecatch/internal/service/worker"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
@@ -22,6 +23,8 @@ func TestHostedRunsShareDesktopExecutionAndSurvivePhoneDisconnect(t *testing.T) 
 	ctx := context.Background()
 	engine := &fifoEngine{started: make(chan agentrun.Request, 4), release: make(chan struct{}, 4)}
 	app, _ := newLocalTestApp(t, engine)
+	hub := newRecordingRunStateHub(app)
+	defer hub.Close()
 	// Runtime availability uses an installed, inert executable; execution below
 	// is driven by fifoEngine, never by a real model or account.
 	binary, err := exec.LookPath("go")
@@ -105,6 +108,29 @@ func TestHostedRunsShareDesktopExecutionAndSurvivePhoneDisconnect(t *testing.T) 
 	if request.ResumeSessionID != "session_fifo" {
 		t.Fatalf("session = %q", request.ResumeSessionID)
 	}
+	// The open desktop consumes run-state pushes without reloading history.
+	// Keep the engine blocked so a completion refresh cannot mask a missing push.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		visible := false
+		for _, v := range hub.snapshot() {
+			if v.RunID != resumed.ID || !v.Active {
+				continue
+			}
+			for _, msg := range v.Instructions {
+				if msg.Content == "continue here" && (msg.Status == domainworkflows.InstructionReady || msg.Status == domainworkflows.InstructionApplied) {
+					visible = true
+				}
+			}
+		}
+		if visible {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("phone continuation missing from live desktop state")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if err := restarted.InterruptRun(ctx, resumed.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -113,14 +139,14 @@ func TestHostedRunsShareDesktopExecutionAndSurvivePhoneDisconnect(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := false
+	count := 0
 	for _, event := range transcript.Events {
 		if event.Kind == "user_message" && event.Text == "continue here" {
-			found = true
+			count++
 		}
 	}
-	if !found {
-		t.Fatalf("missing shared follow-up: %+v", transcript.Events)
+	if count != 1 {
+		t.Fatalf("want one shared follow-up: %+v", transcript.Events)
 	}
 
 	// Auth applies equally to history and execution.
