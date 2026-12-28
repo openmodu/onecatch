@@ -1063,10 +1063,14 @@ func acpPlanText(entries []acpPlanEntry) string {
 		}
 		mark := "[ ]"
 		switch strings.ToLower(strings.TrimSpace(entry.Status)) {
-		case "completed", "done":
+		case "completed", "done", "complete", "finished":
 			mark = "[x]"
-		case "in_progress":
+		case "in_progress", "in-progress", "running", "active":
 			mark = "[~]"
+		case "failed", "error":
+			mark = "[!]"
+		case "skipped", "cancelled", "canceled":
+			mark = "[-]"
 		}
 		if b.Len() > 0 {
 			b.WriteByte('\n')

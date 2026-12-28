@@ -169,6 +169,10 @@ func (a *client) selectComposeAgent(name string) {
 	a.model = ""
 	a.reasoningEffort = ""
 	a.composePicker = composePickerNone
+	if name != "" && a.prefs.LastHarness != name {
+		a.prefs.LastHarness = name
+		a.savePrefs()
+	}
 	a.loadComposeOptions()
 }
 
@@ -298,23 +302,50 @@ func (a *client) renderCompose(cx *el.Context, root *el.DivEl) {
 	if compactIME {
 		areaHeight = 132
 	}
+	attachLabel := "添加图片"
+	if len(a.pendingImages) > 0 {
+		attachLabel = fmt.Sprintf("图片 %d/%d", len(a.pendingImages), maxPendingImages)
+	}
+	attachBtn := row().Name("添加图片").Gap(5).Px(9).H(el.Dp(28)).Rounded(14).
+		Bg(ui.subtle).Border(1, ui.seam).
+		Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
+		Child(
+			assets.Lucide(cx, "paperclip", 13, ui.accentInk),
+			el.Text(attachLabel).TextSize(microSize).Medium().TextColor(ui.accentInk),
+		)
+	a.attachReliableTap(cx, "compose-attach", attachBtn, a.busy, a.pickImages)
+	imgStripSlot := el.Div().Pt(4).Hidden(len(a.pendingImages) == 0)
+	if strip := a.renderPendingImagesStrip(cx); strip != nil {
+		imgStripSlot.Child(strip)
+	}
+	taskInput := el.TextArea().
+		ID("task").Name("任务内容").Bind(&a.draft).ReadOnly(a.busy).
+		Placeholder("描述想让 Agent 完成的任务，例如排查 bug、补充测试或修改代码…").
+		TextSize(bodySize).TextColor(ui.ink).
+		H(el.Dp(areaHeight)).P(12).Rounded(12).Bg(ui.canvas).Border(1, ui.border).
+		FocusStyle(func(s *el.Style) { s.BorderColor(ui.accent).Bg(ui.surface) })
+	a.attachInputTouch(cx, taskInput, inputTouchConfig{
+		id:         "task",
+		multiline:  true,
+		readOnly:   a.busy,
+		padLeftDp:  12,
+		padRightDp: 12,
+		padTopDp:   12,
+		fontSizeSp: bodySize,
+	})
 	promptCard := card().ID("compose-prompt").Gap(10).Child(
 		row().Gap(6).Child(
 			sectionLabel("任务内容"),
 			el.Div().Grow(),
-			el.Text(cmp.Or(a.device.Name, "电脑")).TextSize(microSize).TextColor(ui.faint),
+			attachBtn,
 		),
-		el.TextArea().
-			ID("task").Name("任务内容").Bind(&a.draft).ReadOnly(a.busy).
-			Placeholder("描述想让 Agent 完成的任务，例如排查 bug、补充测试或修改代码…").
-			TextSize(bodySize).TextColor(ui.ink).
-			H(el.Dp(areaHeight)).P(12).Rounded(12).Bg(ui.canvas).Border(1, ui.border).
-			FocusStyle(func(s *el.Style) { s.BorderColor(ui.accent).Bg(ui.surface) }),
+		taskInput,
+		imgStripSlot,
 	)
 	form.Child(promptCard)
 	root.Child(form)
 
-	ready := strings.TrimSpace(a.draft) != "" && !a.busy
+	ready := (strings.TrimSpace(a.draft) != "" || len(a.pendingImages) > 0) && !a.busy
 	submitLabel := "开始任务"
 	if a.busy {
 		submitLabel = "正在启动…"
@@ -466,7 +497,7 @@ func (a *client) renderComposePickerSheet(cx *el.Context) el.Element {
 			el.Div().Gap(6).Child(
 				sectionLabel("自定义模型 ID（可选）"),
 				row().Gap(8).Child(
-					styledInput("custom-model", "自定义模型", "例如 gpt-5.4 / claude-sonnet-4-6", &a.customModelDraft, false).
+					a.styledInput(cx, "custom-model", "自定义模型", "例如 gpt-5.4 / claude-sonnet-4-6", &a.customModelDraft, false).
 						Mono().H(el.Dp(44)).Grow().W(el.Dp(0)).OnSubmit(func(string) { applyCustom() }),
 					customBtn,
 				),

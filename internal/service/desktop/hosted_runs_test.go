@@ -591,3 +591,75 @@ func TestPhoneQueuesAFollowUpWhileTheTurnRuns(t *testing.T) {
 		t.Fatal("an empty queued message must be refused")
 	}
 }
+
+func TestHostedRunsImageUploadStartAndQueue(t *testing.T) {
+	ctx := context.Background()
+	engine := &fifoEngine{started: make(chan agentrun.Request, 4), release: make(chan struct{}, 4)}
+	app, _ := newLocalTestApp(t, engine)
+	workspace, err := app.AddWorkspace(ctx, AddWorkspaceInput{Path: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := worker.NewServer("test-host", "Desktop", "secret", nil, app.runtimes, 1)
+	server.SetSharedRuns(&hostedRuns{app: app})
+	mappings, err := app.hostedWorkspaces(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.SetSharedWorkspaces(mappings)
+	server.EnablePairing("PAIR1234", time.Now().Add(time.Minute), true)
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+	phone, err := mobile.NewService(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer phone.Close()
+	info, err := phone.PairWorker(ctx, httpServer.URL, "PAIR1234")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Minimal valid 1x1 PNG.
+	tinyPNG := []byte{
+		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+		0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+		0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+		0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+		0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+		0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+		0x42, 0x60, 0x82,
+	}
+
+	started, err := phone.StartRun(ctx, mobile.StartRunInput{
+		WorkerID:    info.ID,
+		WorkspaceID: workspace.ID,
+		Runtime:     "modu",
+		Images:      []worker.UploadedImage{{Name: "screen.png", MIMEType: "image/png", Data: tinyPNG}},
+	})
+	if err != nil {
+		t.Fatalf("StartRun with image failed: %v", err)
+	}
+	awaitHostedRequest(t, engine)
+	if len(started.Attachments) != 1 {
+		t.Fatalf("started attachments = %+v, want 1", started.Attachments)
+	}
+	gotBytes, mime, err := phone.ReadConversationImage(ctx, started.ID, started.Attachments[0].StoredPath)
+	if err != nil || mime != "image/png" || len(gotBytes) != len(tinyPNG) {
+		t.Fatalf("ReadConversationImage = len %d mime %q err %v", len(gotBytes), mime, err)
+	}
+
+	queued, err := phone.QueueFollowUp(started.ID, "", worker.UploadedImage{Name: "follow.png", MIMEType: "image/png", Data: tinyPNG})
+	if err != nil {
+		t.Fatalf("QueueFollowUp with image failed: %v", err)
+	}
+	if len(queued) != 1 || len(queued[0].Attachments) != 1 {
+		t.Fatalf("queued with image = %+v", queued)
+	}
+	engine.release <- struct{}{}
+	awaitHostedRequest(t, engine)
+	engine.release <- struct{}{}
+	awaitHostedStatus(t, phone, started.ID, "succeeded")
+}

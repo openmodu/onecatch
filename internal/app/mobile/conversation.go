@@ -52,6 +52,7 @@ type message struct {
 	details                      []toolResultEntry
 	tools                        []message
 	steps                        []stepChecklistItem
+	attachments                  []string
 }
 
 func formatPermissionInput(input map[string]any) string {
@@ -72,7 +73,7 @@ func formatPermissionInput(input map[string]any) string {
 
 func normalizeStepStatus(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "done", "completed", "complete", "finished":
+	case "done", "completed", "complete", "finished", "passed", "succeeded", "success":
 		return "done"
 	case "in_progress", "in-progress", "inprogress", "running", "active":
 		return "in_progress"
@@ -255,8 +256,14 @@ func transcript(r mobile.RunView) []message {
 	var out []message
 	if r.EventsOffset > 0 {
 		out = append(out, message{key: "earlier"})
-	} else if r.Prompt != "" {
-		out = append(out, message{key: "prompt", label: "我", body: r.Prompt})
+	} else if r.Prompt != "" || len(r.Attachments) > 0 {
+		var paths []string
+		for _, att := range r.Attachments {
+			if p := strings.TrimSpace(att.StoredPath); p != "" {
+				paths = append(paths, p)
+			}
+		}
+		out = append(out, message{key: "prompt", label: "我", body: r.Prompt, attachments: paths})
 	}
 	resolved := map[string]bool{}
 	for _, e := range r.Events {
@@ -275,7 +282,8 @@ func transcript(r mobile.RunView) []message {
 	var legacyQueue []toolRef
 	stepCallStream := map[string]bool{}
 	pendingLegacyStepResult := false
-	turnStepOwner := -1
+	stepOwnerByScope := map[string]int{}
+	turnSeq := 0
 
 	ensureGroup := func(key string, at time.Time) int {
 		if len(out) == 0 || !isProcessGroup(out[len(out)-1]) {
@@ -284,23 +292,31 @@ func transcript(r mobile.RunView) []message {
 		return len(out) - 1
 	}
 
+	stepScope := func(streamID string) string {
+		if stepID, _, ok := strings.Cut(streamID, ":"); ok && stepID != "" {
+			return "step:" + stepID
+		}
+		return fmt.Sprintf("turn:%d", turnSeq)
+	}
+
 	agent := cmp.Or(string(r.Runtime), "Agent")
 	last := ""
 	for i, e := range r.Events {
 		m := message{
-			key:      strconv.Itoa(i + r.EventsOffset),
-			kind:     e.Kind,
-			body:     e.Text,
-			streamID: e.StreamID,
-			at:       e.At,
-			failed:   e.Failed,
+			key:         strconv.Itoa(i + r.EventsOffset),
+			kind:        e.Kind,
+			body:        e.Text,
+			streamID:    e.StreamID,
+			at:          e.At,
+			failed:      e.Failed,
+			attachments: e.Attachments,
 		}
 		switch e.Kind {
 		case "user_message":
 			m.label = "我"
 			legacyQueue = nil
 			pendingLegacyStepResult = false
-			turnStepOwner = -1
+			turnSeq++
 		case agentrun.KindMessage:
 			m.label = agent
 			m.assistant = true
@@ -348,20 +364,20 @@ func transcript(r mobile.RunView) []message {
 			continue
 		}
 
-		if strings.TrimSpace(m.body) == "" {
+		if strings.TrimSpace(m.body) == "" && len(m.attachments) == 0 {
 			continue
 		}
-		text := strings.TrimSpace(m.body)
 
 		// Checklist events (update_steps / TodoWrite / ACP checklist reasoning)
 		// update the turn's single authoritative step checklist instead of showing raw JSON.
 		if steps, ok := parseStepChecklistEvent(e.Kind, m.body); ok {
 			gIdx := ensureGroup(m.key, m.at)
-			if turnStepOwner >= 0 && turnStepOwner != gIdx && turnStepOwner < len(out) {
-				out[turnStepOwner].steps = nil
+			scope := stepScope(e.StreamID)
+			if prev, exists := stepOwnerByScope[scope]; exists && prev != gIdx && prev < len(out) {
+				out[prev].steps = nil
 			}
 			out[gIdx].steps = steps
-			turnStepOwner = gIdx
+			stepOwnerByScope[scope] = gIdx
 			if e.Kind == agentrun.KindToolUse {
 				if e.StreamID != "" {
 					stepCallStream[e.StreamID] = true
@@ -406,11 +422,8 @@ func transcript(r mobile.RunView) []message {
 			}
 		}
 
-		// Standalone desktop screenshot references are tool artifacts. Load
-		// them only when expanded, together with the adjacent commands.
-		artifact := m.assistant && strings.HasPrefix(text, "![") && strings.Contains(text, "](file://") && strings.HasSuffix(text, ")") && !strings.Contains(text, "\n") && strings.Count(text, ")") == 1
 		switch {
-		case artifact || e.Kind == agentrun.KindToolUse || e.Kind == agentrun.KindToolResult || e.Kind == agentrun.KindFileChange || e.Kind == agentrun.KindReasoning:
+		case e.Kind == agentrun.KindToolUse || e.Kind == agentrun.KindToolResult || e.Kind == agentrun.KindFileChange || e.Kind == agentrun.KindReasoning:
 			gIdx := ensureGroup(m.key, m.at)
 			tIdx := len(out[gIdx].tools)
 			out[gIdx].tools = append(out[gIdx].tools, m)
@@ -433,7 +446,7 @@ func transcript(r mobile.RunView) []message {
 		out = append(out, message{key: "error", label: "错误", body: r.Error})
 	}
 	for _, q := range r.Queued {
-		out = append(out, message{key: "queue-" + q.ID, queueID: q.ID, label: "待发送", body: q.Text})
+		out = append(out, message{key: "queue-" + q.ID, queueID: q.ID, label: "待发送", body: q.Text, attachments: q.Attachments})
 	}
 	// Strip any process group stubs whose steps were moved to a later group in the same turn.
 	cleaned := out[:0]
@@ -446,10 +459,41 @@ func transcript(r mobile.RunView) []message {
 	return cleaned
 }
 
+func messageSignature(m message) string {
+	var b strings.Builder
+	b.WriteString(m.label)
+	b.WriteByte('|')
+	b.WriteString(m.body)
+	b.WriteByte('|')
+	b.WriteString(strconv.Itoa(len(m.tools)))
+	for _, t := range m.tools {
+		b.WriteByte(',')
+		b.WriteString(t.key)
+		b.WriteByte(':')
+		b.WriteString(strconv.Itoa(len(t.details)))
+		if t.settled {
+			b.WriteByte('s')
+		}
+		if t.failed {
+			b.WriteByte('f')
+		}
+	}
+	b.WriteByte('|')
+	for _, s := range m.steps {
+		b.WriteString(s.Status)
+		b.WriteByte(':')
+		b.WriteString(s.Title)
+		b.WriteByte(';')
+	}
+	return b.String()
+}
+
 func (a *client) setMessages() {
 	// Reuse documents across snapshots, including when prepending older history.
 	docs := map[string]*markdown.Doc{}
+	prevSigs := make(map[string]string, len(a.messages))
 	for _, m := range a.messages {
+		prevSigs[m.key] = messageSignature(m)
 		if m.doc != nil {
 			docs[m.key] = m.doc
 		}
@@ -461,6 +505,7 @@ func (a *client) setMessages() {
 	}
 	a.messages = nil
 	var keys []string
+	var changed []string
 	for _, m := range transcript(a.run) {
 		if d := docs[m.key]; m.assistant && d != nil {
 			if d.Source() != m.body {
@@ -480,10 +525,16 @@ func (a *client) setMessages() {
 				m.tools[i].doc = d
 			}
 		}
+		if prev, existed := prevSigs[m.key]; existed && prev != messageSignature(m) {
+			changed = append(changed, m.key)
+		}
 		a.messages = append(a.messages, m)
 		keys = append(keys, m.key)
 	}
 	a.scroll.SetKeys(keys)
+	if len(changed) > 0 {
+		a.scroll.Invalidate(changed...)
+	}
 }
 
 // A model-provided image path belongs to the desktop. Never resolve it
@@ -863,6 +914,9 @@ func (a *client) activeRunSteps() (string, []stepChecklistItem) {
 	}
 	// Only dock steps while the latest turn is actively working (not already
 	// answered by a final assistant message with no active process group after).
+	if !isProcessGroup(a.messages[lastIdx]) {
+		return "", nil
+	}
 	for i := lastIdx; i >= 0; i-- {
 		m := a.messages[i]
 		if m.label == "我" {
@@ -919,7 +973,8 @@ func (a *client) renderStepChecklistRows(cx *el.Context, items []stepChecklistIt
 	return list
 }
 
-func (a *client) renderStepChecklist(cx *el.Context, items []stepChecklistItem) el.Element {
+func (a *client) renderStepChecklist(cx *el.Context, key string, items []stepChecklistItem) el.Element {
+	open := !(a.stepsCollapsed != nil && a.stepsCollapsed[key])
 	done, total, current, failed := stepChecklistProgress(items)
 	badgeColor := ui.muted
 	badgeBg := ui.subtle
@@ -930,28 +985,47 @@ func (a *client) renderStepChecklist(cx *el.Context, items []stepChecklistItem) 
 	} else if current != "" {
 		badgeColor, badgeBg = ui.accentInk, ui.accentSoft
 	}
-	header := row().Gap(7).Px(12).Py(9).Child(
-		assets.Lucide(cx, "list-tree", 14, badgeColor),
-		el.Text("执行步骤").TextSize(subSize).Medium().TextColor(ui.ink).NoShrink(),
-		el.Div().Px(6).Py(1).Rounded(6).Bg(badgeBg).NoShrink().Child(
-			el.Text(fmt.Sprintf("%d/%d", done, total)).Mono().TextSize(microSize).Medium().TextColor(badgeColor).MaxLines(1),
-		),
-	)
+	caret := "chevron-down"
+	if !open {
+		caret = "chevron-right"
+	}
+	headerName := fmt.Sprintf("执行步骤 %d/%d", done, total)
+	header := row().Name(headerName).Gap(7).Px(12).Py(9).
+		Active(func(s *el.Style) { s.Bg(ui.subtle) }).
+		OnClick(func() {
+			if a.stepsCollapsed == nil {
+				a.stepsCollapsed = map[string]bool{}
+			}
+			a.stepsCollapsed[key] = !a.stepsCollapsed[key]
+		}).
+		Child(
+			assets.Lucide(cx, "list-tree", 14, badgeColor),
+			el.Text("执行步骤").TextSize(subSize).Medium().TextColor(ui.ink).NoShrink(),
+			el.Div().Px(6).Py(1).Rounded(6).Bg(badgeBg).NoShrink().Child(
+				el.Text(fmt.Sprintf("%d/%d", done, total)).Mono().TextSize(microSize).Medium().TextColor(badgeColor).MaxLines(1),
+			),
+		)
 	if current != "" {
 		header.Child(el.Text(current).TextSize(captionSize).TextColor(ui.muted).MaxLines(1).Grow().W(el.Dp(0)))
 	} else if done == total && total > 0 && failed == 0 {
 		header.Child(el.Text("已全部完成").TextSize(captionSize).TextColor(ui.muted).MaxLines(1).Grow().W(el.Dp(0)))
+	} else {
+		header.Child(el.Div().Grow().W(el.Dp(0)))
 	}
-	return el.Div().WFull().Rounded(12).Bg(ui.surface).Border(1, ui.seam).
+	header.Child(assets.Lucide(cx, caret, 14, ui.faint))
+
+	card := el.Div().WFull().Rounded(12).Bg(ui.surface).Border(1, ui.seam).
 		Decorate(func(gtx core.C, draw func()) {
 			defer clip.UniformRRect(image.Rectangle{Max: gtx.Constraints.Max}, gtx.Dp(12)).Push(gtx.Ops).Pop()
 			draw()
-		}).
-		Child(
-			header,
+		}).Child(header)
+	if open {
+		card.Child(
 			el.Div().H(el.Dp(1)).WFull().Bg(ui.seam),
 			a.renderStepChecklistRows(cx, items, 0),
 		)
+	}
+	return card
 }
 
 // renderLiveStepsDock pins the currently running turn's AGY/ACP/Claude todo
@@ -996,6 +1070,8 @@ func (a *client) renderLiveStepsDock(cx *el.Context) el.Element {
 		)
 	if current != "" {
 		header.Child(el.Text(current).TextSize(captionSize).TextColor(ui.muted).MaxLines(1).Grow().W(el.Dp(0)))
+	} else if done == total && total > 0 && failed == 0 {
+		header.Child(el.Text("已全部完成").TextSize(captionSize).TextColor(ui.muted).MaxLines(1).Grow().W(el.Dp(0)))
 	} else {
 		header.Child(el.Div().Grow().W(el.Dp(0)))
 	}
@@ -1072,7 +1148,21 @@ func (a *client) renderProcessToolCard(cx *el.Context, items []message, active, 
 			card.Child(el.Div().H(el.Dp(1)).WFull().Bg(ui.seam))
 		}
 		if t.assistant {
-			// Standalone desktop screenshot artifact rendered inside the card.
+			// Standalone desktop screenshot artifact rendered lazily inside the card.
+			if segs := splitMarkdownImages(t.body); len(segs) > 0 {
+				box := el.Div().WFull().P(10).Gap(8)
+				for si, seg := range segs {
+					if seg.isImage {
+						box.Child(a.renderLazyImageCard(cx, seg.src, seg.alt, false))
+						continue
+					}
+					segKey := fmt.Sprintf("%s-seg-%d", t.key, si)
+					doc := a.toolMarkdownDoc("tool-"+segKey, seg.text)
+					box.Child(a.renderMarkdownSelectable(cx, segKey, doc, 8))
+				}
+				card.Child(box)
+				continue
+			}
 			if t.doc == nil {
 				t.doc = a.document(t.body)
 			}
@@ -1193,26 +1283,32 @@ func (a *client) renderProcessGroup(cx *el.Context, m *message, isLast bool) el.
 		trigger,
 		el.Div().Grow().W(el.Dp(0)).H(el.Dp(1)).Bg(ui.seam),
 	)
-	group := el.Div().WFull().Gap(6).Child(header)
+	showInlineSteps := len(m.steps) > 0 && !a.isLiveStepsDocked(key)
+	// Pure step-checklist group: render the default-expanded collapsible card
+	// directly without a redundant collapsed header row above it.
+	if len(m.tools) == 0 && len(m.steps) > 0 {
+		if showInlineSteps {
+			return a.renderStepChecklist(cx, key, m.steps)
+		}
+		return el.Div().Hidden(true)
+	}
+
+	group := el.Div().WFull().Gap(8).Child(header)
+	// Always surface settled 执行步骤 expanded by default even while tool rows stay collapsed.
+	if showInlineSteps {
+		group.Child(a.renderStepChecklist(cx, key, m.steps))
+	}
 	if !open {
 		return group
 	}
 
-	showInlineSteps := len(m.steps) > 0 && !a.isLiveStepsDocked(key)
-	if len(m.tools) == 0 && len(m.steps) > 0 {
-		if showInlineSteps {
-			group.Child(a.renderStepChecklist(cx, m.steps))
-		}
-		return group
-	}
-
-	if sum.thoughts == 0 && !showInlineSteps {
+	if sum.thoughts == 0 {
 		group.Child(a.renderProcessToolCard(cx, m.tools, sum.active, true, true))
 		return group
 	}
 
 	// Desktop-style chronological timeline with a subtle vertical rail when
-	// reasoning prose or step checklists accompany tool calls.
+	// reasoning prose accompanies tool calls.
 	railColor := ui.seam
 	timeline := el.Div().WFull().Gap(8).Pl(12).Pt(2).Pb(4).
 		Decorate(func(gtx core.C, draw func()) {
@@ -1225,9 +1321,6 @@ func (a *client) renderProcessGroup(cx *el.Context, m *message, isLast bool) el.
 				paint.FillShape(gtx.Ops, railColor, clip.Rect(image.Rect(x, top, x+w, bottom)).Op())
 			}
 		})
-	if showInlineSteps {
-		timeline.Child(a.renderStepChecklist(cx, m.steps))
-	}
 	for i := 0; i < len(m.tools); {
 		if m.tools[i].kind == agentrun.KindReasoning {
 			prose := el.Div().WFull().Gap(6).Px(2).Py(2)
@@ -1330,12 +1423,27 @@ func (a *client) row(cx *el.Context, i int) el.Element {
 	}
 
 	if m.assistant {
-		if m.doc == nil {
-			m.doc = a.document(m.body)
-		}
 		// Match desktop OneCatch: clean full-width Markdown prose with 14dp
-		// block rhythm directly on the canvas and true in-place selection.
-		body := el.Div().WFull().Px(2).Child(a.renderMarkdownSelectable(cx, m.key, m.doc, 14))
+		// block rhythm directly on the canvas, true in-place selection, and
+		// on-demand lazy-loaded remote images when the reply embeds images.
+		var body *el.DivEl
+		if segs := splitMarkdownImages(m.body); len(segs) > 0 {
+			body = el.Div().WFull().Px(2).Gap(10)
+			for si, seg := range segs {
+				if seg.isImage {
+					body.Child(a.renderLazyImageCard(cx, seg.src, seg.alt, false))
+					continue
+				}
+				segKey := fmt.Sprintf("%s-seg-%d", m.key, si)
+				doc := a.toolMarkdownDoc("msg-"+segKey, seg.text)
+				body.Child(a.renderMarkdownSelectable(cx, segKey, doc, 14))
+			}
+		} else {
+			if m.doc == nil {
+				m.doc = a.document(m.body)
+			}
+			body = el.Div().WFull().Px(2).Child(a.renderMarkdownSelectable(cx, m.key, m.doc, 14))
+		}
 		if i > 0 && a.messages[i-1].label == "我" {
 			body.Pt(8)
 		}
@@ -1346,42 +1454,54 @@ func (a *client) row(cx *el.Context, i int) el.Element {
 	case "我":
 		key := m.key
 		bodyText := cleanDisplayText(m.body)
+		attGrid := a.renderMessageAttachments(cx, m.attachments, true)
 		wrap := el.Div().Pl(48).Items(el.End)
 		if i > 0 && a.messages[i-1].label != "我" {
 			wrap.Pt(10)
 		}
 		if a.selection.active && a.selection.key == key {
-			return wrap.Child(
-				el.Div().Px(16).Py(11).
-					RoundedCorners(18, 6, 18, 18).
-					Bg(ui.bubbleBg).Border(1, ui.bubbleBorder).Shadow(theme.ElevationSm).
-					Child(a.selection.widget(cx)),
+			selBubble := el.Div().Px(16).Py(11).Gap(8).
+				RoundedCorners(18, 6, 18, 18).
+				Bg(ui.bubbleBg).Border(1, ui.bubbleBorder).Shadow(theme.ElevationSm)
+			if attGrid != nil {
+				selBubble.Child(attGrid)
+			}
+			selBubble.Child(a.selection.widget(cx))
+			return wrap.Child(selBubble)
+		}
+		bubble := el.Div().Px(16).Py(11).Gap(8).
+			RoundedCorners(18, 6, 18, 18).
+			Bg(ui.bubbleBg).Border(1, ui.bubbleBorder).Shadow(theme.ElevationSm)
+		if attGrid != nil {
+			bubble.Child(attGrid)
+		}
+		if bodyText != "" {
+			bubble.Child(
+				el.Div().Decorate(a.longPress(cx, "msg-"+key, func(localPos, rootPos f32.Point) {
+					a.selection.startAtStyled(key, bodyText, ui.bubbleInk, ui.bubbleSelBg, ui.bubbleHandle, bodySize, localPos, true)
+					a.selection.beginLongPressSweep(localPos, rootPos)
+				})).Child(el.Text(bodyText).TextSize(bodySize).TextColor(ui.bubbleInk).LineHeight(1.48)),
 			)
 		}
-		bubble := el.Div().Px(16).Py(11).
-			RoundedCorners(18, 6, 18, 18).
-			Bg(ui.bubbleBg).Border(1, ui.bubbleBorder).Shadow(theme.ElevationSm).
-			Decorate(a.longPress(cx, "msg-"+key, func(localPos, rootPos f32.Point) {
-				a.selection.startAtStyled(key, bodyText, ui.bubbleInk, ui.bubbleSelBg, ui.bubbleHandle, bodySize, localPos, true)
-				a.selection.beginLongPressSweep(localPos, rootPos)
-			})).
-			Child(el.Text(bodyText).TextSize(bodySize).TextColor(ui.bubbleInk).LineHeight(1.48))
 		return wrap.Child(bubble)
 
 	case "待发送":
 		key := m.key
 		queueID := m.queueID
 		bodyText := cleanDisplayText(m.body)
+		attGrid := a.renderMessageAttachments(cx, m.attachments, false)
 		if a.selection.active && a.selection.key == key {
-			return el.Div().Pl(36).Items(el.End).Child(
-				el.Div().Px(14).Py(11).Rounded(14).Bg(ui.surface).Border(1, ui.seam).Gap(7).Child(
-					row().MinH(el.Dp(24)).Gap(6).Child(
-						assets.Lucide(cx, "clock", 13, ui.muted),
-						el.Text("待发送").TextSize(microSize).Medium().TextColor(ui.muted).Grow(),
-					),
-					a.selection.widget(cx),
+			selCard := el.Div().Px(14).Py(11).Rounded(14).Bg(ui.surface).Border(1, ui.seam).Gap(7).Child(
+				row().MinH(el.Dp(24)).Gap(6).Child(
+					assets.Lucide(cx, "clock", 13, ui.muted),
+					el.Text("待发送").TextSize(microSize).Medium().TextColor(ui.muted).Grow(),
 				),
 			)
+			if attGrid != nil {
+				selCard.Child(attGrid)
+			}
+			selCard.Child(a.selection.widget(cx))
+			return el.Div().Pl(36).Items(el.End).Child(selCard)
 		}
 		editBtn := row().Name("编辑待发送消息").Gap(4).Px(7).H(el.Dp(24)).Rounded(8).
 			Bg(ui.subtle).
@@ -1402,6 +1522,12 @@ func (a *client) row(cx *el.Context, i int) el.Element {
 					el.Text("待发送").TextSize(microSize).Medium().TextColor(ui.muted).Grow(),
 					editBtn,
 				),
+			)
+		if attGrid != nil {
+			qCard.Child(attGrid)
+		}
+		if bodyText != "" {
+			qCard.Child(
 				el.Div().
 					Active(func(s *el.Style) { s.Bg(ui.subtle) }).
 					OnClick(func() {
@@ -1415,6 +1541,7 @@ func (a *client) row(cx *el.Context, i int) el.Element {
 					})).
 					Child(el.Text(bodyText).TextSize(bodySize).TextColor(ui.ink).LineHeight(1.45)),
 			)
+		}
 		return el.Div().Pl(36).Items(el.End).Child(qCard)
 
 	case "请求授权":
@@ -1483,26 +1610,110 @@ func (a *client) row(cx *el.Context, i int) el.Element {
 	)
 }
 
+func (a *client) renderSessionMetaStrip(cx *el.Context, hidden bool) el.Element {
+	branch := strings.TrimSpace(a.run.Branch)
+	isWorktree := false
+	wtLabel := ""
+	if a.run.Worktree != nil {
+		wt := a.run.Worktree
+		if branch == "" {
+			branch = strings.TrimSpace(wt.Branch)
+		}
+		if !wt.Main {
+			isWorktree = true
+			wtLabel = cmp.Or(branch, filepath.Base(wt.Root))
+		}
+	}
+	primaryText := branch
+	iconName := "git-branch"
+	iconClr := ui.muted
+	if isWorktree {
+		primaryText = wtLabel
+		iconName = "git-fork"
+		iconClr = ui.accentInk
+	}
+
+	var rightTags []string
+	if isWorktree {
+		rightTags = append(rightTags, "Worktree")
+	}
+	if m := strings.TrimSpace(a.run.Model); m != "" {
+		rightTags = append(rightTags, m)
+	}
+	if e := strings.TrimSpace(a.run.ReasoningEffort); e != "" {
+		rightTags = append(rightTags, "思考·"+effortDisplayLabel(e))
+	}
+
+	hasMeta := primaryText != "" || len(rightTags) > 0
+	slot := el.Div().NoShrink().Hidden(hidden || !hasMeta)
+	if !hasMeta {
+		return slot
+	}
+
+	var a11yParts []string
+	if primaryText != "" {
+		a11yParts = append(a11yParts, primaryText)
+	}
+	a11yParts = append(a11yParts, rightTags...)
+	bar := row().Name(strings.Join(a11yParts, " · ")).Gap(7).Px(16).Py(6).MinH(el.Dp(32)).Bg(ui.surface).
+		Active(func(s *el.Style) { s.Bg(ui.subtle) }).
+		OnClick(func() { a.openRunMenu(a.run, true) })
+
+	if primaryText != "" {
+		bar.Child(
+			assets.Lucide(cx, iconName, 13, iconClr),
+			el.Text(primaryText).Mono().TextSize(microSize).TextColor(ui.ink).MaxLines(1).Grow().W(el.Dp(0)),
+		)
+	} else {
+		bar.Child(
+			assets.Lucide(cx, "sparkles", 13, ui.muted),
+			el.Text(strings.Join(rightTags, " · ")).TextSize(microSize).TextColor(ui.muted).MaxLines(1).Grow().W(el.Dp(0)),
+		)
+		rightTags = nil
+	}
+
+	if len(rightTags) > 0 {
+		tagClr := ui.muted
+		if isWorktree && len(rightTags) == 1 {
+			tagClr = ui.accentInk
+		}
+		bar.Child(el.Text(strings.Join(rightTags, " · ")).TextSize(microSize).Medium().TextColor(tagClr).MaxLines(1).NoShrink())
+	}
+	bar.Child(assets.Lucide(cx, "chevron-right", 13, ui.faint))
+
+	return slot.Child(rule(), bar)
+}
+
 func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
+	_, vh := cx.ViewportSize()
+	compactIME := vh > 0 && vh < 560
+
 	statusLabel, statusFg, _ := statusMeta(a.run.Status)
 	metaLine := row().Gap(6).Child(
 		el.Div().W(el.Dp(7)).H(el.Dp(7)).NoShrink().Rounded(4).Bg(statusFg),
 		el.Text(statusLabel).TextSize(captionSize).Medium().TextColor(statusFg),
 		el.Text("· "+agentName(string(a.run.Runtime))+" · "+a.projectName(a.run.WorkspaceID)).Grow().W(el.Dp(0)).MaxLines(1).TextSize(captionSize).TextColor(ui.muted),
 	)
-	bar := row().Gap(10).Px(14).Pt(10).Pb(10).NoShrink().Bg(ui.canvas).Child(
-		subtleIconButton(cx, "chevron-left", "返回", a.back),
-		el.Div().Grow().W(el.Dp(0)).Gap(3).Child(
+	titleCol := el.Div().Grow().W(el.Dp(0)).Gap(3).
+		OnClick(func() {
+			if !a.busy {
+				a.openRunMenu(a.run, true)
+			}
+		}).
+		Child(
 			el.Text(title(a.run)).Bold().MaxLines(1).TextSize(taskTitleSize).TextColor(ui.ink),
 			metaLine,
-		),
+		)
+	bar := row().Gap(10).Px(14).Pt(10).Pb(8).NoShrink().Bg(ui.canvas).Child(
+		subtleIconButton(cx, "chevron-left", "返回", a.back),
+		titleCol,
 	)
 	if a.busy {
 		bar.Child(spinningIconButton(cx, "loader-circle", "同步中", true, nil))
 	} else {
 		bar.Child(subtleIconButton(cx, "ellipsis", "会话操作", func() { a.openRunMenu(a.run, true) }))
 	}
-	root.Child(bar, rule())
+	root.Child(bar, a.renderSessionMetaStrip(cx, compactIME), rule())
 
 	errSlot := el.Div().NoShrink().Px(16).Pt(10).Hidden(a.problem == "")
 	if a.problem != "" {
@@ -1574,18 +1785,51 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 		hint = "追加指令…"
 	}
 
-	dock := el.Div().NoShrink().Bg(ui.canvas).Px(12).Pt(6).Pb(12)
-	capsule := row().Gap(6).Pl(14).Pr(6).Py(5).Rounded(24).
+	dock := el.Div().NoShrink().Bg(ui.canvas).Px(12).Pt(6).Pb(12).Gap(8)
+	// Permanent sibling slot above the input capsule so adding/removing image
+	// thumbnails never shifts Keel's state key on the focused reply TextArea.
+	imgStripSlot := el.Div().Px(4).Pt(2).Hidden(len(a.pendingImages) == 0)
+	if strip := a.renderPendingImagesStrip(cx); strip != nil {
+		imgStripSlot.Child(strip)
+	}
+	dock.Child(imgStripSlot)
+
+	capsule := row().Gap(4).Pl(6).Pr(6).Py(5).Rounded(24).
 		Bg(ui.surface).Border(1, ui.border).Shadow(theme.ElevationSm).Items(el.Center)
 
+	attachIconColor := ui.muted
+	attachBg := transparent()
+	if len(a.pendingImages) > 0 {
+		attachIconColor = ui.accentInk
+		attachBg = ui.accentSoft
+	}
+	attachBtn := el.Div().W(el.Dp(36)).H(el.Dp(36)).NoShrink().Rounded(18).Center().
+		Bg(attachBg).Name("添加图片").
+		Active(func(s *el.Style) { s.Bg(ui.subtle) }).
+		Child(assets.Lucide(cx, "paperclip", 18, attachIconColor))
+	a.attachReliableTap(cx, "attach-"+a.run.ID, attachBtn, a.busy, a.pickImages)
+	capsule.Child(attachBtn)
+
+	// Keep left padding >= 8dp so Keel's empty-field caret (drawn 2..3.5dp
+	// left of inner.Min.X beside placeholder text) is never clipped away.
+	replyID := "reply-" + a.run.ID
 	input := el.TextArea().
-		ID("reply-"+a.run.ID).Name("追加指令").Bind(&a.draft).
+		ID(replyID).Name("追加指令").Bind(&a.draft).
 		Placeholder(hint).ReadOnly(a.busy).AutoGrow(1, 3).
 		TextSize(bodySize).TextColor(ui.ink).
-		MinH(el.Dp(36)).Px(0).Py(7).
+		MinH(el.Dp(36)).Pl(8).Pr(4).Py(7).
 		Bg(transparent()).Border(0, transparent()).
 		FocusStyle(func(s *el.Style) { s.Bg(transparent()).BorderColor(transparent()) }).
 		Grow().W(el.Dp(0))
+	a.attachInputTouch(cx, input, inputTouchConfig{
+		id:         replyID,
+		multiline:  true,
+		readOnly:   a.busy,
+		padLeftDp:  8,
+		padRightDp: 4,
+		padTopDp:   7,
+		fontSizeSp: bodySize,
+	})
 	capsule.Child(input)
 
 	if a.run.Status == "running" {
@@ -1597,7 +1841,7 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 		capsule.Child(stopBtn)
 	}
 
-	hasDraft := strings.TrimSpace(a.draft) != "" && !a.busy
+	hasDraft := (strings.TrimSpace(a.draft) != "" || len(a.pendingImages) > 0) && !a.busy
 	sendBg, sendFg := ui.accent, ui.onAccent
 	if !hasDraft {
 		sendBg, sendFg = ui.subtle, ui.faint

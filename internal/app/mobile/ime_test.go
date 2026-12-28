@@ -2,11 +2,15 @@ package mobile
 
 import (
 	"image"
+	"io"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/dyike/keel/gio/f32"
 	"github.com/dyike/keel/gio/io/input"
 	"github.com/dyike/keel/gio/io/pointer"
+	"github.com/dyike/keel/gio/io/transfer"
 	"github.com/dyike/keel/gio/layout"
 	"github.com/dyike/keel/gio/op"
 	"github.com/dyike/keel/gio/unit"
@@ -160,5 +164,220 @@ func TestSingleTapSendSurvivesKeyboardCloseShift(t *testing.T) {
 	frame(812)
 	if fired != 1 {
 		t.Fatalf("expected 1-tap send to fire once after IME shift, got fired=%d", fired)
+	}
+}
+
+func TestInputLongPressKeepsKeyboardOpenAndOpensActionMenu(t *testing.T) {
+	a := &client{
+		page:   conversation,
+		device: worker.Info{ID: "mac", Name: "MacBook Pro"},
+		draft:  "hello world 测试文本",
+		run:    mobile.RunView{ID: "r1", Title: "Test", Status: "succeeded", Runtime: "codex", WorkspaceID: "p1", Prompt: "hi"},
+	}
+	a.scroll = kit.MessageScroller(nil, 92, a.row)
+	a.setMessages()
+
+	root := el.Root(a)
+	var router input.Router
+	var ops op.Ops
+	now := time.Unix(1000, 0)
+	frame := func(h int) input.TextInputState {
+		ops.Reset()
+		gtx := layout.Context{
+			Ops:         &ops,
+			Source:      router.Source(),
+			Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+			Constraints: layout.Exact(image.Pt(390, h)),
+			Now:         now,
+		}
+		root.Layout(gtx)
+		router.Frame(gtx.Ops)
+		return router.TextInputState()
+	}
+
+	frame(812)
+	tapPos, ok := findSemanticTextboxCenter(&router, "追加指令")
+	if !ok {
+		t.Fatal("reply textbox not found")
+	}
+	// Tap once to focus & open IME.
+	router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Touch, PointerID: 1, Position: tapPos})
+	frame(812)
+	router.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Touch, PointerID: 1, Position: tapPos})
+	if st := frame(812); st != input.TextInputOpen {
+		t.Fatalf("expected TextInputOpen on tap, got %v", st)
+	}
+
+	// Viewport shrinks for soft keyboard; locate updated textbox position.
+	frame(440)
+	holdPos, ok := findSemanticTextboxCenter(&router, "追加指令")
+	if !ok {
+		t.Fatal("reply textbox not found when IME open")
+	}
+
+	// Press and hold inside the focused input: keyboard must NEVER close!
+	router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Touch, PointerID: 2, Position: holdPos})
+	if st := frame(440); st == input.TextInputClose {
+		t.Fatal("touch press inside focused input closed the soft keyboard")
+	}
+	now = now.Add(350 * time.Millisecond)
+	if st := frame(440); st == input.TextInputClose {
+		t.Fatal("long press hold inside focused input closed the soft keyboard")
+	}
+	if !a.inputScrub.active {
+		t.Fatal("expected caret scrub indicator active while holding")
+	}
+
+	// Lift finger without dragging: floating Paste / Select All menu opens and keyboard stays open.
+	router.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Touch, PointerID: 2, Position: holdPos})
+	if st := frame(440); st == input.TextInputClose {
+		t.Fatal("lifting after long press closed the soft keyboard")
+	}
+	if !a.inputMenu.open {
+		t.Fatal("expected floating input action menu to open after stationary long press")
+	}
+	frame(440)
+	if _, ok := findSemanticTextboxCenter(&router, "粘贴"); !ok {
+		t.Fatal("expected 粘贴 button in floating input menu")
+	}
+	selAllPos, ok := findSemanticTextboxCenter(&router, "全选")
+	if !ok {
+		t.Fatal("expected 全选 button in floating input menu")
+	}
+
+	// Tapping 全选 after a realistic human delay (> 250ms) must NOT self-dismiss
+	// the floating menu on pointer.Press; it keeps keyboard open and reveals 复制/剪切.
+	now = now.Add(1500 * time.Millisecond)
+	router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Touch, PointerID: 3, Position: selAllPos})
+	if st := frame(440); st == input.TextInputClose {
+		t.Fatal("pressing 全选 on floating menu closed the soft keyboard")
+	}
+	if !a.inputMenu.open {
+		t.Fatal("floating input menu self-dismissed on pointer.Press before Release")
+	}
+	now = now.Add(60 * time.Millisecond)
+	router.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Touch, PointerID: 3, Position: selAllPos})
+	frame(440)
+	frame(440)
+	if _, ok := findSemanticTextboxCenter(&router, "复制"); !ok {
+		t.Fatal("expected 复制 button after 全选")
+	}
+	if _, ok := findSemanticTextboxCenter(&router, "剪切"); !ok {
+		t.Fatal("expected 剪切 button after 全选")
+	}
+
+	// Now wait another 2 seconds and tap 粘贴: it must request clipboard read and
+	// actually replace the selected text with the pasted content.
+	pastePos, ok := findSemanticTextboxCenter(&router, "粘贴")
+	if !ok {
+		t.Fatal("expected 粘贴 button after 全选")
+	}
+	now = now.Add(2 * time.Second)
+	router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Touch, PointerID: 4, Position: pastePos})
+	if st := frame(440); st == input.TextInputClose {
+		t.Fatal("pressing 粘贴 on floating menu closed the soft keyboard")
+	}
+	if !a.inputMenu.open {
+		t.Fatal("floating input menu self-dismissed when pressing 粘贴 after 2s delay")
+	}
+	now = now.Add(60 * time.Millisecond)
+	router.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Touch, PointerID: 4, Position: pastePos})
+	frame(440)
+	frame(440)
+	if !router.ClipboardRequested() {
+		t.Fatal("tapping 粘贴 did not request clipboard read")
+	}
+	router.Queue(transfer.DataEvent{
+		Type: "application/text",
+		Open: func() io.ReadCloser {
+			return io.NopCloser(strings.NewReader("粘贴进来的内容"))
+		},
+	})
+	frame(440)
+	if a.draft != "粘贴进来的内容" {
+		t.Fatalf("draft after paste = %q, want %q", a.draft, "粘贴进来的内容")
+	}
+}
+
+func TestInputLongPressAndSlideMovesCaretWithoutClosingKeyboard(t *testing.T) {
+	a := &client{
+		page:   conversation,
+		device: worker.Info{ID: "mac", Name: "MacBook Pro"},
+		draft:  "abcdefghijkl 测试光标左右滑动",
+		run:    mobile.RunView{ID: "r1", Title: "Test", Status: "succeeded", Runtime: "codex", WorkspaceID: "p1", Prompt: "hi"},
+	}
+	a.scroll = kit.MessageScroller(nil, 92, a.row)
+	a.setMessages()
+
+	root := el.Root(a)
+	var router input.Router
+	var ops op.Ops
+	now := time.Unix(2000, 0)
+	frame := func(h int) input.TextInputState {
+		ops.Reset()
+		gtx := layout.Context{
+			Ops:         &ops,
+			Source:      router.Source(),
+			Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+			Constraints: layout.Exact(image.Pt(390, h)),
+			Now:         now,
+		}
+		root.Layout(gtx)
+		router.Frame(gtx.Ops)
+		return router.TextInputState()
+	}
+
+	frame(812)
+	tapPos, ok := findSemanticTextboxCenter(&router, "追加指令")
+	if !ok {
+		t.Fatal("reply textbox not found")
+	}
+	router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Touch, PointerID: 1, Position: tapPos})
+	frame(812)
+	router.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Touch, PointerID: 1, Position: tapPos})
+	frame(812)
+	frame(440)
+
+	centerPos, ok := findSemanticTextboxCenter(&router, "追加指令")
+	if !ok {
+		t.Fatal("reply textbox not found when IME open")
+	}
+
+	// Press & hold, then drag left and right to slide caret.
+	router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Touch, PointerID: 2, Position: centerPos})
+	if st := frame(440); st == input.TextInputClose {
+		t.Fatal("press closed keyboard")
+	}
+	now = now.Add(350 * time.Millisecond)
+	frame(440)
+
+	leftPos := f32.Pt(centerPos.X-90, centerPos.Y)
+	router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Touch, PointerID: 2, Position: leftPos})
+	if st := frame(440); st == input.TextInputClose {
+		t.Fatal("left scrub closed keyboard")
+	}
+	caretLeft := a.inputScrub.caret
+
+	rightPos := f32.Pt(centerPos.X+70, centerPos.Y)
+	router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Touch, PointerID: 2, Position: rightPos})
+	if st := frame(440); st == input.TextInputClose {
+		t.Fatal("right scrub closed keyboard")
+	}
+	caretRight := a.inputScrub.caret
+
+	if caretRight <= caretLeft {
+		t.Fatalf("expected caret to slide right: left=%d right=%d", caretLeft, caretRight)
+	}
+
+	// Lift after sliding: scrub overlay closes, no popup menu interrupts typing, keyboard stays open.
+	router.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Touch, PointerID: 2, Position: rightPos})
+	if st := frame(440); st == input.TextInputClose {
+		t.Fatal("release after cursor scrub closed keyboard")
+	}
+	if a.inputScrub.active {
+		t.Fatal("expected scrub magnifier cleared on release")
+	}
+	if a.inputMenu.open {
+		t.Fatal("expected no popup menu after sliding cursor")
 	}
 }

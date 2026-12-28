@@ -23,9 +23,13 @@ type SharedRun struct {
 	ID             string                   `json:"id"`
 	ConversationID string                   `json:"conversationId"`
 	WorkerID       string                   `json:"workerId"`
-	WorkspaceID    string                   `json:"workspaceId"`
-	Runtime        agentrun.Runtime         `json:"runtime"`
-	Prompt         string                   `json:"prompt"`
+	WorkspaceID     string                     `json:"workspaceId"`
+	Runtime         agentrun.Runtime           `json:"runtime"`
+	Model           string                     `json:"model,omitempty"`
+	ReasoningEffort string                     `json:"reasoningEffort,omitempty"`
+	Branch          string                     `json:"branch,omitempty"`
+	Worktree        *domainworkspaces.Worktree `json:"worktree,omitempty"`
+	Prompt          string                     `json:"prompt"`
 	Title          string                   `json:"title,omitempty"`
 	TurnCount      int                      `json:"turnCount,omitempty"`
 	Status         string                   `json:"status"`
@@ -49,27 +53,38 @@ type SharedRun struct {
 // QueuedInstruction is a message waiting for the current turn to end. The
 // host owns the queue — the phone may be closed before the agent gets to it.
 type QueuedInstruction struct {
-	ID        string    `json:"id"`
-	Text      string    `json:"text"`
-	CreatedAt time.Time `json:"createdAt"`
+	ID          string    `json:"id"`
+	Text        string    `json:"text"`
+	Attachments []string  `json:"attachments,omitempty"`
+	CreatedAt   time.Time `json:"createdAt"`
 }
 
 // QueuedPrompt is the body of a queue request.
 type QueuedPrompt struct {
-	Prompt string `json:"prompt"`
+	Prompt string          `json:"prompt"`
+	Images []UploadedImage `json:"images,omitempty"`
+}
+
+// UploadedImage carries a mobile-picked image inline for a new task, resume,
+// or queued follow-up so the desktop host can persist it as a task attachment.
+type UploadedImage struct {
+	Name     string `json:"name,omitempty"`
+	MIMEType string `json:"mimeType,omitempty"`
+	Data     []byte `json:"data"`
 }
 
 type SharedRunInput struct {
-	WorkspaceID     string `json:"workspaceId"`
-	ConversationID  string `json:"conversationId,omitempty"`
-	Runtime         string `json:"runtime"`
-	Prompt          string `json:"prompt"`
-	Model           string `json:"model,omitempty"`
-	ReasoningEffort string `json:"reasoningEffort,omitempty"`
-	ServiceTier     string `json:"serviceTier,omitempty"`
-	WorktreeMode    string `json:"worktreeMode,omitempty"`
-	WorktreeID      string `json:"worktreeId,omitempty"`
-	Branch          string `json:"branch,omitempty"`
+	WorkspaceID     string          `json:"workspaceId"`
+	ConversationID  string          `json:"conversationId,omitempty"`
+	Runtime         string          `json:"runtime"`
+	Prompt          string          `json:"prompt"`
+	Images          []UploadedImage `json:"images,omitempty"`
+	Model           string          `json:"model,omitempty"`
+	ReasoningEffort string          `json:"reasoningEffort,omitempty"`
+	ServiceTier     string          `json:"serviceTier,omitempty"`
+	WorktreeMode    string          `json:"worktreeMode,omitempty"`
+	WorktreeID      string          `json:"worktreeId,omitempty"`
+	Branch          string          `json:"branch,omitempty"`
 }
 
 // ComposeOptions advertises the desktop host's live models, reasoning/thinking
@@ -187,6 +202,12 @@ type ConversationTitle struct {
 	Title string `json:"title"`
 }
 
+// SharedQueueWithImages is an optional extension implemented by hosts that
+// accept image attachments on queued follow-up messages.
+type SharedQueueWithImages interface {
+	QueueWithImages(ctx context.Context, runID, prompt string, images []UploadedImage) ([]QueuedInstruction, error)
+}
+
 func (s *Server) SetSharedRuns(runs SharedRuns) { s.sharedRuns = runs }
 
 func (s *Server) sharedRunsHandler(w http.ResponseWriter, r *http.Request) {
@@ -212,8 +233,16 @@ func (s *Server) sharedRunsHandler(w http.ResponseWriter, r *http.Request) {
 		value, err = s.sharedRuns.Get(r.Context(), id, TranscriptWindow{Limit: limit, Before: before})
 	case strings.HasSuffix(r.URL.Path, "/queue"):
 		var input QueuedPrompt
-		if err = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&input); err == nil {
-			value, err = s.sharedRuns.Queue(r.Context(), id, input.Prompt)
+		if err = json.NewDecoder(io.LimitReader(r.Body, 32<<20)).Decode(&input); err == nil {
+			if len(input.Images) > 0 {
+				if q, ok := s.sharedRuns.(SharedQueueWithImages); ok {
+					value, err = q.QueueWithImages(r.Context(), id, input.Prompt, input.Images)
+				} else {
+					value, err = s.sharedRuns.Queue(r.Context(), id, input.Prompt)
+				}
+			} else {
+				value, err = s.sharedRuns.Queue(r.Context(), id, input.Prompt)
+			}
 		}
 	case strings.Contains(r.URL.Path, "/queue/") && r.Method == http.MethodPatch:
 		var input QueuedPrompt
@@ -238,7 +267,7 @@ func (s *Server) sharedRunsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	default:
 		var input SharedRunInput
-		decoder := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+		decoder := json.NewDecoder(io.LimitReader(r.Body, 32<<20))
 		decoder.DisallowUnknownFields()
 		if err = decoder.Decode(&input); err == nil {
 			value, err = s.sharedRuns.Start(r.Context(), input)
@@ -320,9 +349,9 @@ func (c *Client) RemoveSharedConversation(ctx context.Context, config Config, id
 
 // QueueSharedFollowUp holds a message for the turn that is still running, and
 // RemoveSharedQueued takes one back out. Both answer with the whole queue.
-func (c *Client) QueueSharedFollowUp(ctx context.Context, config Config, id, prompt string) ([]QueuedInstruction, error) {
+func (c *Client) QueueSharedFollowUp(ctx context.Context, config Config, id, prompt string, images ...UploadedImage) ([]QueuedInstruction, error) {
 	queued := []QueuedInstruction{}
-	err := c.do(ctx, config, http.MethodPost, "/v1/shared-runs/"+url.PathEscape(id)+"/queue", QueuedPrompt{Prompt: prompt}, &queued)
+	err := c.do(ctx, config, http.MethodPost, "/v1/shared-runs/"+url.PathEscape(id)+"/queue", QueuedPrompt{Prompt: prompt, Images: images}, &queued)
 	return queued, err
 }
 

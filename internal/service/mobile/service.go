@@ -37,9 +37,10 @@ type StartRunInput struct {
 	WorkerID        string `json:"workerId"`
 	WorkspaceID     string `json:"workspaceId"`
 	ConversationID  string `json:"conversationId,omitempty"`
-	Runtime         string `json:"runtime"`
-	Prompt          string `json:"prompt"`
-	Model           string `json:"model,omitempty"`
+	Runtime         string                 `json:"runtime"`
+	Prompt          string                 `json:"prompt"`
+	Images          []worker.UploadedImage `json:"images,omitempty"`
+	Model           string                 `json:"model,omitempty"`
 	ReasoningEffort string `json:"reasoningEffort,omitempty"`
 	ServiceTier     string `json:"serviceTier,omitempty"`
 	WorktreeMode    string `json:"worktreeMode,omitempty"`
@@ -277,7 +278,10 @@ func (s *Service) StartRun(ctx context.Context, input StartRunInput) (RunView, e
 	input.WorkspaceID = strings.TrimSpace(input.WorkspaceID)
 	input.Runtime = strings.TrimSpace(input.Runtime)
 	input.Prompt = strings.TrimSpace(input.Prompt)
-	if input.WorkerID == "" || input.WorkspaceID == "" || input.Prompt == "" {
+	if input.Prompt == "" && len(input.Images) > 0 {
+		input.Prompt = "请查看附件图片"
+	}
+	if input.WorkerID == "" || input.WorkspaceID == "" || (input.Prompt == "" && len(input.Images) == 0) {
 		return RunView{}, worker.RemoteError{Code: "mobile_run_invalid", Message: "worker, workspace and prompt are required"}
 	}
 	runtimeName := agentrun.Runtime(input.Runtime)
@@ -318,7 +322,7 @@ func (s *Service) StartRun(ctx context.Context, input StartRunInput) (RunView, e
 		// needed the lock, and it now leaves runs cached after its listing
 		// alone, so a send goes straight out.
 		view, err := s.client.StartSharedRun(ctx, config, worker.SharedRunInput{WorkspaceID: input.WorkspaceID,
-			ConversationID: input.ConversationID, Runtime: input.Runtime, Prompt: input.Prompt,
+			ConversationID: input.ConversationID, Runtime: input.Runtime, Prompt: input.Prompt, Images: input.Images,
 			Model: input.Model, ReasoningEffort: input.ReasoningEffort, ServiceTier: input.ServiceTier,
 			WorktreeMode: input.WorktreeMode, WorktreeID: input.WorktreeID, Branch: input.Branch})
 		if err != nil {
@@ -461,12 +465,12 @@ func mergeTranscriptWindow(cached, fresh RunView) RunView {
 // QueueFollowUp holds a message until the running turn ends, the way the
 // desktop composer does. The host owns the queue — a phone that goes back in a
 // pocket still has its message delivered — so this is for shared runs only.
-func (s *Service) QueueFollowUp(runID, prompt string) ([]worker.QueuedInstruction, error) {
+func (s *Service) QueueFollowUp(runID, prompt string, images ...worker.UploadedImage) ([]worker.QueuedInstruction, error) {
 	config, view, err := s.sharedRunConfig(runID)
 	if err != nil {
 		return nil, err
 	}
-	queued, err := s.client.QueueSharedFollowUp(context.Background(), config, view.ID, prompt)
+	queued, err := s.client.QueueSharedFollowUp(context.Background(), config, view.ID, prompt, images...)
 	if err != nil {
 		return nil, err
 	}
@@ -539,6 +543,7 @@ func (s *Service) cacheQueued(runID string, queued []worker.QueuedInstruction) {
 	s.mu.Lock()
 	if state := s.runs[runID]; state != nil {
 		state.view.Queued = queued
+		state.view.UpdatedAt = runActivityTime(state.view)
 	}
 	s.mu.Unlock()
 }
@@ -631,13 +636,24 @@ func (s *Service) RefreshRuns() []RunView {
 }
 
 func runActivityTime(v RunView) time.Time {
-	if !v.UpdatedAt.IsZero() {
-		return v.UpdatedAt
+	best := v.StartedAt
+	if v.UpdatedAt.After(best) {
+		best = v.UpdatedAt
 	}
-	if v.FinishedAt != nil && !v.FinishedAt.IsZero() {
-		return *v.FinishedAt
+	if v.FinishedAt != nil && v.FinishedAt.After(best) {
+		best = *v.FinishedAt
 	}
-	return v.StartedAt
+	for _, e := range v.Events {
+		if e.At.After(best) {
+			best = e.At
+		}
+	}
+	for _, q := range v.Queued {
+		if q.CreatedAt.After(best) {
+			best = q.CreatedAt
+		}
+	}
+	return best
 }
 
 func (s *Service) runSummaries() []RunView {
@@ -645,6 +661,7 @@ func (s *Service) runSummaries() []RunView {
 	items := make([]RunView, 0, len(s.runs))
 	for _, state := range s.runs {
 		view := state.view
+		view.UpdatedAt = runActivityTime(state.view)
 		view.Events, view.EventsOffset, view.EventsTotal = nil, 0, 0
 		if state.view.Result != nil {
 			result := *state.view.Result
