@@ -1839,13 +1839,49 @@ func (a *client) conversationHeader(cx *el.Context) *el.DivEl {
 	return bar
 }
 
+// Keep a stable slot so showing or dismissing a notice never changes the
+// focused reply editor's sibling index. Offline, this also hosts the retry.
+func (a *client) conversationNotice(cx *el.Context) el.Element {
+	slot := el.Div().NoShrink().Px(12).Pt(4)
+	if !a.stale && a.problem == "" {
+		return slot.Hidden(true)
+	}
+	text := a.problem
+	icon, ink, bg := "triangle-alert", ui.danger, ui.dangerSoft
+	if a.stale {
+		slot.Pb(12)
+		if text == "" {
+			text = "会话尚未同步"
+			if a.busy {
+				text = "正在同步会话…"
+			}
+		}
+		if text == reconnectNotice || a.problem == "" {
+			icon, ink, bg = "refresh-cw", ui.warning, ui.warningSoft
+		}
+	}
+	notice := row().Gap(9).Pl(10).Rounded(16).Bg(ui.surface).Border(1, ui.seam).Child(
+		el.Div().W(el.Dp(26)).H(el.Dp(26)).NoShrink().Rounded(13).Center().Bg(bg).
+			Child(assets.Lucide(cx, icon, 14, ink)),
+		el.Div().Grow().W(el.Dp(0)).MaxH(el.Dp(72)).ScrollY().Py(6).
+			Child(el.Text(text).TextSize(captionSize).TextColor(ui.ink).LineHeight(1.4)),
+	)
+	if a.stale {
+		notice.Child(row().Name("重新同步").NoShrink().MinH(el.Dp(44)).Px(12).Rounded(14).
+			Disabled(a.busy).Active(func(s *el.Style) { s.Bg(ui.accentSoft) }).
+			OnClick(func() { a.read(false) }).
+			Child(el.Text("重新同步").Medium().TextSize(captionSize).TextColor(ui.accentInk)))
+	} else {
+		notice.Child(el.Div().Name("关闭提示").W(el.Dp(44)).H(el.Dp(44)).NoShrink().Center().Rounded(16).
+			Active(func(s *el.Style) { s.Bg(ui.subtle) }).
+			OnClick(func() { a.problem = "" }).
+			Child(assets.Lucide(cx, "x", 15, ui.muted)))
+	}
+	return slot.Child(notice)
+}
+
 func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 	bar := a.conversationHeader(cx)
-	errSlot := el.Div().NoShrink().Px(16).Pt(10).Hidden(a.problem == "")
-	if a.problem != "" {
-		errSlot.Child(a.errorBanner(cx))
-	}
-	root.Child(errSlot)
 	if a.opening {
 		root.Child(bar)
 		// Avoid flashing a loading card when the transcript arrives during entry.
@@ -1882,17 +1918,11 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 		scrollArea.Child(pill)
 	}
 
+	root.Child(scrollArea)
 	if a.stale {
-		root.Child(
-			scrollArea,
-			el.Div().NoShrink().Bg(ui.canvas).Px(16).Py(12).Child(
-				softButton(cx, "refresh-cw", "重新同步", func() { a.read(false) }),
-			),
-		)
+		root.Child(a.conversationNotice(cx))
 		return
 	}
-
-	root.Child(scrollArea)
 
 	// Keep a stable sibling slot before the composer dock so toggling live
 	// steps never shifts Keel's state key on the focused reply TextArea.
@@ -1901,7 +1931,7 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 	if liveDock != nil {
 		stepsSlot.Child(liveDock)
 	}
-	root.Child(stepsSlot)
+	root.Child(stepsSlot, a.conversationNotice(cx))
 
 	if a.run.Status == "running" && a.confirmStop {
 		confirmCard := el.Div().NoShrink().Bg(ui.canvas).Px(12).Pt(4).Pb(12).Child(

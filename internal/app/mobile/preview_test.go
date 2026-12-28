@@ -145,6 +145,9 @@ func TestPreview(t *testing.T) {
 	a.run.Queued = []worker.QueuedInstruction{{ID: "q1", Text: "完成后顺便检查一下暗色模式的对比度"}}
 	a.setMessages()
 	shot(conversation, "chat")
+	a.problem = "发送失败，请检查电脑上的 Agent 是否可用，再试一次。"
+	wide("chat_error", 320, 440)
+	a.problem = ""
 	a.openRunMenu(a.run, true)
 	a.runMenu.mode = runMenuStatus
 	wide("session_status", 320, 680)
@@ -197,6 +200,9 @@ func TestPreview(t *testing.T) {
 	a.dark = true
 	shot(inbox, "tasks_dark")
 	shot(conversation, "chat_dark")
+	a.stale, a.problem = true, reconnectNotice
+	wide("chat_reconnecting", 360, 680)
+	a.stale, a.problem = false, ""
 	wide("pad_dark", 1200, 800)
 	// Show message content through the floating status bar while reading history.
 	a.scroll.SetFollow(false)
