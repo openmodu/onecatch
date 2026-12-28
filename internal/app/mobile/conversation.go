@@ -1803,7 +1803,7 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 	}
 	dock.Child(imgStripSlot)
 
-	capsule := row().Gap(4).Pl(6).Pr(6).Py(5).Rounded(24).
+	capsule := row().Grow().W(el.Dp(0)).Gap(4).Pl(6).Pr(6).Py(5).Rounded(24).
 		Bg(ui.surface).Border(1, ui.border).Shadow(theme.ElevationSm).Items(el.Center)
 
 	attachIconColor := ui.muted
@@ -1817,7 +1817,6 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 		Active(func(s *el.Style) { s.Bg(ui.subtle) }).
 		Child(assets.Lucide(cx, "paperclip", 18, attachIconColor))
 	a.attachReliableTap(cx, "attach-"+a.run.ID, attachBtn, a.busy, a.pickImages)
-	capsule.Child(attachBtn)
 
 	// Keep left padding >= 8dp so Keel's empty-field caret (drawn 2..3.5dp
 	// left of inner.Min.X beside placeholder text) is never clipped away.
@@ -1841,42 +1840,18 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 	})
 	capsule.Child(input)
 
-	if a.run.Status == "running" {
-		stopBtn := el.Div().W(el.Dp(36)).H(el.Dp(36)).NoShrink().Rounded(18).Center().
-			Bg(ui.dangerSoft).Border(1, ui.dangerBorder).Name("中断").
-			Active(func(s *el.Style) { s.Bg(ui.dangerBorder) }).
-			OnClick(func() { a.confirmStop = true }).
-			Child(el.Div().W(el.Dp(12)).H(el.Dp(12)).Rounded(3).Bg(ui.danger))
-		capsule.Child(stopBtn)
-	}
-
 	hasDraft := (strings.TrimSpace(a.draft) != "" || len(a.pendingImages) > 0) && !a.busy
-	if a.run.Status == "running" && a.run.CanSteer {
-		fg := ui.accentInk
-		if !hasDraft {
-			fg = ui.faint
-		}
-		steerBtn := row().Name("立即调整").H(el.Dp(36)).Px(10).NoShrink().Rounded(18).Justify(el.Center).Bg(ui.accentSoft).
-			Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
-			Child(el.Text("立即调整").TextColor(fg).Bold().TextSize(subSize))
-		a.attachReliableTap(cx, "steer-"+a.run.ID, steerBtn, !hasDraft, func() { a.sendDraft(true) })
-		capsule.Child(steerBtn)
-	}
 	sendBg, sendFg := ui.accent, ui.onAccent
 	if !hasDraft {
 		sendBg, sendFg = ui.subtle, ui.faint
 	}
-	sendBtn := row().Name(sendLabel).Gap(4).H(el.Dp(36)).Px(14).NoShrink().Rounded(18).Justify(el.Center).
+	sendBtn := el.Div().Name(sendLabel).W(el.Dp(36)).H(el.Dp(36)).NoShrink().Rounded(18).Center().
 		Bg(sendBg).
-		Active(func(s *el.Style) { s.Bg(ui.accentHover) })
-	a.attachReliableTap(cx, "send-"+a.run.ID, sendBtn, !hasDraft, a.send)
-	if a.run.Status == "running" {
-		sendBtn.Child(el.Text(sendLabel).TextColor(sendFg).Bold().TextSize(subSize))
-	} else {
-		sendBtn.Child(assets.Lucide(cx, "arrow-up", 17, sendFg))
-	}
+		Active(func(s *el.Style) { s.Bg(ui.accentHover) }).
+		Child(assets.Lucide(cx, "arrow-up", 18, sendFg))
+	a.attachTap(cx, "send-"+a.run.ID, sendBtn, !hasDraft, a.send, replyID)
 	capsule.Child(sendBtn)
 
-	dock.Child(capsule)
+	dock.Child(row().Gap(6).Items(el.Center).Child(attachBtn, capsule))
 	root.Child(dock)
 }

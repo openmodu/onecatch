@@ -43,7 +43,7 @@ func findSemanticTextboxCenter(r *input.Router, label string) (f32.Point, bool) 
 	return f32.Point{}, false
 }
 
-func assertTouchInputStaysOpenWhenKeyboardShrinks(t *testing.T, name, label string, a *client) {
+func focusTouchInput(t *testing.T, name, label string, a el.View) (*input.Router, func(int) input.TextInputState) {
 	t.Helper()
 	root := el.Root(a)
 	var router input.Router
@@ -72,6 +72,11 @@ func assertTouchInputStaysOpenWhenKeyboardShrinks(t *testing.T, name, label stri
 	if st := frame(812); st != input.TextInputOpen {
 		t.Fatalf("%s: expected TextInputOpen on release, got %v", name, st)
 	}
+	return &router, frame
+}
+func assertTouchInputStaysOpenWhenKeyboardShrinks(t *testing.T, name, label string, a *client) {
+	t.Helper()
+	_, frame := focusTouchInput(t, name, label, a)
 	for _, h := range []int{812, 620, 480, 400, 340, 340} {
 		if st := frame(h); st == input.TextInputClose {
 			t.Fatalf("%s: soft keyboard unexpectedly closed when viewport shrank to height %d", name, h)
@@ -379,5 +384,82 @@ func TestInputLongPressAndSlideMovesCaretWithoutClosingKeyboard(t *testing.T) {
 	}
 	if a.inputMenu.open {
 		t.Fatal("expected no popup menu after sliding cursor")
+	}
+}
+
+func TestSendKeepsConversationMounted(t *testing.T) {
+	for _, label := range []string{"发送", "排队"} {
+		t.Run(label, func(t *testing.T) {
+			a := &client{page: conversation, draft: "继续", run: mobile.RunView{ID: "r", ConversationID: "c", Shared: true, Status: "succeeded", Prompt: "原始消息"}}
+			if label != "发送" {
+				a.run.Status = "running"
+				a.run.CanSteer = true
+			}
+			a.scroll = kit.MessageScroller(nil, 92, a.row)
+			a.setMessages()
+			scroller := a.scroll
+			defer a.stopPoll()
+			router, frame := focusTouchInput(t, "send", "追加指令", a)
+			check := func(stage string) {
+				t.Helper()
+				if frame(480) == input.TextInputClose {
+					t.Fatalf("keyboard closed during %s", stage)
+				}
+				if _, ok := findSemanticTextboxCenter(router, "追加指令"); !ok {
+					t.Fatalf("composer disappeared during %s", stage)
+				}
+			}
+			check("typing")
+			if _, ok := findSemanticTextboxCenter(router, "立即调整"); ok {
+				t.Fatal("unexpected direct steer button")
+			}
+			pos, ok := findSemanticTextboxCenter(router, label)
+			if !ok {
+				t.Fatal("missing send button")
+			}
+			router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Touch, PointerID: 2, Position: pos})
+			check("press")
+			// Cancel the network action and drive the pending and success frames directly.
+			router.Queue(pointer.Event{Kind: pointer.Cancel, Source: pointer.Touch, PointerID: 2})
+			a.busy = true
+			check("pending")
+			a.busy = false
+			next := a.run
+			next.Status = "running"
+			next.CanSteer = true
+			a.finishSend(next)
+			check("success")
+			if a.opening || a.scroll != scroller || len(a.messages) == 0 || a.draft != "" {
+				t.Fatal("send reset conversation or left draft in place")
+			}
+		})
+	}
+}
+
+func TestFastSendTapsKeepIME(t *testing.T) {
+	a := &client{}
+	fired := 0
+	v := el.ViewFunc(func(cx *el.Context) el.Element {
+		btn := primaryButton("发送", nil, false)
+		a.attachTap(cx, "send", btn, false, func() { fired++ }, "reply")
+		return el.Div().WFull().HFull().Child(el.TextArea().ID("reply").Name("输入").Bind(&a.draft).MinH(el.Dp(48)), btn)
+	})
+	router, frame := focusTouchInput(t, "fast send", "输入", v)
+	frame(480)
+	for i := 1; i <= 3; i++ {
+		pos, ok := findSemanticTextboxCenter(router, "发送")
+		if !ok {
+			t.Fatal("missing send button")
+		}
+		a.taps["send"].lastFiredAt = time.Time{}
+		router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Touch, PointerID: 2, Position: pos}, pointer.Event{Kind: pointer.Release, Source: pointer.Touch, PointerID: 2, Position: pos})
+		for j := 0; j < 3; j++ {
+			if frame(480) == input.TextInputClose {
+				t.Fatalf("keyboard closed at tap %d frame %d", i, j)
+			}
+		}
+		if fired != i {
+			t.Fatalf("tap %d: fired %d times", i, fired)
+		}
 	}
 }

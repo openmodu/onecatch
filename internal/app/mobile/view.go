@@ -327,6 +327,12 @@ func (a *client) renderRunMenu(cx *el.Context) el.Element {
 			a.runMenu.titleDraft = title(r)
 		}))
 		if a.runMenu.fromDetail {
+			if a.run.Status == "running" {
+				actions.Child(menuRow("square", "中断任务", ui.danger, "", a.busy, func() {
+					a.closeRunMenu()
+					a.confirmStop = true
+				}))
+			}
 			actions.Child(menuRow("refresh-cw", "刷新会话", ui.ink, "", a.busy, func() {
 				a.closeRunMenu()
 				a.read(false)

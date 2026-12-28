@@ -526,12 +526,7 @@ func (a *client) schedulePoll(id string, generation uint64, delay time.Duration)
 	})
 }
 
-func (a *client) send() { a.sendDraft(false) }
-
-func (a *client) sendDraft(steer bool) {
-	if steer && (a.page != conversation || a.run.Status != "running" || !a.run.CanSteer) {
-		return
-	}
+func (a *client) send() {
 	if a.busy {
 		return
 	}
@@ -559,29 +554,14 @@ func (a *client) sendDraft(steer bool) {
 	if a.page == conversation {
 		run := a.run
 		if run.Status == "running" {
-			a.request(func(ctx context.Context) (commit, error) {
-				var queue []worker.QueuedInstruction
-				var err error
-				if steer {
-					queue, err = a.service.SteerRun(ctx, run.ID, prompt, images...)
-					if err != nil {
-						return func() { a.show(run) }, errors.New("未能确认调整结果，请检查会话后再重试")
-					}
-				} else {
-					queue, err = a.service.QueueFollowUp(run.ID, prompt, images...)
-				}
+			a.request(func(context.Context) (commit, error) {
+				queue, err := a.service.QueueFollowUp(run.ID, prompt, images...)
 				if err != nil {
 					return func() { a.stale = true }, errors.New("未能确认入队，请刷新后检查待发消息")
 				}
 				return func() {
-					a.draft = ""
-					a.pendingImages = nil
 					run.Queued = queue
-					a.show(run)
-					if steer {
-						a.showToast("已请求调整方向")
-					}
-					a.scroll.ScrollToEnd()
+					a.finishSend(run)
 				}, nil
 			})
 			return
@@ -601,10 +581,23 @@ func (a *client) sendDraft(steer bool) {
 			return nil, errors.New("未能确认任务启动，请刷新任务列表并检查电脑上的 Agent")
 		}
 		return func() {
-			a.pendingImages = nil
-			a.open(view)
+			a.finishSend(view)
 		}, nil
 	})
+}
+
+// The shared host returns the updated transcript with a continuation.
+// Reopening the same run would unmount the composer for a second fetch.
+func (a *client) finishSend(view mobile.RunView) {
+	if a.page == conversation && view.ID == a.run.ID && view.Shared {
+		a.closeInputOverlays()
+		a.draft = ""
+		a.pendingImages = nil
+		a.show(view)
+		a.scroll.ScrollToEnd()
+		return
+	}
+	a.open(view)
 }
 
 func (a *client) openCompose(defaultProject string) {

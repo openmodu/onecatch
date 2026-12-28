@@ -6,10 +6,11 @@ import (
 
 	"github.com/dyike/keel/gio/f32"
 	"github.com/dyike/keel/gio/io/event"
+	"github.com/dyike/keel/gio/io/key"
 	"github.com/dyike/keel/gio/io/pointer"
+	"github.com/dyike/keel/gio/op/clip"
 	"github.com/dyike/keel/ui/core"
 	"github.com/dyike/keel/ui/el"
-	"github.com/dyike/keel/gio/op/clip"
 )
 
 type reliableTapState struct {
@@ -19,6 +20,7 @@ type reliableTapState struct {
 	pressRoot   f32.Point
 	lastOrigin  image.Point
 	lastFiredAt time.Time
+	focused     bool
 }
 
 // attachReliableTap makes a button survive Android IME dismissal mid-tap.
@@ -29,13 +31,20 @@ type reliableTapState struct {
 // tap. Tracking Press and Release in root (screen) coordinates fires reliably
 // on the very first tap while still canceling genuine slide-off drags.
 func (a *client) attachReliableTap(cx *el.Context, key string, btn *el.DivEl, disabled bool, fn func()) *el.DivEl {
+	return a.attachTap(cx, key, btn, disabled, fn, "")
+}
+
+func (a *client) attachTap(cx *el.Context, id string, btn *el.DivEl, disabled bool, fn func(), replyID string) *el.DivEl {
+	if replyID != "" && cx.Focused(replyID) {
+		btn.FocusOnPress(replyID)
+	}
 	if a.taps == nil {
 		a.taps = make(map[string]*reliableTapState)
 	}
-	st := a.taps[key]
+	st := a.taps[id]
 	if st == nil {
 		st = &reliableTapState{}
-		a.taps[key] = st
+		a.taps[id] = st
 	}
 	fire := func() {
 		if disabled || fn == nil {
@@ -71,6 +80,10 @@ func (a *client) attachReliableTap(cx *el.Context, key string, btn *el.DivEl, di
 		if !gtx.Enabled() {
 			return
 		}
+		// A fast press and release can both dispatch before paint. The root
+		// has already blurred the editor by then, so use the last painted frame.
+		keepIME := st.focused
+		st.focused = replyID != "" && cx.Focused(replyID)
 		slop := float32(gtx.Dp(28))
 		slop2 := slop * slop
 		for {
@@ -88,6 +101,11 @@ func (a *client) attachReliableTap(cx *el.Context, key string, btn *el.DivEl, di
 			rootPt := f32.Pt(pe.Position.X+float32(inputOrigin.X), pe.Position.Y+float32(inputOrigin.Y))
 			switch pe.Kind {
 			case pointer.Press:
+				if keepIME && pe.Source == pointer.Touch {
+					cx.Focus(replyID)
+					gtx.Execute(key.SoftKeyboardCmd{Show: true})
+					st.focused = true
+				}
 				if disabled {
 					st.pressed = false
 					continue
