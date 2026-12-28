@@ -1760,7 +1760,12 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 	}
 	root.Child(errSlot)
 	if a.opening {
-		root.Child(el.Div().Grow().Items(el.Center).Justify(el.Center).Gap(10).Child(
+		// Avoid flashing a loading card when the transcript arrives during entry.
+		opacity := float32(1)
+		if a.detailSlide.active {
+			opacity = max(0, (a.detailSlide.position-0.75)*4)
+		}
+		root.Child(el.Div().Grow().Opacity(opacity).Items(el.Center).Justify(el.Center).Gap(10).Child(
 			el.Div().W(el.Dp(44)).H(el.Dp(44)).Rounded(14).Bg(ui.surface).Border(1, ui.seam).Center().Child(
 				assets.Lucide(cx, "loader-circle", 20, ui.accentInk),
 			),

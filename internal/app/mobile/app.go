@@ -96,6 +96,8 @@ type client struct {
 	collapsedProjects       map[string]bool
 	projectLimits           map[string]int
 	inboxPull               inboxPullGesture
+	inboxOffset             float32
+	detailSlide             detailSlide
 	pairInputFocused        bool
 	pairScrollSeq           int
 	lastViewportH           int
@@ -275,6 +277,10 @@ func (a *client) stopPoll() {
 
 func (a *client) navigate(p screen) {
 	a.stopPoll()
+	a.detailSlide = detailSlide{}
+	if a.page == inbox && p == conversation && !el.ReducedMotion() {
+		a.detailSlide.active = true
+	}
 	a.page = p
 	a.inboxPull = inboxPullGesture{}
 	a.replyProfile = nil
@@ -369,6 +375,7 @@ func (a *client) selectHost(device worker.Info) {
 	a.navigate(inbox)
 	a.device = device
 	a.projectLimits = nil
+	a.inboxOffset = 0
 	a.host = mobile.HostSnapshot{}
 	a.usageItems = nil
 	a.usageFilter = ""
@@ -438,8 +445,21 @@ func (a *client) refresh() {
 }
 
 func (a *client) back() {
+	if a.page == conversation && !el.ReducedMotion() {
+		if !a.detailSlide.back {
+			a.stopPoll()
+			a.detailSlide.reverse()
+		}
+		return
+	}
+	a.finishBack()
+}
+
+func (a *client) finishBack() {
 	a.navigate(inbox)
-	a.refresh()
+	if a.device.ID != "" {
+		a.refresh()
+	}
 }
 
 func (a *client) toggleTheme() {

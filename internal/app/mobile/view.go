@@ -173,15 +173,23 @@ func (a *client) navBar(cx *el.Context, title string, back, refresh func(), trai
 
 func (a *client) Render(cx *el.Context) el.Element {
 	root := el.Div().WFull().HFull().Bg(ui.canvas).TextColor(ui.ink).TextSize(bodySize)
+	position := a.slidePosition(cx)
 	switch a.page {
 	case pairing:
 		a.renderPair(cx, root)
 	case inbox:
-		a.renderInbox(cx, root)
+		a.inboxLayer(cx, root, 0)
 	case compose:
 		a.renderCompose(cx, root)
 	case conversation:
-		a.renderConversation(cx, root)
+		width, _ := cx.ViewportSize()
+		if a.detailSlide.active {
+			a.inboxLayer(cx, root, position)
+		}
+		detail := el.Div().ID("conversation-page").Absolute().Left(0).Right(0).Top(0).Bottom(0).Bg(ui.canvas).
+			Translate(width*(1-position), 0).Disabled(a.detailSlide.back)
+		a.renderConversation(cx, detail)
+		root.Child(detail)
 	case usage:
 		a.renderUsage(cx, root)
 	}
@@ -831,6 +839,9 @@ const projectPageSize = 10
 
 func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 	width, _ := cx.ViewportSize()
+	foreground := a.page == inbox
+	busy := foreground && a.busy
+	problem := foreground && a.problem != ""
 	// Reserve the title and the three fixed-width actions on narrow phones.
 	switchWidth := max(float32(72), min(float32(156), width-228))
 	switcher := row().Gap(6).MinH(el.Dp(36)).Px(11).MaxW(el.Dp(switchWidth)).Rounded(18).
@@ -848,7 +859,7 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 		switcher,
 		subtleIconButton(cx, "chart-no-axes-column", "用量", a.openUsage),
 		subtleIconButton(cx, "sun-moon", "切换深浅外观", a.toggleTheme),
-		spinningIconButton(cx, "refresh-cw", "刷新", a.busy && !a.inboxPull.motion.refreshing, a.refresh),
+		spinningIconButton(cx, "refresh-cw", "刷新", busy && !a.inboxPull.motion.refreshing, a.refresh),
 	)
 	root.Child(topBar)
 
@@ -856,23 +867,30 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 	listID := "tasks-" + a.device.ID
 	offset, viewport, content := cx.ScrollState(listID)
 	limit := content - viewport
-	atEnd := offset > 0 && limit > 0 && offset >= limit-0.5 && !a.runMenu.open && !el.ReducedMotion()
-	contentWrap.Decorate(a.inboxPull.watch(offset <= 0 && !a.busy && !a.runMenu.open, atEnd, a.refresh))
 	list := body(listID).Pt(4).Pb(110).Gap(16)
-	if !el.ReducedMotion() {
-		shift, moving := a.inboxPull.endShift(cx.Now(), offset, limit)
-		if shift > 0 {
-			list.Translate(0, -shift)
-		}
-		if moving {
-			cx.Animating()
+	if !foreground || (viewport == 0 && a.inboxOffset > 0) {
+		list.ScrollOffset(0, a.inboxOffset)
+	} else {
+		a.inboxOffset = offset
+	}
+	if foreground {
+		atEnd := offset > 0 && limit > 0 && offset >= limit-0.5 && !a.runMenu.open && !el.ReducedMotion()
+		contentWrap.Decorate(a.inboxPull.watch(offset <= 0 && !a.busy && !a.runMenu.open, atEnd, a.refresh))
+		if !el.ReducedMotion() {
+			shift, moving := a.inboxPull.endShift(cx.Now(), offset, limit)
+			if shift > 0 {
+				list.Translate(0, -shift)
+			}
+			if moving {
+				cx.Animating()
+			}
 		}
 	}
-	if a.problem != "" {
+	if problem {
 		list.Child(a.errorBanner(cx))
 	}
 	groups := a.projectGroups()
-	if len(groups) == 0 && !a.busy && a.problem == "" {
+	if len(groups) == 0 && !busy && !problem {
 		hint := "点击右下角「新建任务」，让电脑上的 Agent 开始工作。"
 		if len(a.host.Projects) == 0 {
 			hint = "请先在电脑端共享项目，然后点击右上角刷新。"
