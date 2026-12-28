@@ -53,6 +53,7 @@ type SharedRun struct {
 // QueuedInstruction is a message waiting for the current turn to end. The
 // host owns the queue — the phone may be closed before the agent gets to it.
 type QueuedInstruction struct {
+	CanSteer    bool      `json:"canSteer,omitempty"`
 	ID          string    `json:"id"`
 	Text        string    `json:"text"`
 	Attachments []string  `json:"attachments,omitempty"`
@@ -191,6 +192,7 @@ type SharedRuns interface {
 	// takes one back out. All answer with the queue as it now stands.
 	Queue(ctx context.Context, runID, prompt string) ([]QueuedInstruction, error)
 	EditQueued(ctx context.Context, runID, instructionID, prompt string) ([]QueuedInstruction, error)
+	SteerQueued(ctx context.Context, runID, instructionID string) ([]QueuedInstruction, error)
 	Dequeue(ctx context.Context, runID, instructionID string) ([]QueuedInstruction, error)
 	// Usage reports each runtime's account quota and recent daily activity, so
 	// the phone can show the same board the desktop does. A runtime the host
@@ -231,6 +233,8 @@ func (s *Server) sharedRunsHandler(w http.ResponseWriter, r *http.Request) {
 		limit, _ := strconv.Atoi(query.Get("limit"))
 		before, _ := strconv.Atoi(query.Get("before"))
 		value, err = s.sharedRuns.Get(r.Context(), id, TranscriptWindow{Limit: limit, Before: before})
+	case r.Method == http.MethodPost && r.PathValue("instructionID") != "":
+		value, err = s.sharedRuns.SteerQueued(r.Context(), id, r.PathValue("instructionID"))
 	case strings.HasSuffix(r.URL.Path, "/queue"):
 		var input QueuedPrompt
 		if err = json.NewDecoder(io.LimitReader(r.Body, 32<<20)).Decode(&input); err == nil {
@@ -358,6 +362,12 @@ func (c *Client) QueueSharedFollowUp(ctx context.Context, config Config, id, pro
 func (c *Client) EditSharedQueued(ctx context.Context, config Config, id, instructionID, prompt string) ([]QueuedInstruction, error) {
 	queued := []QueuedInstruction{}
 	err := c.do(ctx, config, http.MethodPatch, "/v1/shared-runs/"+url.PathEscape(id)+"/queue/"+url.PathEscape(instructionID), QueuedPrompt{Prompt: prompt}, &queued)
+	return queued, err
+}
+
+func (c *Client) SteerSharedQueued(ctx context.Context, config Config, id, instructionID string) ([]QueuedInstruction, error) {
+	queued := []QueuedInstruction{}
+	err := c.do(ctx, config, http.MethodPost, "/v1/shared-runs/"+url.PathEscape(id)+"/queue/"+url.PathEscape(instructionID)+"/steer", nil, &queued)
 	return queued, err
 }
 

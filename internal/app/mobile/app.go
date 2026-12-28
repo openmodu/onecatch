@@ -800,6 +800,21 @@ func (a *client) saveQueuedEdit() {
 	})
 }
 
+func (a *client) steerQueued(id string) {
+	run := a.run
+	a.request(func(ctx context.Context) (commit, error) {
+		queue, err := a.service.SteerFollowUp(ctx, run.ID, id)
+		if err != nil {
+			return func() { a.show(run) }, errors.New("未能确认调整结果，请检查连接和队列状态")
+		}
+		return func() {
+			run.Queued = queue
+			a.show(run)
+			a.showToast("已请求调整方向")
+		}, nil
+	})
+}
+
 func (a *client) removeQueuedEdit() {
 	if a.busy || !a.queuedEdit.open {
 		return

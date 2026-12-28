@@ -99,6 +99,10 @@ func (r *workflowsImpl) UpdateInstructionMode(ctx context.Context, runID, instru
 		if item.ID != instructionID || item.Status != domainworkflows.InstructionPending {
 			continue
 		}
+		// A stale second steer must not interrupt the resumed turn.
+		if priority && !followUp && !item.FollowUp {
+			return domainworkflows.Instruction{}, errors.New("instruction is no longer a follow-up")
+		}
 		item.Priority = priority
 		item.FollowUp = followUp
 		if err := localfile.WriteJSONAtomic(r.instructionsPath(runID), queue); err != nil {

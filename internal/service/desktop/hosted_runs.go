@@ -581,6 +581,16 @@ func (h *hostedRuns) EditQueued(ctx context.Context, runID, instructionID, promp
 	return h.queued(ctx, runID)
 }
 
+func (h *hostedRuns) SteerQueued(ctx context.Context, runID, instructionID string) ([]worker.QueuedInstruction, error) {
+	if err := h.runWorkspace(ctx, runID); err != nil {
+		return nil, err
+	}
+	if _, err := h.app.SteerInstruction(ctx, runID, instructionID); err != nil {
+		return nil, err
+	}
+	return h.queued(ctx, runID)
+}
+
 func (h *hostedRuns) Dequeue(ctx context.Context, runID, instructionID string) ([]worker.QueuedInstruction, error) {
 	if err := h.runWorkspace(ctx, runID); err != nil {
 		return nil, err
@@ -607,7 +617,7 @@ func pendingInstructions(items []domainworkflows.Instruction) []worker.QueuedIns
 		if item.Status != domainworkflows.InstructionPending {
 			continue
 		}
-		queued = append(queued, worker.QueuedInstruction{ID: item.ID, Text: item.Content, Attachments: item.Attachments, CreatedAt: item.CreatedAt})
+		queued = append(queued, worker.QueuedInstruction{CanSteer: item.FollowUp, ID: item.ID, Text: item.Content, Attachments: item.Attachments, CreatedAt: item.CreatedAt})
 	}
 	return queued
 }

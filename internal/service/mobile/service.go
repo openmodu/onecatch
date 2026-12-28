@@ -506,6 +506,19 @@ func (s *Service) EditFollowUp(runID, instructionID, prompt string) ([]worker.Qu
 	return queued, nil
 }
 
+func (s *Service) SteerFollowUp(ctx context.Context, runID, instructionID string) ([]worker.QueuedInstruction, error) {
+	config, view, err := s.sharedRunConfig(runID)
+	if err != nil {
+		return nil, err
+	}
+	queued, err := s.client.SteerSharedQueued(ctx, config, view.ID, instructionID)
+	if err != nil {
+		return nil, err
+	}
+	s.cacheQueued(view.ID, queued)
+	return queued, nil
+}
+
 // DequeueFollowUp takes a message back out of the queue before the agent
 // reaches it.
 func (s *Service) DequeueFollowUp(runID, instructionID string) ([]worker.QueuedInstruction, error) {

@@ -294,13 +294,14 @@ func TestQueuedMessageEditSheetFlow(t *testing.T) {
 		run: mobile.RunView{
 			ID: "r1", Title: "排查问题", Status: "running", Runtime: "codex",
 			Prompt: "先看看日志",
-			Queued: []worker.QueuedInstruction{{ID: "q1", Text: "顺便跑一下回归测试"}},
+			Queued: []worker.QueuedInstruction{{ID: "q1", CanSteer: true, Text: "顺便跑一下回归测试"}},
 		},
 	}
 	a.scroll = kit.MessageScroller(nil, 92, a.row)
 	a.setMessages()
 	ui := windowtest.New(t, window.Options{Width: 360, Height: 740, Content: el.Root(a)})
 	ui.Want("顺便跑一下回归测试")
+	ui.Want("调整方向")
 	ui.Click("编辑待发送消息")
 	ui.Want("编辑待发送消息")
 	ui.Want("保存修改")

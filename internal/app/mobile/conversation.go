@@ -45,6 +45,7 @@ type message struct {
 	failed                       bool
 	settled                      bool
 	queueID                      string
+	canSteer                     bool
 	permTitle, permDesc, permCmd string
 	permNote                     string
 	assistant                    bool
@@ -446,7 +447,7 @@ func transcript(r mobile.RunView) []message {
 		out = append(out, message{key: "error", label: "错误", body: r.Error})
 	}
 	for _, q := range r.Queued {
-		out = append(out, message{key: "queue-" + q.ID, queueID: q.ID, label: "待发送", body: q.Text, attachments: q.Attachments})
+		out = append(out, message{key: "queue-" + q.ID, queueID: q.ID, canSteer: q.CanSteer && r.Status == "running", label: "待发送", body: q.Text, attachments: q.Attachments})
 	}
 	// Strip any process group stubs whose steps were moved to a later group in the same turn.
 	cleaned := out[:0]
@@ -461,6 +462,9 @@ func transcript(r mobile.RunView) []message {
 
 func messageSignature(m message) string {
 	var b strings.Builder
+	if m.canSteer {
+		b.WriteString("steer|")
+	}
 	b.WriteString(m.label)
 	b.WriteByte('|')
 	b.WriteString(m.body)
@@ -1515,14 +1519,19 @@ func (a *client) row(cx *el.Context, i int) el.Element {
 				assets.Lucide(cx, "square-pen", 12, ui.accentInk),
 				el.Text("编辑").TextSize(microSize).Medium().TextColor(ui.accentInk),
 			)
+		header := row().Gap(6).Child(
+			assets.Lucide(cx, "clock", 13, ui.muted),
+			el.Text("待发送").TextSize(microSize).Medium().TextColor(ui.muted).Grow(),
+		)
+		if m.canSteer && queueID != "" {
+			header.Child(row().Name("调整方向").Px(8).MinH(el.Dp(32)).Rounded(8).Bg(ui.subtle).
+				Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
+				OnClick(func() { a.steerQueued(queueID) }).
+				Child(el.Text("调整方向").TextSize(microSize).Medium().TextColor(ui.accentInk)))
+		}
+		header.Child(editBtn)
 		qCard := el.Div().Px(14).Py(11).Rounded(14).Bg(ui.surface).Border(1, ui.seam).Gap(7).
-			Child(
-				row().Gap(6).Child(
-					assets.Lucide(cx, "clock", 13, ui.muted),
-					el.Text("待发送").TextSize(microSize).Medium().TextColor(ui.muted).Grow(),
-					editBtn,
-				),
-			)
+			Child(header)
 		if attGrid != nil {
 			qCard.Child(attGrid)
 		}

@@ -579,6 +579,21 @@ func TestPhoneQueuesAFollowUpWhileTheTurnRuns(t *testing.T) {
 		t.Fatalf("after withdrawing = %+v, %v", left, err)
 	}
 
+	// Steer the second item while the first turn is still blocked.
+	second, err = phone.QueueFollowUp(run.ID, "change direction")
+	if err != nil || len(second) != 2 || !second[1].CanSteer {
+		t.Fatalf("steer queue: %+v %v", second, err)
+	}
+	id := second[1].ID
+	if _, err := phone.SteerFollowUp(ctx, run.ID, id); err != nil {
+		t.Fatal(err)
+	}
+	if got := awaitHostedRequest(t, engine); got.Prompt != "first\n\nchange direction" {
+		t.Fatalf("steered prompt: %q", got.Prompt)
+	}
+	if _, err := phone.SteerFollowUp(ctx, run.ID, id); err == nil {
+		t.Fatal("duplicate steer succeeded")
+	}
 	// When the turn ends the host hands the queued message to the agent.
 	engine.release <- struct{}{}
 	next := awaitHostedRequest(t, engine)

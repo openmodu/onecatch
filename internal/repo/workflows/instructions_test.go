@@ -99,6 +99,9 @@ func TestInstructionSteeringLeavesFollowUpsPending(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if _, err := store.Repos.Workflows.UpdateInstructionMode(ctx, run.ID, "urgent", true, false); err == nil {
+		t.Fatal("already prioritized instruction accepted a second steer")
+	}
 	items, err := store.Repos.Workflows.ClaimInstructions(ctx, run.ID, true)
 	if err != nil || len(items) != 1 || items[0].ID != "urgent" {
 		t.Fatalf("steering drained follow-ups: %+v %v", items, err)
