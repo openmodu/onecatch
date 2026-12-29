@@ -134,6 +134,138 @@ func TestReplyDockModelInkAlignment(t *testing.T) {
 	}
 }
 
+func TestReplyDockFocusedCaretAlignsWithModelHint(t *testing.T) {
+	face, shaper := theme.Material.Face, theme.Material.Shaper
+	defer func() { theme.Material.Face, theme.Material.Shaper = face, shaper }()
+	loadMobileFonts()
+	defer applyTheme(ui.dark)
+
+	prev := theme.ReducedMotion
+	theme.ReducedMotion = true
+	defer func() { theme.ReducedMotion = prev }()
+
+	for _, tc := range []struct {
+		name             string
+		width            int
+		scale, fontScale float32
+		running          bool
+	}{
+		{"phone-1x", 411, 2.625, 1.0, false},
+		{"phone-1.3x", 411, 2.625, 1.3, false},
+		{"phone-running", 411, 2.625, 1.0, true},
+		{"tablet-1x", 834, 2.0, 1.0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			applyTheme(false)
+			status := "succeeded"
+			if tc.running {
+				status = "running"
+			}
+			a := &client{
+				page: conversation,
+				run: mobile.RunView{
+					ID:              "r",
+					Status:          status,
+					Model:           "gemini-4-neon",
+					ReasoningEffort: "high",
+				},
+			}
+			a.scroll = kit.MessageScroller(nil, 92, a.row)
+			a.setMessages()
+			root := &mobileRoot{a, el.Root(a)}
+			var ops op.Ops
+			var router input.Router
+			metric := unit.Metric{PxPerDp: tc.scale, PxPerSp: tc.scale * tc.fontScale}
+			size := image.Pt(metric.Dp(unit.Dp(tc.width)), metric.Dp(320))
+			now := time.Unix(5000, 0)
+			frame := func() {
+				ops.Reset()
+				root.Layout(layout.Context{
+					Ops:         &ops,
+					Source:      router.Source(),
+					Now:         now,
+					Constraints: layout.Exact(size),
+					Metric:      metric,
+				})
+				router.Frame(&ops)
+			}
+
+			frame()
+			fieldPos, ok := findSemanticTextboxCenter(&router, "追加指令")
+			if !ok {
+				t.Fatal("missing 追加指令")
+			}
+			router.Queue(
+				pointer.Event{Kind: pointer.Press, Source: pointer.Touch, PointerID: 1, Position: fieldPos},
+				pointer.Event{Kind: pointer.Release, Source: pointer.Touch, PointerID: 1, Position: fieldPos},
+			)
+			frame()
+			frame()
+			frame()
+
+			var fieldRect image.Rectangle
+			var walk func(n input.SemanticNode)
+			walk = func(n input.SemanticNode) {
+				if n.Desc.Label == "追加指令" {
+					fieldRect = n.Desc.Bounds
+				}
+				for _, c := range n.Children {
+					walk(c)
+				}
+			}
+			for _, n := range router.AppendSemantics(nil) {
+				walk(n)
+			}
+			if fieldRect.Empty() {
+				t.Fatal("missing field bounds")
+			}
+
+			gpu, err := headless.NewWindow(size.X, size.Y)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pixels := image.NewRGBA(image.Rectangle{Max: size})
+			if err = gpu.Frame(&ops); err == nil {
+				err = gpu.Screenshot(pixels)
+			}
+			gpu.Release()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			caretBox := image.Rectangle{Min: image.Pt(size.X, size.Y)}
+			hintBox := image.Rectangle{Min: image.Pt(size.X, size.Y)}
+			for y := fieldRect.Min.Y + 2; y < fieldRect.Max.Y-2; y++ {
+				for x := fieldRect.Min.X; x < fieldRect.Max.X; x++ {
+					c := pixels.RGBAAt(x, y)
+					if c.R < 55 && c.G < 55 && c.B < 55 {
+						caretBox.Min.X = min(caretBox.Min.X, x)
+						caretBox.Min.Y = min(caretBox.Min.Y, y)
+						caretBox.Max.X = max(caretBox.Max.X, x+1)
+						caretBox.Max.Y = max(caretBox.Max.Y, y+1)
+					} else if c.R < 200 && c.G < 200 && c.B < 200 && x > fieldRect.Min.X+metric.Dp(14) {
+						hintBox.Min.X = min(hintBox.Min.X, x)
+						hintBox.Min.Y = min(hintBox.Min.Y, y)
+						hintBox.Max.X = max(hintBox.Max.X, x+1)
+						hintBox.Max.Y = max(hintBox.Max.Y, y+1)
+					}
+				}
+			}
+			if caretBox.Empty() || hintBox.Empty() {
+				t.Fatalf("missing caret %v or hint %v", caretBox, hintBox)
+			}
+			if gap := hintBox.Min.X - caretBox.Max.X; gap < metric.Dp(2) {
+				t.Fatalf("caret %v too close to hint %v: gap=%dpx want >= %dpx", caretBox, hintBox, gap, metric.Dp(2))
+			}
+			caretCenter := float64(caretBox.Min.Y+caretBox.Max.Y) / 2
+			hintCenter := float64(hintBox.Min.Y+hintBox.Max.Y) / 2
+			if math.Abs(caretCenter-hintCenter) > float64(metric.Dp(1.5)) {
+				t.Fatalf("caret centerY=%.1f differs from hint centerY=%.1f (caret=%v hint=%v)", caretCenter, hintCenter, caretBox, hintBox)
+			}
+		})
+	}
+}
+
 func checkReplyDockMotion(t *testing.T, width, height int) {
 	prev := theme.ReducedMotion
 	defer func() { theme.ReducedMotion = prev }()

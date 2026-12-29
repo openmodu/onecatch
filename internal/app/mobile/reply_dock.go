@@ -63,7 +63,9 @@ func (a *client) replyDock(cx *el.Context, wide bool, padX float32) el.Element {
 		maxGrowLines, size = 5, 44
 		icon, glyphSize = tabletIcon, 21
 	}
-	input := a.draftEditor(replyID, "追加指令", "", maxGrowLines, size)
+	// Pass a space hint so Keel reserves its native 2dp leading caret gap before
+	// replyModelLabel instead of drawing the caret on top of the first glyph.
+	input := a.draftEditor(replyID, "追加指令", " ", maxGrowLines, size)
 	// Use the editor's mixed-script line metrics. A fixed 22dp line can
 	// grow the empty editor past the button on Android and at tablet scale.
 	_, line := cx.MeasureText("国Ag", bodySize, font.Normal)
@@ -141,7 +143,8 @@ func (a *client) replyDock(cx *el.Context, wide bool, padX float32) el.Element {
 	// A multiline placeholder starts at the editor's first baseline and can
 	// clip descenders at larger font sizes. Center the hint in the paperclip
 	// row, following the editor as it opens, without intercepting taps.
-	capsule.Child(el.Div().Absolute().Left(left).Right(right).Bottom(bottom).H(el.Dp(size)).
+	hintH := max(size, line)
+	capsule.Child(el.Div().Absolute().Left(left).Right(right).Bottom(bottom).H(el.Dp(hintH)).
 		Decorate(func(_ core.C, draw func()) {
 			// Bind processes edits during paint, after the view was built.
 			if a.draft == "" {

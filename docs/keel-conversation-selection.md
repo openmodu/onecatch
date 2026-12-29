@@ -416,3 +416,23 @@ go vet ./internal/repo/workflows ./internal/usecase/workflows ./internal/service
 将续聊帧与重复投递、快照交错回放，1× 和 2× 离屏检查中，回答的文档原文和渲染文本均未出现额外段落。`TestAgyReplyDuringSnapshotReplay` 使用模拟帧逐次核对快照抢先到达、结束全文和结果事件，并保留不同版本中有意重复的文字。相同文本或相同 ACP `messageId` 都不足以判定某个块是重发。
 
 尚未在用户的 Mac 上复现。再次出现时，对比同一时刻的截图和消息下方“复制消息”取得的原文。原文也重复时，核对同一步骤、同一 `streamId` 的增量与结束全文。只有画面重复时，检查 Markdown 渲染和窗口绘制。另记录生成结束和重开会话后是否仍然重复。
+
+## Android 复制与粘贴回归（2026-12-29）
+
+升级到 Keel v0.6.15 切用内置触控选区与长按菜单后，用户反馈 Android 端复制、粘贴再次失效。排查发现四处关联根因均在 Keel 底层：
+
+- **Android 剪贴板写入/读取在无 Looper 的后台 JNI 线程执行**：`gio/app/os_android.go` 的 `WriteClipboard` 与 `ReadClipboard` 直接经 `runInJVM` 调用 `Gio.writeClipboard` / `Gio.readClipboard` 并传入 `android.appCtx`。Android 10-15 在无 Looper 线程调用 `ClipboardManager` 会抛异常并被 `WriteClipboard` 静默忽略，导致所有复制（Markdown 正文、气泡文本、输入框及复制按钮）和回退读取失效；`Gio.readClipboard` 对 `coerceToText(ctx)` 也缺少判空。现改为通过 `runOnMain` 在 Android 主 UI Looper 线程执行，并优先取当前 `GioView.getContext()`（前台 Activity 上下文），`Gio.java` 补充空指针保护。
+- **底部输入框长按被键盘弹出与回复栏展开取消**：Keel v0.6.15 在 `ui/el/input_touch.go` 中用 `rootOrigin.Sub(touch.pressOrigin) > 3dp` 取消长按。OneCatch 对话底部回复栏 `replyDock` 在聚焦时会向上展开 40dp，且软键盘弹出还会将视口上推约 300dp，直接触发漂移取消，导致无法长按呼出“粘贴”浮窗。现改为比较祖先滚动容器的累计偏移 `scrollParentOffset()`，仅在实际滚动时取消长按，保留键盘/底栏位移场景下的长按，并在静止长按触发时沿用 `touch.pressLocal`。
+- **保留帧 `repaint` 漏绘触控浮层与剪贴板刷新**：真实窗口启用 `RetainFrames()` 后，`ui/el/repaint.go` 的 `repaint()` 缺少 `beginTouchOverlay()`、`paintTouchOverlay()` 与 `flushClipboard()`，在长按激活帧伴随触控微抖动时会漏绘浮层或延迟写入剪贴板。现已补齐。
+- **Markdown 浮动菜单未继承选区焦点**：`ui/el/touch_overlay.go` 的 `ShowTouchPill` 传 `keepFocus = nil`，现当存在活跃手柄时自动继承 `handleKeepFocus`，避免点击“全选/复制”时丢失选区焦点。
+- **浮动菜单边角/分隔线漏点与输入框复制跨帧延迟（偶发复制不上）**：`paintTouchPill` 原先没有整条胶囊的底托命中区，且每个按钮命中区被 20dp 圆角和 4dp 外边距、1dp 分隔线裁切，拇指落在边角或分隔线会穿透到根背景触发 `blur`，弹窗直接消失但不写入剪贴板；此外点击“复制”未执行 `pointer.GrabCmd`，输入框“复制/剪切”还延迟到下一帧才读选区。现为整条胶囊添加命中底托并改为无缝矩形按钮命中区、按下时抓捕指针，输入框点击“复制/剪切”当帧立即调用 `WriteClipboard`。
+- **会话底部回复框空光标与占位文字垂直/水平偏移**：`replyDock` 改用独立 `replyModelLabel` 绘制占位提示并给 `draftEditor` 传空字符串 `""` 后，`ui/internal/editorstyle/caret.go` 在 `style.Hint == ""` 时跳过 `hintBaseline` 对齐与 2dp 前置间距，导致空光标退回 Gio 空缓冲区基线（在 2.625× Pixel 8 布局下比占位文字高 8–10px、比首字高 9.5–12.5px），同时左半边被裁切并紧贴占位首字母；大字号下 `replyModelLabel` 固定 `H(size)` 也会和增高的输入框错位。现 `editorstyle/caret.go` 在空编辑器无可见提示时改用 `"国Ag"` 计算基线且不裁切左半边光标，`replyDock` 传入 `" "` 保留 2dp 光标前置间距并用 `max(size, line)` 对齐占位容器高度；离屏像素测试 `TestReplyDockFocusedCaretAlignsWithModelHint` 确认 1×/1.3× 字号与平板下光标与占位垂直中心误差 ≤ 1.5px、水平间距 ≥ 2dp。
+
+回归与验证：
+
+- Keel 新增 `TestInputTouchLongPressSurvivesKeyboardResizeAndCancelsOnScroll`、`TestEmptyCaretWithoutHintMatchesTypedBaseline`，覆盖底部输入框随键盘缩高保持长按粘贴、滚动取消长按、输入框复制即时写入剪贴板以及空编辑器无可见提示时的光标基线。
+- OneCatch 新增 `internal/app/mobile/clipboard_touch_test.go` 与 `TestReplyDockFocusedCaretAlignsWithModelHint`：`TestAndroidReplyDockLongPressPasteAcrossKeyboardAndExpansion` 修复前复现底部回复栏展开加键盘缩高导致长按取消，修复后通过并验证点击“粘贴”写入草稿；`TestAndroidConversationMessageLongPressCopyWithRetainFrames` 在 `RetainFrames()` 与触控微抖动/边角点击下验证用户气泡和助手 Markdown 的长按、全选、复制。
+- Keel 修复已合并至 `main`（提交 `1c0a7b4`）并发布正式标签与 GitHub Release [`v0.6.16`](https://github.com/dyike/keel/releases/tag/v0.6.16)。OneCatch 已移除本地 `go.work`/`go.work.sum` 与临时 Keel worktree，并将 `go.mod`/`go.sum` 锁定为 `github.com/dyike/keel v0.6.16`。
+- 在 `GOWORK=off` 下复验通过：`go mod verify`、`EGL_PLATFORM=surfaceless go test ./internal/app/mobile ./internal/app/keel ./cmd/app -count=1`、`go vet ./internal/app/mobile ./internal/app/keel ./cmd/app` 与 `ANDROID_HOME=/home/ityike/Android/Sdk go tool keel build -target android -arch arm64`（产出 `dist/android/onecatch-keel.apk`）。
+
+本机当前未连接 `adb` 真机，尚未在 Android 实体机上安装复测 `v0.6.16` 对应的最终 APK；测试与 APK 编译通过不等同于真机验收。
