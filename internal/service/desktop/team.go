@@ -152,10 +152,42 @@ func (a *Service) TeamSession(id string, offset int64) (teamrun.Session, []teamr
 }
 
 func (a *Service) SubmitTeamMessage(ctx context.Context, id, text string) error {
-	if strings.TrimSpace(text) == "" {
-		return errors.New("请填写指令")
+	return a.SubmitTeamMessageWithAttachments(ctx, id, text, nil)
+}
+
+func (a *Service) SubmitTeamMessageWithAttachments(ctx context.Context, id, text string, attachments []string) error {
+	if strings.TrimSpace(text) == "" && len(attachments) == 0 {
+		return errors.New("请填写指令或添加图片")
 	}
-	return a.teamQueue.Enqueue(ctx, id, text, false)
+	return a.teamQueue.EnqueueWithAttachments(ctx, id, text, attachments, false)
+}
+
+func (a *Service) SetTeamSandbox(ctx context.Context, jobID, taskID, sandbox string) error {
+	sandbox = strings.TrimSpace(sandbox)
+	if sandbox != "read-only" && sandbox != "workspace-write" {
+		return errors.New("自主团队仅支持只读或工作区读写权限")
+	}
+	if taskID = strings.TrimSpace(taskID); taskID != "" && teamrun.IsSession(taskID) {
+		if err := a.teamQueue.SetSandbox(ctx, taskID, sandbox); err != nil {
+			return err
+		}
+	}
+	if jobID = strings.TrimSpace(jobID); jobID != "" {
+		snap, err := a.team.Snapshot(ctx)
+		if err != nil {
+			return err
+		}
+		for _, j := range snap.Jobs {
+			if j.ID == jobID {
+				if j.Sandbox == sandbox {
+					return nil
+				}
+				j.Sandbox = sandbox
+				return a.team.EditGoal(ctx, j)
+			}
+		}
+	}
+	return nil
 }
 
 func (a *Service) tickTeam(ctx context.Context) error {
@@ -268,8 +300,31 @@ type TeamLivePermission struct {
 }
 
 // ListTeamLivePermissions returns active runtime tool-permission prompts owned
-// by team jobs so the team channel can surface one-tap allow/deny cards.
+// by team jobs (including those owned by a running team-daemon) so the desktop
+// and paired phones can surface one-tap allow/deny cards.
 func (a *Service) ListTeamLivePermissions(ctx context.Context) ([]TeamLivePermission, error) {
+	out, err := a.listLocalTeamLivePermissions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	remote, rerr := a.fetchDaemonTeamLivePermissions(ctx)
+	if rerr == nil && len(remote) > 0 {
+		seen := make(map[string]bool, len(out))
+		for _, item := range out {
+			seen[item.RunID+"\x00"+item.RequestID] = true
+		}
+		for _, item := range remote {
+			key := item.RunID + "\x00" + item.RequestID
+			if !seen[key] {
+				seen[key] = true
+				out = append(out, item)
+			}
+		}
+	}
+	return out, nil
+}
+
+func (a *Service) listLocalTeamLivePermissions(ctx context.Context) ([]TeamLivePermission, error) {
 	snap, err := a.TeamSnapshot(ctx)
 	if err != nil {
 		return nil, err
@@ -278,6 +333,9 @@ func (a *Service) ListTeamLivePermissions(ctx context.Context) ([]TeamLivePermis
 	for _, j := range snap.Jobs {
 		if j.RunID != "" {
 			byRun[j.RunID] = j
+		}
+		if j.TaskID != "" {
+			byRun[j.TaskID] = j
 		}
 	}
 	if len(byRun) == 0 || a.runtimes == nil {

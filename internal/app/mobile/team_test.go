@@ -1,0 +1,349 @@
+package mobile
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/dyike/keel/ui/el"
+	"github.com/dyike/keel/ui/window"
+	"github.com/dyike/keel/ui/window/windowtest"
+	domain "github.com/openmodu/onecatch/internal/domain/team"
+	"github.com/openmodu/onecatch/internal/service/mobile"
+	"github.com/openmodu/onecatch/internal/service/teamrun"
+	"github.com/openmodu/onecatch/internal/service/worker"
+	"github.com/openmodu/onecatch/internal/usecase/agentrun"
+)
+
+func teamTestClient(t *testing.T) *client {
+	t.Helper()
+	now := time.Now()
+	a := &client{
+		page:      inbox,
+		prefsPath: filepath.Join(t.TempDir(), mobilePrefsFilename),
+		device:    worker.Info{ID: "mac", Name: "MacBook Pro", BaseURL: "https://192.168.1.10:9232"},
+		devices:   []worker.Info{{ID: "mac", Name: "MacBook Pro", BaseURL: "https://192.168.1.10:9232"}},
+		host: mobile.HostSnapshot{
+			TeamSupported: true,
+			Projects:      []worker.WorkspaceMapping{{ID: "p1", Name: "OneCatch"}},
+			Runtimes:      map[string]bool{"codex": true},
+			Runs: []mobile.RunView{
+				{ID: "r1", ConversationID: "c1", WorkspaceID: "p1", Title: "工作台会话 A", Status: "succeeded", Runtime: "codex", UpdatedAt: now},
+			},
+		},
+		team: mobileTeamState{
+			view:   "channel",
+			loaded: true,
+			snapshot: worker.TeamSnapshot{
+				PendingCount: 2,
+				LivePermissions: []worker.TeamLivePermission{{
+					RunID:     "ts_1",
+					RequestID: "perm_1",
+					JobID:     "j1",
+					TaskID:    "ts_1",
+					JobTitle:  "修复构建脚本",
+					ToolName:  "bash",
+					Title:     "运行 go test",
+					Detail:    "go test ./...",
+				}},
+				State: domain.State{
+					Version: 5,
+					Channels: []domain.Channel{{
+						Slug: "mobile-team",
+						Name: "移动端自主团队",
+						Goal: "打通移动端自主团队交互",
+					}},
+					Jobs: []domain.Job{
+						{ID: "j1", TaskID: "ts_1", WorkspaceID: "p1", Title: "修复构建脚本", Prompt: "检查并修复 CI 构建失败", Status: "running", Harness: "codex", Summary: "已定位到环境变量缺失", LastActivityAt: now},
+					},
+					Decisions: []domain.Decision{{
+						ID:             "d1",
+						JobID:          "j1",
+						Question:       "是否立即发布移动端预览包？",
+						Options:        []string{"立即发布", "等明天再发"},
+						Recommendation: "立即发布",
+						CreatedAt:      now,
+					}},
+					Feed: []domain.FeedItem{
+						{ID: "f1", Kind: "owner", From: "我", Text: "检查一下今天移动端构建状态", Channels: []string{"mobile-team"}, At: now.Add(-2 * time.Minute)},
+						{ID: "f2", Kind: "brain", From: "协调员", Text: "已派工程师排查，结果如下。", Brief: &domain.BriefTag{Tag: "flag", Reason: "milestone", Why: "关键里程碑", Agent: "lead"}, Channels: []string{"mobile-team"}, JobID: "j1", At: now.Add(-time.Minute)},
+					},
+				},
+			},
+		},
+	}
+	return a
+}
+
+func TestPhonePlanAModeSwitcherAndTeamViews(t *testing.T) {
+	a := teamTestClient(t)
+	a.draft = "工作台草稿保留"
+	w := windowtest.New(t, window.Options{Width: 390, Height: 820, Content: el.Root(a)})
+
+	// Default landing is Workbench with Plan A top chrome (device switcher + 「工作台 | 自主团队」).
+	w.Want("工作台")
+	w.Want("自主团队")
+	w.Want("工作台会话 A")
+	w.Want("切换电脑")
+
+	// Verify switcher fits cleanly on narrow 320dp phones too.
+	w.Resize(320, 740)
+	wb, tm := w.Find("工作台"), w.Find("自主团队")
+	if wb.X+wb.Width > tm.X {
+		t.Fatalf("mode switcher segments overlap at 320dp: wb=%+v tm=%+v", wb, tm)
+	}
+	w.Resize(390, 820)
+
+	// Switch to Autonomous Team: completely new UI, workbench list hidden.
+	w.Click("自主团队")
+	if !a.inTeamMode() {
+		t.Fatal("expected team mode after tapping 自主团队")
+	}
+	if a.prefs.Mode != "team" {
+		t.Fatalf("expected persisted mode=team, got %q", a.prefs.Mode)
+	}
+	w.WantNot("工作台会话 A")
+	w.Want("主会话")
+	w.Want("待决定")
+	w.Want("简报")
+	w.Want("动态")
+	w.Want("去处理待决定")
+
+	// Type a team chat draft, then switch back to Workbench and verify draft isolation.
+	w.Click("团队指令")
+	w.Type("帮我巡检一下 PR")
+	w.Click("工作台")
+	if a.inTeamMode() {
+		t.Fatal("expected workbench mode after tapping 工作台")
+	}
+	w.Want("工作台会话 A")
+	if a.draft != "工作台草稿保留" || a.team.chatDraft != "帮我巡检一下 PR" {
+		t.Fatalf("drafts not isolated: workbench=%q team=%q", a.draft, a.team.chatDraft)
+	}
+
+	// Switch back to Team and walk through Pending -> Hard-gate confirm -> Briefing -> Activity -> Job detail.
+	w.Click("自主团队")
+	w.Click("待决定")
+	w.Want("允许一次")
+	w.Want("是否立即发布移动端预览包？")
+
+	// Enabling hard-gate unlock must open 2-step confirmation sheet before submitting.
+	w.Click("同时临时解锁本次硬门控")
+	w.Click("A 立即发布")
+	w.Want("确认临时解锁本次硬门控？")
+	w.Click("取消")
+	w.WantNot("确认临时解锁本次硬门控？")
+
+	w.Click("简报")
+	w.Want("有帮助")
+	w.Want("不重要")
+
+	w.Click("动态")
+	w.Want("# 移动端自主团队")
+	w.Want("修复构建脚本")
+	w.Click("修复构建脚本")
+	// Job with an existing session opens the full conversation in one tap.
+	if a.team.view != "session" {
+		t.Fatalf("expected direct session view, got %q", a.team.view)
+	}
+	w.Want("任务追加指令")
+	// Tapping the session header title opens the job overview / actions page.
+	w.Click("修复构建脚本")
+	w.Want("查看执行日志")
+	w.Click("返回")
+	w.Want("幕僚长巡检")
+}
+
+func TestTabletModeSwitcherAndTeamSplitView(t *testing.T) {
+	a := teamTestClient(t)
+	w := windowtest.New(t, window.Options{Width: 1200, Height: 800, Content: el.Root(a)})
+
+	// Workbench split-view starts with 「工作台 | 自主团队」 at the top of the sidebar.
+	w.Want("工作台")
+	w.Want("自主团队")
+	w.Want("工作台会话 A")
+
+	// Switch to Team: sidebar transforms into Team navigation, detail shows Team Main Channel.
+	w.Click("自主团队")
+	w.WantNot("工作台会话 A")
+	w.Want("主会话")
+	w.Want("待你决定")
+	w.Want("简报")
+	w.Want("# 移动端自主团队")
+	w.Want("修复构建脚本")
+	w.Want("团队指令")
+
+	// Navigate within tablet split-view.
+	w.Click("待你决定")
+	w.Want("允许一次")
+	w.Want("是否立即发布移动端预览包？")
+
+	// Portrait iPad (744dp) uses overlay drawer for Team sidebar too.
+	w.Resize(744, 900)
+	w.Click("展开会话列表")
+	w.Want("任务与频道")
+	w.Click("关闭会话列表")
+
+	// Unsupported host shows graceful fallback card.
+	a.team.unsupported = true
+	w.Resize(1200, 800)
+	w.Want("电脑端暂未开启自主团队接口")
+	w.Click("回到工作台")
+	if a.inTeamMode() {
+		t.Fatal("expected 回到工作台 to return to workbench mode")
+	}
+	w.Want("工作台会话 A")
+}
+
+func TestMobileTeamSessionLogUsesNativeConversationRendering(t *testing.T) {
+	now := time.Now()
+	a := teamTestClient(t)
+	a.mode = "team"
+	a.team.view = "session"
+	a.team.session = teamSessionState{
+		taskID:   "ts_1",
+		jobID:    "j1",
+		jobTitle: "核查 keel GitHub Releases 与 Tags",
+		session: teamrun.Session{
+			ID:          "ts_1",
+			JobID:       "j1",
+			Title:       "核查 keel GitHub Releases 与 Tags",
+			WorkspaceID: "p1",
+			Harness:     "codex",
+			Status:      "running",
+		},
+		records: []teamrun.Record{
+			{Turn: 1, Owner: true, Event: agentrun.Event{Kind: agentrun.KindMessage, Text: "只读核查 keel 仓库的 GitHub Releases 和远端 Git Tags。", At: now}},
+			{Turn: 1, Event: agentrun.Event{Kind: agentrun.KindStarted, Text: "c7209a51-bbd7-45d9-841e-79e07f620702", At: now.Add(time.Second)}},
+			{Turn: 1, Event: agentrun.Event{Kind: agentrun.KindMessage, StreamID: "m1", Phase: agentrun.StreamEnd, Text: "我会通过 GitHub API 和 git 只读核查 keel 仓库的 Releases 与 Tags。", At: now.Add(2 * time.Second)}},
+			{Turn: 1, Event: agentrun.Event{Kind: agentrun.KindToolUse, StreamID: "t1", Text: `Tool {"command":"git remote -v; gh auth status 2>&1 | head -20","description":"Inspect repo remotes and gh auth"}`, At: now.Add(3 * time.Second)}},
+			{Turn: 1, Event: agentrun.Event{Kind: agentrun.KindToolResult, StreamID: "t1", Phase: agentrun.StreamEnd, Text: "origin git@github.com:dyike/keel.git (fetch)\ngithub.com Logged in", At: now.Add(4 * time.Second)}},
+		},
+	}
+	a.syncTeamSessionMessages(false)
+
+	w := windowtest.New(t, window.Options{Width: 390, Height: 820, Content: el.Root(a)})
+	w.Want("核查 keel GitHub Releases 与 Tags")
+	w.Want("只读核查 keel 仓库的 GitHub Releases 和远端 Git Tags。")
+	w.Want("我会通过 GitHub API 和 git 只读核查 keel 仓库的 Releases 与 Tags。")
+	w.Want("任务追加指令")
+	// Internal protocol UUID and raw JSON tool payload must never be dumped as cards.
+	w.WantNot("c7209a51-bbd7-45d9-841e-79e07f620702")
+	w.WantNot(`Tool {"command":`)
+	w.WantNot("Turn 1 · started")
+
+	if dir := os.Getenv("ONECATCH_TEAM_PREVIEW"); dir != "" {
+		if err := window.Screenshot(el.Root(a), 390, 820, filepath.Join(dir, "team-session-phone.png")); err != nil {
+			t.Fatal(err)
+		}
+		if err := window.Screenshot(el.Root(a), 1200, 800, filepath.Join(dir, "team-session-tablet.png")); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestFormatTeamFeedDisplayTextExtractsTruncatedVerdictJSON(t *testing.T) {
+	truncated := "团队返回格式无效：补齐完成，但有一处遗留。\n\n```json\n{\"verdict\":\"pass\",\"summary\":\"已为 v0.6.12-v0.6.15 补建 Release\",\"team\":{\"followups\":[{\"prompt\":\"在 keel 仓库为现有标签 v0.6.12"
+	got := formatTeamFeedDisplayText(truncated)
+	want := "补齐完成，但有一处遗留。\n\n已为 v0.6.12-v0.6.15 补建 Release"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestTeamSessionLongUserMessageExpandToggleDoesNotCrash(t *testing.T) {
+	now := time.Now()
+	a := teamTestClient(t)
+	a.mode = "team"
+	a.team.view = "session"
+	a.team.snapshot.State.Jobs[0].TaskID = "ts_long"
+	a.team.snapshot.State.Jobs[0].Status = "completed"
+	a.scroll = nil // Team session uses a.team.session.scroll, never a.scroll.
+	longPrompt := "核查 dyike/keel 的全部远端 Tags 与 GitHub Releases，逐版本比对关联标签、提交指向和发布状态。上次任务因返回格式无效而失败，但报告称已补建 v0.6.12 至 v0.6.15，并存在副作用和遗留问题。先核实实际状态，避免重复发布。对仍缺少 Release 的历史版本给出清晰方案，并列出所有差异清单、修复步骤与验证证据。"
+	a.team.session = teamSessionState{
+		taskID:   "ts_long",
+		jobID:    "j1",
+		jobTitle: "复核并补齐 Keel GitHub Releases",
+		session: teamrun.Session{
+			ID:          "ts_long",
+			JobID:       "j1",
+			Title:       "复核并补齐 Keel GitHub Releases",
+			WorkspaceID: "p1",
+			Harness:     "codex",
+			Status:      "completed",
+		},
+		records: []teamrun.Record{
+			{Turn: 1, Owner: true, Event: agentrun.Event{Kind: agentrun.KindMessage, Text: longPrompt, At: now}},
+			{Turn: 1, Event: agentrun.Event{Kind: agentrun.KindMessage, StreamID: "m1", Phase: agentrun.StreamEnd, Text: `{"verdict":"ask_human","summary":"两次独立拉取远端数据，核查结果一致。","team":{"options":["补发 v0.2.2","保持现状"]}}`, At: now.Add(time.Second)}},
+		},
+	}
+	a.syncTeamSessionMessages(false)
+
+	w := windowtest.New(t, window.Options{Width: 390, Height: 820, Content: el.Root(a)})
+	w.Want("展开全文")
+	w.Want("两次独立拉取远端数据，核查结果一致。")
+	w.WantNot(`"verdict"`)
+
+	// Tapping 展开全文 must expand in place using a.team.session.scroll without crashing.
+	w.Click("展开全文")
+	w.Want("收起")
+	w.Click("收起")
+	w.Want("展开全文")
+
+	// Team session follow-up bar reuses Workbench reply_dock: collapsed shows
+	// attach + model hint; focusing/typing expands full-width and reveals
+	// 会话权限 and 发送.
+	w.Want("添加图片")
+	w.WantNot("会话权限")
+	w.Click("任务追加指令")
+	w.Type("再核查一次")
+	w.Want("会话权限")
+	w.Want("发送")
+	w.Click("会话权限")
+	w.Want("任务权限")
+	w.Click("取消")
+	w.WantNot("任务权限")
+}
+
+func TestTeamFailedSessionFollowUpInputFocusStaysActive(t *testing.T) {
+	now := time.Now()
+	a := teamTestClient(t)
+	a.mode = "team"
+	a.team.view = "session"
+	a.team.snapshot.State.Jobs[0].TaskID = "ts_failed"
+	a.team.snapshot.State.Jobs[0].Status = "failed"
+	a.team.session = teamSessionState{
+		taskID:   "ts_failed",
+		jobID:    "j1",
+		jobTitle: "审查 Keel 最新 3 个正式 Release",
+		session: teamrun.Session{
+			ID:          "ts_failed",
+			JobID:       "j1",
+			Title:       "审查 Keel 最新 3 个正式 Release",
+			WorkspaceID: "p1",
+			Harness:     "dsh",
+			Status:      "failed",
+			Summary:     `团队返回格式无效：{"verdict":"fail","summary":"已核实 dyike/keel 最新 3 个正式 Release，存在风险。","team":{}}`,
+		},
+		records: []teamrun.Record{
+			{Turn: 1, Owner: true, Event: agentrun.Event{Kind: agentrun.KindMessage, Text: "审查最新 3 个正式 Release", At: now}},
+			{Turn: 1, Event: agentrun.Event{Kind: agentrun.KindMessage, StreamID: "m1", Phase: agentrun.StreamEnd, Text: "发现三处风险。", At: now.Add(time.Second)}},
+		},
+	}
+	a.syncTeamSessionMessages(false)
+
+	w := windowtest.New(t, window.Options{Width: 390, Height: 820, Content: el.Root(a)})
+	w.Want("已核实 dyike/keel 最新 3 个正式 Release，存在风险。")
+	w.WantNot("团队返回格式无效：{")
+
+	// Tapping the follow-up input hides the failure banner via a stable hidden
+	// slot so Keel does not shift the TextArea sibling index or drop focus.
+	w.Click("任务追加指令")
+	w.Type("按刚才发现的风险逐项修一下")
+	w.Want("会话权限")
+	w.Want("发送")
+	if got := *a.teamDraftPtr(&a.team.jobFollowDrafts, "j1"); got != "按刚才发现的风险逐项修一下" {
+		t.Fatalf("draft = %q, want %q", got, "按刚才发现的风险逐项修一下")
+	}
+}

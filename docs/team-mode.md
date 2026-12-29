@@ -99,9 +99,8 @@ CI 状态 `completed` 只表示结束，不表示成功。恢复消息明确要�
 ## 本机运行与管理
 
 - 在「项目频道」选择项目和权限，可以发送目标、留言及打开成员任务。最近五条同项目留言会作为新任务背景。「团队周报」按 UTC 自然日统计近两周的派发、完成、失败和决定，可从该页配置每周只读项目巡检。
-- 在长期记忆页选择项目，点击同步会更新项目根目录 `AGENTS.md` 和 `CLAUDE.md` 中的 OneCatch 标记段。仅同步适用于该项目、已确认且未绑定特定成员的记忆；其他段落保留。
+- 在规则与记忆页选择项目，点击同步会更新项目根目录已有的 `AGENTS.md` / `CLAUDE.md`（均不存在时仅新建 `AGENTS.md`）中的 OneCatch 标记段。同步内容包括适用于该项目的已确认全局记忆、项目级记忆及项目经验教训；其他段落保留。
 - 在决策收件箱对已由本人回答的问题授权复用。自主模式下，同一目标的问题、选项和影子建议与授权记录匹配后可自动继续。修改目标清除其复用授权。此功能仅处理团队决定。工具审批沿用原对话。
-- 调度设置支持添加已登录的 Codex、Claude 配置目录。也可在数据目录的 `team-accounts.json` 中维护按优先级排列的绝对路径数组，例如 `{"codex":["/absolute/profile-a","/absolute/profile-b"]}`。新运行读取额度选择可用目录，配置文件仅保存路径；同一运行保持账号绑定以恢复原会话。
 - 系统按可用 CPU 数限制新派发。在 Linux 额外检查负载和可用内存，低内存时暂缓派发。对失败任务可直接启动项目诊修，设置页可开启每轮失败后自动诊修一次，使用原目标的沙箱权限。
 - 独立运行使用 `onecatch team-daemon --data-dir /path/to/data`，应与桌面使用同一数据目录。支持 Linux 用户 systemd 和 macOS LaunchAgent：`python3 build/team/install-service.py install --binary /absolute/path/to/onecatch`，自定义数据目录时追加 `--data-dir`；卸载使用 `python3 build/team/install-service.py remove`。运行期间由后台服务优先调度，通过带令牌的本机回环连接处理后台 Agent 的交互回复。停止服务后桌面恢复调度。
 - 团队 Agent 可返回 `github-pull`，URL 为 `https://github.com/OWNER/REPO/pull/ID`，或 `github-deployment`，URL 为 `https://api.github.com/repos/OWNER/REPO/deployments/ID`。检查使用本机已有的 gh 登录权限。

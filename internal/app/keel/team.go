@@ -1056,11 +1056,10 @@ func (a *app) teamFeedRow(cx *el.Context, item domain.FeedItem) el.Element {
 			}
 			meta := el.Div().Row().Items(el.Center).Gap(8).Child(el.Text(sender).TextSize(13).Medium(), el.Text(ts).TextSize(11).TextColor(theme.Muted), a.teamCopy(cx, item.ID, item.Text))
 			if a.team.view == "channel" && item.TaskID != "" {
-				meta.Child(button("查看任务", func() {
+				meta.Child(button("查看对话", func() {
 					for _, j := range a.team.snapshot.Jobs {
 						if j.TaskID == item.TaskID {
-							a.team.jobID = j.ID
-							a.selectTeamPage("job")
+							a.openTeamJob(j)
 							return
 						}
 					}
@@ -1517,9 +1516,9 @@ func (a *app) teamJobCard(cx *el.Context, j domain.Job) el.Element {
 	if strings.TrimSpace(j.Prompt) != "" {
 		card.Child(el.Text(j.Prompt).MaxLines(3).TextSize(13).LineHeight(1.5))
 	}
-	if j.Summary != "" {
+	if summary := formatTeamDisplayText(j.Summary); summary != "" {
 		card.Child(el.Div().Px(12).Py(9).Rounded(8).Bg(theme.Subtle).Child(
-			el.Text(j.Summary).MaxLines(5).TextSize(12.5).TextColor(theme.Muted).LineHeight(1.5),
+			el.Text(summary).MaxLines(5).TextSize(12.5).TextColor(theme.Muted).LineHeight(1.5),
 		))
 	}
 	if j.Error != "" {
@@ -1533,13 +1532,15 @@ func (a *app) teamJobCard(cx *el.Context, j domain.Job) el.Element {
 		card.Child(el.Text("子任务 · " + j.ParentID).TextSize(11).TextColor(theme.Muted))
 	}
 	controls := el.Div().Row().Wrap().Items(el.Center).Gap(6)
-	controls.Child(teamActionBtn("任务详情", func() { a.team.jobID = j.ID; a.selectTeamPage("job") }, false).Render(cx))
 	if j.TaskID != "" {
 		label := "查看对话"
 		if teamNeedsAttention(j) {
 			label = "处理 / 继续"
 		}
-		controls.Child(teamActionBtn(label, func() { a.openTeamTask(j.TaskID) }, teamNeedsAttention(j)).Render(cx))
+		controls.Child(teamActionBtn(label, func() { a.openTeamJob(j) }, teamNeedsAttention(j)).Render(cx))
+		controls.Child(teamActionBtn("任务概览", func() { a.team.jobID = j.ID; a.selectTeamPage("job") }, false).Render(cx))
+	} else {
+		controls.Child(teamActionBtn("任务详情", func() { a.team.jobID = j.ID; a.selectTeamPage("job") }, false).Render(cx))
 	}
 	action := func(name string) {
 		a.teamAction(func(ctx context.Context) error { return a.backend.service.TeamGoalAction(ctx, j.ID, name) })

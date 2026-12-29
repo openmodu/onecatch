@@ -1,54 +1,26 @@
 package keeldesktop
 
 import (
-	"bytes"
-	"embed"
 	"fmt"
-	"image/png"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/dyike/keel/ui/core"
 	"github.com/dyike/keel/ui/el"
-	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/markdown"
 	"github.com/dyike/keel/ui/theme"
+	uiassets "github.com/openmodu/onecatch/internal/app/keel/assets"
 	domain "github.com/openmodu/onecatch/internal/domain/team"
 	desktopservice "github.com/openmodu/onecatch/internal/service/desktop"
 	"github.com/openmodu/onecatch/internal/service/teamrun"
 )
 
-// Rendered at 3x from huacnlee/noop app/avatars.ts. See assets/noop/LICENSE.
-//
-//go:embed assets/noop/*.png
-var teamFaces embed.FS
-
-var teamPortraits = sync.OnceValue(func() map[string]*kit.ImageView {
-	faces := map[string]*kit.ImageView{}
-	for name, id := range map[string]string{"协调员": "kai", "幕僚长": "hermes", "研究员": "scribe", "审查员": "sentinel", "工程师": "argus", "团队助手": "ferris"} {
-		data, _ := teamFaces.ReadFile("assets/noop/" + id + ".png")
-		if img, err := png.Decode(bytes.NewReader(data)); err == nil {
-			faces[name] = kit.Image(img, name).Size(32, 32).Rounded(16)
-		}
-	}
-	return faces
-})
-
 func teamSenderBadge(cx *el.Context, name string, assistant bool) el.Element {
 	if name == "" && assistant {
 		name = "团队助手"
 	}
-	if img := teamPortraits()[name]; img != nil {
-		return el.Div().Size(el.Dp(32)).NoShrink().Child(img.Render(cx))
-	}
-	initial := "团"
-	for _, r := range name {
-		initial = string(r)
-		break
-	}
-	return el.Div().Size(el.Dp(32)).NoShrink().Rounded(16).Center().Bg(teamTintedBg(theme.Info, 30)).Child(el.Text(initial).TextSize(14).Medium())
+	return uiassets.TeamAvatar(cx, name, 32)
 }
 
 func teamInputBar(id string) *el.DivEl {
@@ -61,6 +33,7 @@ func teamInputWrap(box el.Element) el.Element {
 
 // Keep team documents separate from workbench selection, links and image state.
 func (a *app) teamBody(cx *el.Context, id, text string) el.Element {
+	text = formatTeamDisplayText(text)
 	if id == "" {
 		return el.Text(text).TextSize(15).LineHeight(1.55)
 	}
@@ -79,6 +52,75 @@ func (a *app) teamBody(cx *el.Context, id, text string) el.Element {
 		a.team.selectable = append(a.team.selectable, doc)
 	}
 	return renderConversationDocument(cx, doc)
+}
+
+// formatTeamDisplayText converts legacy/raw team JSON verdict dumps (such as
+// historical "团队返回格式无效：{ \"verdict\":..., \"summary\":... }" records)
+// into clean human-readable Markdown prose.
+func formatTeamDisplayText(raw string) string {
+	text := strings.TrimSpace(raw)
+	if text == "" {
+		return ""
+	}
+	body := strings.TrimSpace(strings.TrimPrefix(text, "团队返回格式无效："))
+	if summary := extractDesktopVerdictSummary(body); summary != "" {
+		if idx := strings.Index(body, "```"); idx > 0 {
+			intro := strings.TrimSpace(body[:idx])
+			if intro != "" && !strings.Contains(summary, intro) {
+				return intro + "\n\n" + summary
+			}
+		}
+		return summary
+	}
+	return text
+}
+
+func extractDesktopVerdictSummary(body string) string {
+	if !strings.Contains(body, `"verdict"`) || !strings.Contains(body, `"summary"`) {
+		return ""
+	}
+	const key = `"summary"`
+	pos := strings.Index(body, key)
+	if pos < 0 {
+		return ""
+	}
+	rest := strings.TrimSpace(body[pos+len(key):])
+	if !strings.HasPrefix(rest, ":") {
+		return ""
+	}
+	rest = strings.TrimSpace(rest[1:])
+	if !strings.HasPrefix(rest, `"`) {
+		return ""
+	}
+	var out strings.Builder
+	escaped := false
+	for i := 1; i < len(rest); i++ {
+		ch := rest[i]
+		if escaped {
+			switch ch {
+			case 'n':
+				out.WriteByte('\n')
+			case 'r':
+			case 't':
+				out.WriteByte('\t')
+			case '"', '\\', '/':
+				out.WriteByte(ch)
+			default:
+				out.WriteByte(ch)
+			}
+			escaped = false
+			continue
+		}
+		if ch == '\\' {
+			escaped = true
+			continue
+		}
+		if ch == '"' {
+			break
+		}
+		out.WriteByte(ch)
+	}
+	return strings.TrimSpace(out.String())
 }
 
 func (s *teamState) selectableTimeline(cx *el.Context, timeline *el.DivEl) el.Element {
@@ -158,15 +200,20 @@ func (a *app) teamJobPage(cx *el.Context) el.Element {
 		if j.ID != s.jobID {
 			continue
 		}
-		head := el.Div().Row().Items(el.Center).Gap(8).Child(teamStatusPill(teamStatus(j), teamStatusTone(j)), el.Text(j.ID).TextSize(12).TextColor(theme.Muted).Grow().W(el.Dp(0)).MaxLines(1))
-		if j.TaskID != "" {
-			head.Child(teamActionBtn("完整对话", func() { a.openTeamTask(j.TaskID) }, false).Render(cx))
-		}
+		memberName := ""
 		var parts []string
 		for _, m := range s.snapshot.Members {
 			if m.ID == j.MemberID {
+				memberName = m.Name
 				parts = append(parts, m.Name)
 				break
+			}
+		}
+		if memberName == "" {
+			if j.Kind == "briefing" {
+				memberName = "幕僚长"
+			} else {
+				memberName = "协调员"
 			}
 		}
 		for _, part := range []string{a.teamWorkspaceName(j.WorkspaceID), j.Harness, j.Model, cadenceLabel(j)} {
@@ -174,16 +221,47 @@ func (a *app) teamJobPage(cx *el.Context) el.Element {
 				parts = append(parts, part)
 			}
 		}
-		body := el.Div().WFull().MaxW(el.Dp(860)).Gap(12).Child(head, el.Text(j.Title).TextSize(19).Medium(), el.Text(strings.Join(parts, " · ")).TextSize(13).TextColor(theme.Muted), el.Div().Row().Items(el.Center).Gap(6).Pt(8).Child(el.Text("原始请求").TextSize(12).Medium().TextColor(theme.Muted), a.teamCopy(cx, "request/"+j.ID, j.Prompt)), a.teamBody(cx, "request/"+j.ID, j.Prompt))
+		titleRow := el.Div().Row().WFull().Items(el.Center).Gap(10).Child(
+			uiassets.TeamAvatar(cx, memberName, 34),
+			el.Text(j.Title).TextSize(20).Medium().Grow().W(el.Dp(0)).MaxLines(2),
+			teamStatusPill(teamStatus(j), teamStatusTone(j)),
+		)
+		if j.TaskID != "" {
+			titleRow.Child(teamActionBtn("完整对话", func() { a.openTeamTask(j.TaskID) }, false).Render(cx))
+		}
+		headerBlock := el.Div().WFull().Gap(6).Child(titleRow)
+		if len(parts) > 0 {
+			headerBlock.Child(el.Text(strings.Join(parts, " · ")).TextSize(12.5).TextColor(theme.Muted))
+		}
+
+		reqCard := cardRing(cardBorderColor, 12, teamCard().Px(16).Py(14).Gap(8).Child(
+			el.Div().Row().Items(el.Center).Gap(6).Child(
+				el.Text("原始请求").TextSize(12).Medium().TextColor(theme.Muted).Grow().W(el.Dp(0)),
+				a.teamCopy(cx, "request/"+j.ID, j.Prompt),
+			),
+			a.teamBody(cx, "request/"+j.ID, j.Prompt),
+		))
+
+		body := el.Div().WFull().MaxW(el.Dp(860)).Gap(16).Child(
+			headerBlock,
+			el.Div().WFull().H(el.Dp(1)).Bg(seamColor),
+			reqCard,
+		)
 		if banner := a.teamSettingsErrorBanner(); banner != nil {
 			body.Child(banner)
 		}
 		if j.Error != "" {
-			body.Child(el.Text(j.Error).TextColor(accessWarningColor()))
+			body.Child(el.Div().WFull().Px(14).Py(10).Rounded(10).
+				Bg(teamTintedBg(accessWarningColor(), 18)).
+				Border(1, mixColor(accessWarningColor(), seamColor, 0.45)).
+				Child(el.Text(j.Error).TextSize(13).TextColor(accessWarningColor()).LineHeight(1.45)))
 		}
 		if s.history.runID == j.RunID && j.RunID != "" {
 			if s.history.err != "" {
-				body.Child(el.Text(s.history.err).TextColor(accessWarningColor()))
+				body.Child(el.Div().WFull().Px(14).Py(10).Rounded(10).
+					Bg(teamTintedBg(accessWarningColor(), 18)).
+					Border(1, mixColor(accessWarningColor(), seamColor, 0.45)).
+					Child(el.Text(s.history.err).TextSize(13).TextColor(accessWarningColor()).LineHeight(1.45)))
 			}
 			for _, item := range s.history.items {
 				if item.Text != j.Summary {
@@ -192,7 +270,13 @@ func (a *app) teamJobPage(cx *el.Context) el.Element {
 			}
 		}
 		if j.Summary != "" {
-			body.Child(el.Div().Row().Items(el.Center).Gap(6).Pt(8).Child(el.Text("最新进展").TextSize(12).Medium().TextColor(theme.Muted), a.teamCopy(cx, "summary/"+j.ID, j.Summary)), a.teamBody(cx, "summary/"+j.ID, j.Summary))
+			body.Child(el.Div().WFull().Gap(8).Pt(4).Child(
+				el.Div().Row().Items(el.Center).Gap(6).Child(
+					el.Text("最新进展").TextSize(12).Medium().TextColor(theme.Muted),
+					a.teamCopy(cx, "summary/"+j.ID, j.Summary),
+				),
+				a.teamBody(cx, "summary/"+j.ID, j.Summary),
+			))
 		}
 		for _, item := range s.snapshot.Feed {
 			if (item.JobID == j.ID || j.TaskID != "" && item.TaskID == j.TaskID) && item.Text != j.Summary {

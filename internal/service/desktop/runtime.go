@@ -277,11 +277,6 @@ func (r *RuntimeRegistry) Run(ctx context.Context, request agentrun.Request, sin
 		request.Environment = allowedEnvironment(allowlist)
 	}
 	if request.TeamProfile {
-		env, err := r.teamEnvironment(ctx, request)
-		if err != nil {
-			return agentrun.Result{}, err
-		}
-		request.Environment = env
 		if home := nooproutines.New(r.dataRoot); r.dataRoot != "" && request.Workspace == home.Data() {
 			request.Environment = home.Environment(request.Environment)
 		}
@@ -308,9 +303,7 @@ func (r *RuntimeRegistry) Run(ctx context.Context, request agentrun.Request, sin
 			return r.awaitUserInput(ctx, runID, stepRunID, input)
 		}
 	}
-	result, err := engine.Run(ctx, request, r.userInputSink(ctx, request, sink))
-	r.noteTeamAccountFailure(request, err)
-	return result, err
+	return engine.Run(ctx, request, r.userInputSink(ctx, request, sink))
 }
 
 // Provider request IDs can repeat in unrelated CLI processes.

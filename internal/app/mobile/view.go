@@ -44,7 +44,7 @@ func sectionLabel(s string) el.Element {
 }
 
 func primaryButton(label string, fn func(), muted bool) *el.DivEl {
-	return primaryButtonText(label, fn, muted, el.Text(label).Bold().TextSize(bodySize))
+	return primaryButtonText(label, fn, muted, el.Text(label).Bold().TextSize(bodySize).MaxLines(1))
 }
 
 func primaryButtonText(label string, fn func(), muted bool, text *el.TextEl) *el.DivEl {
@@ -67,7 +67,7 @@ func secondaryButton(label string, fn func()) *el.DivEl {
 		Bg(ui.surface).Border(1, ui.border).
 		Active(func(s *el.Style) { s.Bg(ui.subtle) }).
 		OnClick(fn).
-		Child(el.Text(label).TextColor(ui.ink).Medium().TextSize(subSize))
+		Child(el.Text(label).TextColor(ui.ink).Medium().TextSize(subSize).MaxLines(1))
 }
 
 func softButton(cx *el.Context, iconName, label string, fn func()) *el.DivEl {
@@ -100,7 +100,7 @@ func dangerButton(label string, fn func()) *el.DivEl {
 		Bg(ui.danger).
 		Active(func(s *el.Style) { s.Bg(ui.dangerHover) }).
 		OnClick(fn).
-		Child(el.Text(label).TextColor(ui.onAccent).Bold().TextSize(subSize))
+		Child(el.Text(label).TextColor(ui.onAccent).Bold().TextSize(subSize).MaxLines(1))
 }
 
 func subtleIconButton(cx *el.Context, name, label string, fn func()) el.Element {
@@ -203,13 +203,13 @@ func (a *client) navBar(cx *el.Context, title string, back, refresh func(), trai
 }
 
 func (a *client) Render(cx *el.Context) el.Element {
-	if !a.runMenu.open && !a.queuedEdit.open && a.composePicker == composePickerNone {
+	if !a.runMenu.open && !a.queuedEdit.open && a.composePicker == composePickerNone && !a.team.hasOverlay() {
 		a.sheet = sheetMotion{}
 	}
 	root := el.Div().WFull().HFull().Bg(ui.canvas).TextColor(ui.ink).TextSize(bodySize)
 	safe := a.safeInsets()
 	width, _ := a.usableSize(cx)
-	if a.usesWorkspaceShell(width) || a.page == inbox || a.page == conversation {
+	if a.usesWorkspaceShell(width) || a.page == inbox || a.page == conversation || (a.inTeamMode() && a.page != pairing && a.page != usage) {
 		a.renderWorkspace(cx, root)
 	} else {
 		limit := float32(720)
@@ -236,6 +236,9 @@ func (a *client) Render(cx *el.Context) el.Element {
 	}
 	if a.queuedEdit.open {
 		root.Child(a.renderQueuedEditSheet(cx))
+	}
+	if teamOverlay := a.renderTeamOverlay(cx); teamOverlay != nil {
+		root.Child(teamOverlay)
 	}
 	if a.imagePreview.open {
 		if ov := a.renderImagePreviewOverlay(cx); ov != nil {
@@ -1048,10 +1051,10 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 		sidebarErr = a.sidebarProblem
 	}
 	problem := sidebarErr != ""
-	topBar := row().Gap(7).Px(16).Pt(12).Pb(8).NoShrink().Bg(ui.canvas)
 	if wide {
-		sidebarTitle := row().Grow().W(el.Dp(0)).MinH(el.Dp(44)).Rounded(12).Px(8).Child(
-			el.Text("会话").TextSize(24).Bold().TextColor(ui.ink).MaxLines(1),
+		root.Child(el.Div().Px(12).Pt(10).Pb(4).NoShrink().Bg(ui.subtle).Child(a.modeSwitcher(cx, true)))
+		sidebarTitle := row().Grow().W(el.Dp(0)).MinH(el.Dp(40)).Rounded(12).Px(8).Child(
+			el.Text("工作台").TextSize(20).Bold().TextColor(ui.ink).MaxLines(1),
 		)
 		if a.page != inbox {
 			sidebarTitle.Name("回到工作区").
@@ -1062,7 +1065,7 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 					}
 				})
 		}
-		topBar = row().Gap(2).Pl(14).Pr(12).MinH(el.Dp(tabletHeaderHeight)).NoShrink().Bg(ui.subtle).Child(
+		topBar := row().Gap(2).Pl(14).Pr(12).MinH(el.Dp(48)).NoShrink().Bg(ui.subtle).Child(
 			sidebarTitle,
 			toolbarSpinButton(cx, "refresh-cw", "刷新", busy && !a.inboxPull.motion.refreshing, refreshFn),
 		)
@@ -1075,30 +1078,11 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 		}
 		root.Child(topBar)
 	} else {
-		// Reserve the title and the three fixed-width actions on narrow phones.
-		switchWidth := max(float32(72), min(float32(156), width-228))
 		dot := ui.success
 		if problem || busy || a.pollFailures > 0 {
 			dot = ui.muted
 		}
-		switcher := row().Gap(6).MinH(el.Dp(36)).Px(11).MaxW(el.Dp(switchWidth)).Rounded(18).
-			Bg(ui.surface).Border(1, ui.seam).Name("切换电脑").
-			Active(func(s *el.Style) { s.Bg(ui.subtle) }).
-			OnClick(func() { a.navigate(pairing) }).
-			Child(
-				el.Div().W(el.Dp(7)).H(el.Dp(7)).NoShrink().Rounded(4).Bg(dot),
-				el.Text(a.device.Name).MaxW(el.Dp(switchWidth-57)).TextSize(subSize).Medium().MaxLines(1).TextColor(ui.ink),
-				assets.Lucide(cx, "chevron-down", 14, ui.muted),
-			)
-
-		topBar.Child(
-			el.Text("会话").TextSize(headingSize).Bold().TextColor(ui.ink).Grow(),
-			switcher,
-			subtleIconButton(cx, "chart-no-axes-column", "用量", a.openUsage),
-			subtleIconButton(cx, "sun-moon", "切换深浅外观", a.toggleTheme),
-			spinningIconButton(cx, "refresh-cw", "刷新", busy && !a.inboxPull.motion.refreshing, a.refresh),
-		)
-		root.Child(topBar)
+		root.Child(a.phoneTopChrome(cx, dot, busy && !a.inboxPull.motion.refreshing, a.refresh))
 	}
 
 	contentWrap := el.Div().Grow().H(el.Dp(0))

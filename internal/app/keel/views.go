@@ -728,6 +728,8 @@ func (a *app) messageEntry(cx *el.Context, e *entry, index int) el.Element {
 		content.Items(el.End).Child(wrapper)
 	} else if outcome, ok := a.workflowMessageOutcome(e); ok {
 		content.Child(a.workflowOutcomeCard(cx, e, outcome))
+	} else if teamOutcome, ok := a.teamMessageOutcome(e); ok {
+		content.Child(a.teamOutcomeCard(cx, e, teamOutcome))
 	} else if e.kind == agentrun.KindMessage || e.kind == agentrun.KindError {
 		if index > 0 && rows[index-1].user {
 			content.Pt(26)

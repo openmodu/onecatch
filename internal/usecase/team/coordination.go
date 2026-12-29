@@ -349,7 +349,7 @@ func (u *Usecase) reconcileReports(s *domain.State, index int, reports []domain.
 			if slices.ContainsFunc(s.Memories, func(m domain.Memory) bool { return m.Text == lesson && m.WorkspaceID == parent.WorkspaceID }) {
 				continue
 			}
-			s.Memories = append(s.Memories, domain.Memory{ID: stableID("memory", event.Key+fmt.Sprint(n)), Category: domain.MemoryLessons, Text: lesson, WorkspaceID: parent.WorkspaceID, MemberID: parent.MemberID, Source: parent.ID, UpdatedAt: u.now().UTC()})
+			s.Memories = append(s.Memories, domain.Memory{ID: stableID("memory", event.Key+fmt.Sprint(n)), Category: domain.MemoryLessons, Text: lesson, WorkspaceID: parent.WorkspaceID, Source: parent.ID, UpdatedAt: u.now().UTC()})
 			u.audit(s, "memory.proposed", parent.ID, lesson)
 		}
 		for n, f := range event.Report.FollowUps {

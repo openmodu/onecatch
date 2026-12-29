@@ -179,23 +179,30 @@ func (q *Queue) locked(ctx context.Context, fn func() error) error {
 }
 
 func (q *Queue) Enqueue(ctx context.Context, id, instruction string, override bool) error {
+	return q.EnqueueWithAttachments(ctx, id, instruction, nil, override)
+}
+
+func (q *Queue) EnqueueWithAttachments(ctx context.Context, id, instruction string, attachments []string, override bool) error {
 	err := q.locked(ctx, func() error {
 		s, err := q.Read(id)
 		if err != nil {
 			return err
 		}
-		if instruction == "" {
+		if instruction == "" && len(attachments) == 0 {
 			if s.Status != "ready" {
 				return errors.New("任务已经派发")
 			}
 		} else {
+			if strings.TrimSpace(instruction) == "" && len(attachments) > 0 {
+				instruction = "请查看附件图片"
+			}
 			if strings.TrimSpace(instruction) == "" || len(instruction) > 100000 || s.Status == "ready" {
 				return errors.New("无效的团队指令")
 			}
 			if override && s.Status != "paused" {
 				return errors.New("决定已失效")
 			}
-			next := Turn{instruction, override, time.Now().UTC()}
+			next := Turn{Instruction: instruction, Attachments: append([]string(nil), attachments...), Override: override, At: time.Now().UTC()}
 			if s.Status == "running" || s.Status == "queued" {
 				s.Pending = append(s.Pending, next)
 			} else {
@@ -217,6 +224,27 @@ func (q *Queue) Enqueue(ctx context.Context, id, instruction string, override bo
 	// The instruction is durable. A failed admission is retried on the next tick.
 	_ = q.Pump(ctx)
 	return nil
+}
+
+func (q *Queue) SetSandbox(ctx context.Context, id, sandbox string) error {
+	sandbox = strings.TrimSpace(sandbox)
+	if sandbox != "read-only" && sandbox != "workspace-write" {
+		return errors.New("自主团队仅支持只读或工作区读写权限")
+	}
+	return q.locked(ctx, func() error {
+		s, err := q.Read(id)
+		if err != nil {
+			return err
+		}
+		if s.Status == "running" {
+			return errors.New("请先等待当前轮次结束后再切换权限")
+		}
+		if s.Sandbox == sandbox {
+			return nil
+		}
+		s.Sandbox = sandbox
+		return q.save(s)
+	})
 }
 
 func (q *Queue) Pump(ctx context.Context) error {
@@ -361,7 +389,7 @@ func (q *Queue) execute(s Session, extra []string) {
 				}
 				logErr = enc.Encode(Record{s.Attempt, owner, e})
 			}
-			write(true, agentrun.Event{Kind: agentrun.KindMessage, Text: s.Pending[0].Instruction, At: s.Pending[0].At})
+			write(true, agentrun.Event{Kind: agentrun.KindMessage, Text: s.Pending[0].Instruction, Attachments: s.Pending[0].Attachments, At: s.Pending[0].At})
 			if logErr == nil {
 				result, err = q.engine.Run(q.ctx, req, func(e agentrun.Event) { write(false, e) })
 			}

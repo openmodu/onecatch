@@ -94,11 +94,13 @@ type Service struct {
 	reconnects    sync.Map
 	resolveWorker func(context.Context, string) ([]string, error)
 	runsPath      string
+	teamCachePath string
 
-	syncMu  sync.Mutex
-	mu      sync.RWMutex
-	runs    map[string]*runState
-	emitter func(RunFrame)
+	syncMu    sync.Mutex
+	mu        sync.RWMutex
+	runs      map[string]*runState
+	teamCache map[string]worker.TeamSnapshot
+	emitter   func(RunFrame)
 }
 
 func NewService(root string) (*Service, error) {
@@ -110,14 +112,17 @@ func NewService(root string) (*Service, error) {
 		return nil, err
 	}
 	service := &Service{
-		registry: worker.NewRegistry(filepath.Join(root, "workers.json")),
-		client:   worker.NewClient(),
-		runsPath: filepath.Join(root, "runs.json"),
-		runs:     make(map[string]*runState),
+		registry:      worker.NewRegistry(filepath.Join(root, "workers.json")),
+		client:        worker.NewClient(),
+		runsPath:      filepath.Join(root, "runs.json"),
+		teamCachePath: filepath.Join(root, "team_cache.json"),
+		runs:          make(map[string]*runState),
+		teamCache:     make(map[string]worker.TeamSnapshot),
 	}
 	if err := service.loadRuns(); err != nil {
 		return nil, err
 	}
+	service.loadTeamCache()
 	return service, nil
 }
 

@@ -174,6 +174,11 @@ func (a *client) renderWorkspace(cx *el.Context, root *el.DivEl) {
 	// Narrow phone stack (unchanged slide navigation for inbox <-> conversation).
 	if !wide {
 		stage := el.Div().Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(safe.Left).Right(safe.Right).Bg(ui.canvas)
+		if a.inTeamMode() {
+			a.renderTeamPhone(cx, stage)
+			root.Child(stage)
+			return
+		}
 		if a.page == inbox || a.detailSlide.active {
 			shift := float32(0)
 			if a.detailSlide.active {
@@ -208,12 +213,23 @@ func (a *client) renderWorkspace(cx *el.Context, root *el.DivEl) {
 	stage := el.Div().Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(safe.Left).Right(safe.Right).
 		Disabled(a.hasSheetOrPreview())
 	if !overlay && dockedSide > 0 {
-		a.inboxLayer(cx, stage, 0)
+		if a.inTeamMode() {
+			a.teamSidebarLayer(cx, stage)
+		} else {
+			a.inboxLayer(cx, stage, 0)
+		}
 	}
 
 	detail := el.Div().Absolute().Left(dockedSide).Right(0).Top(0).Bottom(0).Bg(ui.canvas)
-	switch a.page {
-	case inbox:
+	switch {
+	case a.page == usage:
+		a.renderUsage(cx, detail)
+	case a.page == pairing:
+		a.renderPair(cx, detail)
+	case a.inTeamMode():
+		detail.ID("team-detail-page")
+		a.renderTeamDetail(cx, detail, true)
+	case a.page == inbox:
 		if projects := a.orderedProjects(); len(projects) > 0 {
 			if a.project == "" || !a.hasProject(a.project) || a.harness == "" {
 				a.ensureDefaultCompose()
@@ -222,15 +238,11 @@ func (a *client) renderWorkspace(cx *el.Context, root *el.DivEl) {
 		} else {
 			a.renderTabletEmptyWorkspace(cx, detail)
 		}
-	case conversation:
+	case a.page == conversation:
 		detail.ID("conversation-page")
 		a.renderConversation(cx, detail)
-	case compose:
+	case a.page == compose:
 		a.renderCompose(cx, detail)
-	case usage:
-		a.renderUsage(cx, detail)
-	case pairing:
-		a.renderPair(cx, detail)
 	}
 	stage.Child(detail)
 	root.Child(stage)
@@ -268,6 +280,11 @@ func (a *client) renderWorkspace(cx *el.Context, root *el.DivEl) {
 }
 
 func (a *client) renderOverlaySidebarContent(cx *el.Context) el.Element {
+	if a.inTeamMode() {
+		panel := el.Div().ID("team-sidebar-page").WFull().HFull()
+		a.renderTeamSidebar(cx, panel)
+		return panel
+	}
 	panel := el.Div().ID("inbox-page").WFull().HFull()
 	a.renderInbox(cx, panel)
 	return panel

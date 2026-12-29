@@ -37,8 +37,22 @@ func (a *Service) ServeTeamReplies(ctx context.Context) (func(), error) {
 	}
 	bridge := teamBridge{ln.Addr().(*net.TCPAddr).Port, rand.Text()}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "POST" || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+bridge.Token)) != 1 {
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+bridge.Token)) != 1 {
 			http.Error(w, "unauthorized", 403)
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/live-permissions" {
+			items, err := a.listLocalTeamLivePermissions(r.Context())
+			if err != nil {
+				http.Error(w, err.Error(), 500)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(items)
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", 405)
 			return
 		}
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128<<10))
@@ -104,4 +118,30 @@ func (a *Service) forwardTeamReply(path string, input any, original error) error
 
 func (a *Service) teamDaemonLive() bool {
 	return a.forwardTeamReply("health", nil, errors.New("no daemon")) == nil
+}
+
+func (a *Service) fetchDaemonTeamLivePermissions(ctx context.Context) ([]TeamLivePermission, error) {
+	var b teamBridge
+	if err := localfile.ReadJSON(filepath.Join(a.DataRoot(), "team-daemon.json"), &b); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/live-permissions", b.Port), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+b.Token)
+	client := http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("daemon live permissions status %d", resp.StatusCode)
+	}
+	var items []TeamLivePermission
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 512<<10)).Decode(&items); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

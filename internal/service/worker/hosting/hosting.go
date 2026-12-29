@@ -30,6 +30,7 @@ const PairingWindow = 10 * time.Minute
 
 type Options struct {
 	SharedRuns worker.SharedRuns
+	SharedTeam worker.SharedTeam
 	// Root holds the persistent identity: the bearer token and the self-signed
 	// certificate whose fingerprint paired phones pin.
 	Root           string
@@ -108,6 +109,7 @@ func (h *Host) Start(ctx context.Context) (Status, error) {
 	}
 	service := worker.NewServer(h.options.ID, h.options.Name, token, nil, h.options.Engine, h.options.MaxConcurrency)
 	service.SetSharedRuns(h.options.SharedRuns)
+	service.SetSharedTeam(h.options.SharedTeam)
 	service.SetWorkspaceRefresh(h.RefreshSharedWorkspaces)
 	if err := service.SetWorkspaceRegistry(ctx, worker.NewWorkspaceRegistry(workspaceRegistryPath(h.options.Root))); err != nil {
 		return Status{}, fmt.Errorf("load workspace mappings: %w", err)

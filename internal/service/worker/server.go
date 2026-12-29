@@ -47,6 +47,7 @@ var runIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 type Server struct {
 	refreshShared     func(context.Context)
 	sharedRuns        SharedRuns
+	sharedTeam        SharedTeam
 	streamsDone       chan struct{}
 	id                string
 	name              string
@@ -238,6 +239,23 @@ func (s *Server) Handler() http.Handler {
 		"POST /v1/shared-runs/{runID}/queue", "PATCH /v1/shared-runs/{runID}/queue/{instructionID}", "DELETE /v1/shared-runs/{runID}/queue/{instructionID}",
 		"POST /v1/shared-conversations/{conversationID}/rename", "POST /v1/shared-conversations/{conversationID}/sandbox", "DELETE /v1/shared-conversations/{conversationID}"} {
 		mux.HandleFunc(route, s.authorize(s.sharedRunsHandler))
+	}
+	for _, route := range []string{
+		"GET /v1/team/snapshot",
+		"POST /v1/team/chat",
+		"POST /v1/team/decisions/{decisionID}/answer",
+		"POST /v1/team/permissions/{runID}/{requestID}",
+		"POST /v1/team/jobs",
+		"POST /v1/team/jobs/{jobID}/action",
+		"POST /v1/team/jobs/{jobID}/sandbox",
+		"POST /v1/team/jobs/{taskID}/message",
+		"GET /v1/team/sessions/{taskID}",
+		"POST /v1/team/briefing/feedback",
+		"POST /v1/team/briefing/request",
+		"POST /v1/team/read",
+		"POST /v1/team/pause",
+	} {
+		mux.HandleFunc(route, s.authorize(s.sharedTeamHandler))
 	}
 	mux.HandleFunc("POST /v1/runs/{runID}/interrupt", s.authorize(s.interrupt))
 	mux.HandleFunc("POST /v1/runs/{runID}/permissions/{requestID}", s.authorize(s.respondPermission))
@@ -614,7 +632,7 @@ func (s *Server) healthValue() Health {
 	return Health{
 		WorkerID: s.id, Name: s.name, ProtocolVersion: 3,
 		Runtimes:     workerRuntimeAvailability(s.engine),
-		Capabilities: map[string]bool{"sharedRuns": s.sharedRuns != nil, "interactivePermissions": true, "workspaceSync": true, "workspaceManagement": s.workspaceRegistry != nil, "pairing": s.pairing != nil},
+		Capabilities: map[string]bool{"sharedRuns": s.sharedRuns != nil, "team": s.sharedTeam != nil, "interactivePermissions": true, "workspaceSync": true, "workspaceManagement": s.workspaceRegistry != nil, "pairing": s.pairing != nil},
 	}
 }
 

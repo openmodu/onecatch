@@ -37,52 +37,111 @@ func (a *client) hasDraft() bool {
 
 // Keep at least 8dp on each side so the empty-field caret isn't clipped.
 func (a *client) draftEditor(id, label, hint string, lines int, size float32) *el.InputEl {
+	return a.boundDraftEditor(id, label, hint, &a.draft, a.busy, lines, size)
+}
+
+func (a *client) boundDraftEditor(id, label, hint string, bind *string, readOnly bool, lines int, size float32) *el.InputEl {
 	return a.attachPasteReader(el.TextArea().
-		ID(id).Name(label).Bind(&a.draft).
-		Placeholder(hint).ReadOnly(a.busy).AutoGrow(1, lines).
+		ID(id).Name(label).Bind(bind).
+		Placeholder(hint).ReadOnly(readOnly).AutoGrow(1, lines).
 		TextSize(bodySize).TextColor(ui.ink).
 		MinH(el.Dp(size)).Px(8).Py((size-22)/2).
 		Bg(transparent()).Border(0, transparent()).
 		FocusStyle(func(s *el.Style) { s.Bg(transparent()).BorderColor(transparent()) }).
-		WFull().NoShrink(), a.busy)
+		WFull().NoShrink(), readOnly)
+}
+
+type replyDockConfig struct {
+	id           string
+	key          string
+	editorLabel  string
+	hint         string
+	draft        *string
+	hasImages    bool
+	renderStrip  func(*el.Context) el.Element
+	growth       *replyGrowth
+	sandbox      string
+	accessLabel  string
+	running      bool
+	busy         bool
+	wide         bool
+	padX         float32
+	leftIcon     string
+	leftLabel    string
+	leftActive   bool
+	onLeft       func()
+	onAccess     func()
+	onSend       func()
+	sendLabel    string
+	onStop       func()
 }
 
 // Keep the same editor mounted while the capsule expands above the paperclip.
 func (a *client) replyDock(cx *el.Context, wide bool, padX float32) el.Element {
-	replyID := "reply-" + a.run.ID
-	g := &a.replyGrowth
+	return a.renderReplyDock(cx, replyDockConfig{
+		id:          "reply-" + a.run.ID,
+		key:         a.run.ID,
+		editorLabel: "追加指令",
+		hint:        a.replyHint(),
+		draft:       &a.draft,
+		hasImages:   len(a.pendingImages) > 0,
+		renderStrip: a.renderPendingImagesStrip,
+		growth:      &a.replyGrowth,
+		sandbox:     a.run.Sandbox,
+		accessLabel: "会话权限",
+		running:     a.run.Status == "running",
+		busy:        a.busy,
+		wide:        wide,
+		padX:        padX,
+		leftIcon:    "paperclip",
+		leftLabel:   "添加图片",
+		leftActive:  len(a.pendingImages) > 0,
+		onLeft:      a.pickImages,
+		onAccess:    func() { a.openRunAccess(a.run) },
+		onSend:      a.send,
+		onStop:      func() { a.confirmStop = true },
+	})
+}
+
+func (a *client) renderReplyDock(cx *el.Context, cfg replyDockConfig) el.Element {
+	replyID := cfg.id
+	g := cfg.growth
 	if g.id != replyID {
-		*g = replyGrowth{id: replyID, wide: wide}
-	} else if g.wide != wide {
+		*g = replyGrowth{id: replyID, wide: cfg.wide}
+	} else if g.wide != cfg.wide {
 		// Match the new toolbar height on the first frame after resizing.
-		g.wide, g.target = wide, 0
+		g.wide, g.target = cfg.wide, 0
 	}
 	maxGrowLines, size := 3, float32(36)
 	icon, glyphSize := assets.Lucide, float32(18)
-	if wide {
+	if cfg.wide {
 		maxGrowLines, size = 5, 44
 		icon, glyphSize = tabletIcon, 21
 	}
 	// Pass a space hint so Keel reserves its native 2dp leading caret gap before
 	// replyModelLabel instead of drawing the caret on top of the first glyph.
-	input := a.draftEditor(replyID, "追加指令", " ", maxGrowLines, size)
+	input := a.boundDraftEditor(replyID, cfg.editorLabel, " ", cfg.draft, cfg.busy, maxGrowLines, size)
 	// Use the editor's mixed-script line metrics. A fixed 22dp line can
 	// grow the empty editor past the button on Android and at tablet scale.
 	_, line := cx.MeasureText("国Ag", bodySize, font.Normal)
 	input.Py(max(0, (size-line)/2))
-	if a.draft == "" && line <= size {
+	draftVal := ""
+	if cfg.draft != nil {
+		draftVal = *cfg.draft
+	}
+	if draftVal == "" && line <= size {
 		input.H(el.Dp(size))
 	}
-	running := a.run.Status == "running"
-	expanded := cx.Focused(replyID) || a.draft != "" || len(a.pendingImages) > 0
+	running := cfg.running
+	expanded := cx.Focused(replyID) || draftVal != "" || cfg.hasImages
 	open := replyProgress(cx, &g.open, expanded, replyTransition)
-	images := replyProgress(cx, &g.images, len(a.pendingImages) > 0, replyTransition)
-	typing := replyProgress(cx, &g.typing, a.draft != "", replyFade)
+	images := replyProgress(cx, &g.images, cfg.hasImages, replyTransition)
+	typing := replyProgress(cx, &g.typing, draftVal != "", replyFade)
 
 	// Move the text above the paperclip before reclaiming its horizontal space.
 	tools := motion.MapRange(open, .6, 1, 0, 1, true)
 	left, right := 14+(size-4)*(1-tools), float32(14)
-	if running {
+	if running && cfg.onStop != nil {
 		right = left
 	}
 	input.Pl(left).Pr(right)
@@ -92,32 +151,46 @@ func (a *client) replyDock(cx *el.Context, wide bool, padX float32) el.Element {
 		Child(el.Div().Row().WFull().Pt(5 + 2*open).Pb(bottom).Child(g.wrap(cx, input)))
 
 	strip := el.Div().Reveal(images)
-	if thumbs := a.renderPendingImagesStrip(cx); thumbs != nil {
-		strip.Pb(8).Child(thumbs)
-	} else if images > 0 {
-		// Release the thumbnail immediately and animate out its space.
-		strip.H(el.Dp(58 + 8))
+	if cfg.renderStrip != nil {
+		if thumbs := cfg.renderStrip(cx); thumbs != nil {
+			strip.Pb(8).Child(thumbs)
+		} else if images > 0 {
+			// Release the thumbnail immediately and animate out its space.
+			strip.H(el.Dp(58 + 8))
+		}
 	}
 
 	tool := func() *el.DivEl {
 		return el.Div().Absolute().Bottom(5).Size(el.Dp(size)).Rounded(size / 2).Center().
 			Active(func(s *el.Style) { s.Bg(ui.subtle) })
 	}
-	attachFg, attachBg := ui.muted, transparent()
-	if len(a.pendingImages) > 0 {
-		attachFg, attachBg = ui.accentInk, ui.accentSoft
+	leftFg, leftBg := ui.muted, transparent()
+	if cfg.leftActive {
+		leftFg, leftBg = ui.accentInk, ui.accentSoft
 	}
-	attach := tool().Left(5).Name("添加图片").Bg(attachBg).
-		Child(icon(cx, "paperclip", glyphSize, attachFg))
-	a.attachReliableTap(cx, "attach-"+a.run.ID, attach, a.busy, a.pickImages)
+	leftIcon := cfg.leftIcon
+	if leftIcon == "" {
+		leftIcon = "paperclip"
+	}
+	leftLabel := cfg.leftLabel
+	if leftLabel == "" {
+		leftLabel = "添加图片"
+	}
+	attach := tool().Left(5).Name(leftLabel).Bg(leftBg).
+		Child(icon(cx, leftIcon, glyphSize, leftFg))
+	if cx.Focused(replyID) && leftIcon != "paperclip" {
+		attach.FocusOnPress(replyID)
+	}
+	a.attachReliableTap(cx, "attach-"+cfg.key, attach, cfg.busy, cfg.onLeft)
 	capsule.Child(attach)
 
-	if running || tools > 0 {
+	showAction := (running && cfg.onStop != nil) || tools > 0
+	if showAction {
 		action := tool().Right(5)
-		if !running {
+		if !(running && cfg.onStop != nil) {
 			action.Opacity(tools)
 		}
-		a.replyAction(cx, action, replyID, wide)
+		a.renderReplyAction(cx, action, cfg)
 		capsule.Child(action)
 	} else {
 		// A turn can finish while collapsed. Don't fade in a stale stop icon.
@@ -125,18 +198,22 @@ func (a *client) replyDock(cx *el.Context, wide bool, padX float32) el.Element {
 		g.ready.Set(0)
 	}
 
-	if tools > 0 {
-		symbol, fg, bg := sandboxVisual(a.run.Sandbox)
-		access := tool().Left(size + 9).Name("会话权限").Bg(bg).Opacity(tools).
+	if tools > 0 && cfg.onAccess != nil {
+		symbol, fg, bg := sandboxVisual(cfg.sandbox)
+		accessLabel := cfg.accessLabel
+		if accessLabel == "" {
+			accessLabel = "会话权限"
+		}
+		access := tool().Left(size + 9).Name(accessLabel).Bg(bg).Opacity(tools).
 			Child(icon(cx, symbol, glyphSize-1, fg))
 		// Keep the empty editor open through the press, then dismiss the
 		// keyboard when the permission sheet takes over.
 		if cx.Focused(replyID) {
 			access.FocusOnPress(replyID)
 		}
-		a.attachReliableTap(cx, "access-"+a.run.ID, access, a.busy, func() {
+		a.attachReliableTap(cx, "access-"+cfg.key, access, cfg.busy, func() {
 			cx.Focus("")
-			a.openRunAccess(a.run)
+			cfg.onAccess()
 		})
 		capsule.Child(access)
 	}
@@ -147,16 +224,20 @@ func (a *client) replyDock(cx *el.Context, wide bool, padX float32) el.Element {
 	capsule.Child(el.Div().Absolute().Left(left).Right(right).Bottom(bottom).H(el.Dp(hintH)).
 		Decorate(func(_ core.C, draw func()) {
 			// Bind processes edits during paint, after the view was built.
-			if a.draft == "" {
+			if cfg.draft == nil || *cfg.draft == "" {
 				draw()
 			}
-		}).Child(replyModelLabel(a.replyHint(), bodySize)))
+		}).Child(replyModelLabel(cfg.hint, bodySize)))
 	// Keep the model visible while the editor contains text.
 	if fade := min(typing, tools); fade > 0 {
-		capsule.Child(el.Div().Absolute().Left(2*size+20).Right(size+18).Bottom(5).H(el.Dp(size)).
-			Opacity(fade).Translate(0, 4*(1-fade)).Child(replyModelLabel(a.replyHint(), captionSize)))
+		hintLeft := 2*size + 20
+		if cfg.onAccess == nil {
+			hintLeft = size + 16
+		}
+		capsule.Child(el.Div().Absolute().Left(hintLeft).Right(size+18).Bottom(5).H(el.Dp(size)).
+			Opacity(fade).Translate(0, 4*(1-fade)).Child(replyModelLabel(cfg.hint, captionSize)))
 	}
-	return el.Div().NoShrink().Bg(ui.canvas).Px(padX).Pt(6).Pb(12).Child(strip, capsule)
+	return el.Div().NoShrink().Bg(ui.canvas).Px(cfg.padX).Pt(6).Pb(12).Child(strip, capsule)
 }
 
 // Center the visible glyphs, including descenders in names like "gemini".
@@ -182,30 +263,37 @@ func replyModelLabel(hint string, size unit.Sp) el.Element {
 	})).WFull().HFull()
 }
 
-func (a *client) replyAction(cx *el.Context, btn *el.DivEl, id string, wide bool) {
+func (a *client) renderReplyAction(cx *el.Context, btn *el.DivEl, cfg replyDockConfig) {
 	icon, glyphSize := assets.Lucide, float32(18)
-	if wide {
+	if cfg.wide {
 		icon, glyphSize = tabletIcon, 21
 	}
-	label := "发送"
-	if a.run.Status == "running" {
-		label = "排队"
+	label := cfg.sendLabel
+	if label == "" {
+		label = "发送"
+		if cfg.running {
+			label = "排队"
+		}
 	}
-	hasDraft := a.hasDraft()
-	stop := a.run.Status == "running" && !hasDraft
-	enabled := hasDraft && !a.busy
-	halt := replyProgress(cx, &a.replyGrowth.stop, stop, replyFade)
-	ready := replyProgress(cx, &a.replyGrowth.ready, enabled, replyFade)
+	draftText := ""
+	if cfg.draft != nil {
+		draftText = strings.TrimSpace(*cfg.draft)
+	}
+	hasDraft := draftText != "" || cfg.hasImages
+	stop := cfg.running && cfg.onStop != nil && !hasDraft
+	enabled := hasDraft && !cfg.busy
+	halt := replyProgress(cx, &cfg.growth.stop, stop, replyFade)
+	ready := replyProgress(cx, &cfg.growth.ready, enabled, replyFade)
 	if stop {
 		btn.Bg(ui.dangerSoft).Active(func(s *el.Style) { s.Bg(ui.dangerBorder) })
-		a.attachReliableTap(cx, "stop-"+a.run.ID, btn.Name("中断"), a.busy, func() { a.confirmStop = true })
+		a.attachReliableTap(cx, "stop-"+cfg.key, btn.Name("中断"), cfg.busy, cfg.onStop)
 	} else {
 		if enabled {
 			btn.Bg(ui.accent).Active(func(s *el.Style) { s.Bg(ui.accentHover) })
 		} else {
 			btn.Bg(ui.subtle)
 		}
-		a.attachTap(cx, "send-"+a.run.ID, btn.Name(label), !enabled, a.send, id)
+		a.attachTap(cx, "send-"+cfg.key, btn.Name(label), !enabled, cfg.onSend, cfg.id)
 	}
 	// Fade fixed-color glyphs instead of caching a new SVG at every tint.
 	arrow := func() *el.DivEl {

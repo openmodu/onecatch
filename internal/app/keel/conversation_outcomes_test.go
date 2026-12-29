@@ -187,3 +187,45 @@ func TestWorkflowOutcomeAfterReportRendersCardAndKeepsReportSelectable(t *testin
 		})
 	}
 }
+
+func TestTeamOutcomeCardRendersStructuredSectionsAndHidesRawJSON(t *testing.T) {
+	a := dagTestApp(t)
+	a.taskID = "ts_p_teamcard"
+	raw := `{"verdict":"pass","summary":"已按用户要求完成提交。\n\n提交内容：8 个代码修复文件。","team":{"followups":[{"title":"决定 AGENTS.md 是否单独提交","prompt":"确认 onecatch:team-rules 段落是否保留","memberId":"lead"},{"title":"继续处理高优先级问题","prompt":"修复 Android clipboard","memberId":"engineer"}],"lessons":["提交前应先将落后远端的本地分支变基。"]}}`
+	e := &entry{key: "team-msg-1", step: "ts_p_teamcard-5", kind: agentrun.KindMessage, text: raw, at: time.Now()}
+	a.transcript = newTranscript()
+	a.transcript.items[e.key] = e
+	a.syncMessages()
+	root := el.Root(el.ViewFunc(func(cx *el.Context) el.Element {
+		return a.conversation.selection.Decorate(cx, el.Div().WFull().HFull().P(20).ScrollY().Child(a.messageEntry(cx, a.entries[0], 0)))
+	}))
+	router, frame, click := alignmentRouter(root, 860, 1200, 1)
+	sem := router.AppendSemantics(nil)
+	for _, label := range []string{"已完成", "已按用户要求完成提交。", "后续任务建议", "决定 AGENTS.md 是否单独提交", "协调员", "工程师", "经验沉淀"} {
+		if _, ok := alignmentNode(sem, label, false); !ok {
+			t.Fatalf("team outcome card omitted %q", label)
+		}
+	}
+	if _, ok := alignmentNode(sem, `"verdict"`, false); ok {
+		t.Fatal("raw JSON should be collapsed by default")
+	}
+	// Drag-select / Cmd+A copy copies readable prose, not raw JSON.
+	para, _ := alignmentNode(sem, "已按用户要求完成提交。", false)
+	click(para.Bounds)
+	selectionKey(router, frame, "A")
+	selectionKey(router, frame, "C")
+	_, copied, wrote := router.WriteClipboard()
+	if !wrote || !strings.Contains(string(copied), "已按用户要求完成提交。") || strings.Contains(string(copied), `"verdict"`) {
+		t.Fatalf("team outcome copy leaked JSON or lost summary: %q", copied)
+	}
+	// Original raw JSON remains preserved behind the disclosure.
+	disclosure, ok := findSkillControl(sem, "查看原始结果")
+	if !ok {
+		t.Fatal("missing raw JSON disclosure")
+	}
+	click(disclosure)
+	jsonDoc := a.conversation.toolDocs[e.key+"/raw/code"]
+	if jsonDoc == nil || !strings.Contains(jsonDoc.Source(), `"verdict": "pass"`) || a.docs[e.key].Source() != raw {
+		t.Fatal("raw JSON disclosure missing or original message source mutated")
+	}
+}

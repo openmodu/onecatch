@@ -736,6 +736,16 @@ func mobileToolDisplay(t message) (title, body, icon string) {
 		action, icon = "获取内容", "globe"
 	case lower == "bash" || lower == "shell" || lower == "exec_command" || lower == "run_command" || name == "":
 		action, icon = "执行命令", "square-terminal"
+	case lower == "tool" && len(args) > 0:
+		if _, ok := args["command"].(string); ok {
+			action, icon = "执行命令", "square-terminal"
+		} else if _, ok := args["cmd"].(string); ok {
+			action, icon = "执行命令", "square-terminal"
+		} else if _, ok := args["CommandLine"].(string); ok {
+			action, icon = "执行命令", "square-terminal"
+		} else if isPathTarget {
+			action, icon = "读取文件", "book-open"
+		}
 	}
 	if name == "" && (lower == "read" || lower == "write" || lower == "edit" || lower == "grep" || lower == "glob" || lower == "bash") {
 		return action + " · 参数未保存", body, icon
@@ -1469,8 +1479,10 @@ func (a *client) sentToggle(cx *el.Context, key string, expanded bool) el.Elemen
 				a.expanded = make(map[string]bool)
 			}
 			a.expanded[key] = !expanded
-			a.scroll.Invalidate(key)
-			a.scroll.ScrollToMessage(key)
+			if scroller := a.activeScroller(); scroller != nil {
+				scroller.Invalidate(key)
+				scroller.ScrollToMessage(key)
+			}
 		}).
 		Child(el.Text(label).Medium().TextSize(captionSize).TextColor(ui.bubbleHandle),
 			assets.Lucide(cx, icon, 14, ui.bubbleHandle))
@@ -1502,13 +1514,17 @@ func (a *client) row(cx *el.Context, i int) el.Element {
 }
 
 func (a *client) messageRow(cx *el.Context, i int) el.Element {
-	m := &a.messages[i]
+	return a.messageRowFrom(cx, a.messages, i)
+}
+
+func (a *client) messageRowFrom(cx *el.Context, msgs []message, i int) el.Element {
+	m := &msgs[i]
 	if m.key == "earlier" {
 		return secondaryButton("加载更早的消息", func() { a.read(true) })
 	}
 	if isProcessGroup(*m) {
 		elRow := a.renderProcessGroup(cx, m)
-		if i > 0 && a.messages[i-1].label == "我" {
+		if i > 0 && msgs[i-1].label == "我" {
 			return el.Div().WFull().Pt(8).Child(elRow)
 		}
 		return elRow
@@ -1538,7 +1554,7 @@ func (a *client) messageRow(cx *el.Context, i int) el.Element {
 			m.doc.SetStreaming(m.streaming)
 			body = el.Div().WFull().Px(2).Child(a.renderMarkdownSelectable(cx, m.key, m.doc, 14))
 		}
-		if i > 0 && a.messages[i-1].label == "我" {
+		if i > 0 && msgs[i-1].label == "我" {
 			body.Pt(8)
 		}
 		return body
@@ -1558,7 +1574,7 @@ func (a *client) messageRow(cx *el.Context, i int) el.Element {
 			bubblePl = max(float32(72), min(float32(200), readW*0.26))
 		}
 		wrap := el.Div().Pl(bubblePl).Items(el.End)
-		if i > 0 && a.messages[i-1].label != "我" {
+		if i > 0 && msgs[i-1].label != "我" {
 			wrap.Pt(10)
 		}
 		bubble := el.Div().Px(16).Py(11).Gap(8).

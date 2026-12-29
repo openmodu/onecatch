@@ -217,6 +217,7 @@ func (s *Service) syncSharedRuns(ctx context.Context) {
 type HostSnapshot struct {
 	DefaultRuntime string
 	DefaultSandbox string
+	TeamSupported  bool
 	Projects       []worker.WorkspaceMapping
 	Runtimes       map[string]bool
 	Runs           []RunView
@@ -264,6 +265,7 @@ func (s *Service) syncHost(ctx context.Context, id string) (HostSnapshot, error)
 	host.Runtimes = health.Runtimes
 	host.DefaultRuntime = health.DefaultRuntime
 	host.DefaultSandbox = health.DefaultSandbox
+	host.TeamSupported = health.Capabilities["team"]
 	sharedWorkspaces := map[string]bool{}
 	for _, mapping := range mappings {
 		if mapping.Shared {

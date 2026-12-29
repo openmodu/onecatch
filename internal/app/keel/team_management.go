@@ -11,31 +11,36 @@ import (
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/theme"
+	uiassets "github.com/openmodu/onecatch/internal/app/keel/assets"
 	domain "github.com/openmodu/onecatch/internal/domain/team"
 )
 
 type teamManagement struct {
-	accountDir     string
-	extraGatesText string
-	extraGatesInit bool
-	channelName    string
-	channelGoal    string
+	extraGatesText        string
+	extraGatesInit        bool
+	channelName           string
+	channelGoal           string
 
-	memoryFilter   string // "", focus, principles, taste, lessons
-	memoryCategory *kit.SelectView
-	member         domain.Member
-	memberOpen     bool
-	memberHarness  *kit.SelectView
-	memory         domain.Memory
-	memoryOpen     bool
-	policy         *kit.SelectView
-	maxActiveInput *kit.NumberInputView
-	autoBriefingSw *filledToggle
-	judgeSw        *filledToggle
-	autoRepairSw   *filledToggle
-	concurrency    string
-	answers        map[string]string
-	editing        string
+	syncWorkspace         *kit.SelectView
+	syncNotice            string
+	memoryFilter          string // "", focus, principles, taste, lessons
+	memoryWorkspaceFilter *kit.SelectView
+	memoryCategory        *kit.SelectView
+	memoryWorkspace       *kit.SelectView
+	memoryMember          *kit.SelectView
+	member                domain.Member
+	memberOpen            bool
+	memberHarness         *kit.SelectView
+	memory                domain.Memory
+	memoryOpen            bool
+	policy                *kit.SelectView
+	maxActiveInput        *kit.NumberInputView
+	autoBriefingSw        *filledToggle
+	judgeSw               *filledToggle
+	autoRepairSw          *filledToggle
+	concurrency           string
+	answers               map[string]string
+	editing               string
 }
 
 func (a *app) teamSettingsErrorBanner() el.Element {
@@ -168,18 +173,115 @@ func (a *app) teamSettingsMemoryGroups() []kit.SettingGroup {
 	}
 }
 
+func (a *app) teamMemberDisplayName(id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ""
+	}
+	for _, m := range a.team.snapshot.Members {
+		if m.ID == id && strings.TrimSpace(m.Name) != "" {
+			return strings.TrimSpace(m.Name)
+		}
+	}
+	for _, m := range domain.DefaultMembers() {
+		if m.ID == id {
+			return m.Name
+		}
+	}
+	return id
+}
+
+func (a *app) teamWorkspaceOptions(prefix ...kit.SelectOption) []kit.SelectOption {
+	opts := append([]kit.SelectOption(nil), prefix...)
+	for _, w := range a.workspaces {
+		if !w.Hidden && w.RemoteFS == nil {
+			opts = append(opts, kit.SelectOption{Value: w.ID, Label: w.Name})
+		}
+	}
+	return opts
+}
+
+const (
+	memoryScopeGlobal = "__global__"
+	memoryMemberAll   = "__all__"
+)
+
+func (a *app) teamMemberOptions() []kit.SelectOption {
+	opts := []kit.SelectOption{{Value: memoryMemberAll, Label: "所有成员（推荐）"}}
+	for _, m := range a.team.snapshot.Members {
+		if m.Enabled && m.ID != "" {
+			opts = append(opts, kit.SelectOption{Value: m.ID, Label: m.Name})
+		}
+	}
+	return opts
+}
+
+func (a *app) syncableMemoryCount(workspaceID string) int {
+	if workspaceID == "" {
+		return 0
+	}
+	n := 0
+	for _, mem := range a.team.snapshot.Memories {
+		if !mem.Approved || (mem.WorkspaceID != "" && mem.WorkspaceID != workspaceID) {
+			continue
+		}
+		if mem.MemberID != "" && domain.NormalizeMemoryCategory(mem.Category) != domain.MemoryLessons {
+			continue
+		}
+		n++
+	}
+	return n
+}
+
 func (a *app) teamSettingsMemorySyncContent(cx *el.Context) el.Element {
-	a.syncTeamPickers()
-	return el.Div().WFull().Gap(8).Child(
+	m := &a.team.manage
+	if m.syncWorkspace == nil {
+		m.syncWorkspace = teamSelect("").Hint("选择项目").RenderValue(func(cx *el.Context, entries []kit.SelectOption) el.Element {
+			return el.Div().Row().Items(el.Center).Gap(6).H(el.Dp(24)).Child(
+				uiassets.Lucide(cx, "folder", 15, theme.Muted),
+				el.Text(entries[0].Label).TextSize(13).TextColor(theme.Text).MaxLines(1),
+			)
+		})
+	}
+	wsOpts := a.teamWorkspaceOptions()
+	m.syncWorkspace.SetEntries(wsOpts...)
+	if cur := m.syncWorkspace.Value(); cur == "" || !slices.ContainsFunc(wsOpts, func(o kit.SelectOption) bool { return o.Value == cur }) {
+		if len(wsOpts) > 0 {
+			m.syncWorkspace.SetValue(wsOpts[0].Value)
+		}
+	}
+	targetID := m.syncWorkspace.Value()
+	targetName := a.teamWorkspaceName(targetID)
+	syncCount := a.syncableMemoryCount(targetID)
+
+	hint := "仅更新仓库已有的 AGENTS.md / CLAUDE.md（均不存在时仅新建 AGENTS.md）；所有已确认记忆也会自动镜像到数据目录 team/memory/*.md（保留 14 天每日快照）。"
+	if targetID != "" {
+		hint = fmt.Sprintf("当前将为「%s」同步 %d 条已确认记忆（含全局记忆与项目经验）；", targetName, syncCount) + hint
+	}
+	syncBtn := teamActionBtn("同步偏好到 AGENTS.md / CLAUDE.md", func() {
+		id := m.syncWorkspace.Value()
+		name := a.teamWorkspaceName(id)
+		m.syncNotice = ""
+		a.teamAction(func(ctx context.Context) error {
+			return a.backend.service.SyncTeamRules(ctx, id)
+		}, func() {
+			m.syncNotice = fmt.Sprintf("已同步到「%s」的规则文件", name)
+		})
+	}, false).Size(34).Loading(a.team.busy)
+	syncBtn.SetDisabled(targetID == "")
+	root := el.Div().WFull().Gap(8).Child(
 		el.Div().Row().Wrap().Items(el.Center).Gap(8).Child(
-			el.Div().W(el.Dp(220)).Child(teamFieldBox(a.team.workspace.Render(cx))),
-			teamActionBtn("同步偏好到 AGENTS.md / CLAUDE.md", func() {
-				id := a.team.workspace.Value()
-				a.teamAction(func(ctx context.Context) error { return a.backend.service.SyncTeamRules(ctx, id) })
-			}, false).Size(32).Loading(a.team.busy).Render(cx),
+			el.Div().W(el.Dp(220)).H(el.Dp(34)).Justify(el.Center).Bg(theme.Subtle).Border(1, seamColor).Rounded(8).Px(6).Child(
+				m.syncWorkspace.Render(cx),
+			),
+			syncBtn.Render(cx),
 		),
-		el.Text("已确认记忆会按分类自动镜像到数据目录 team/memory/*.md（保留 14 天每日快照），也可以直接在「主会话」说“记住…”。").TextSize(12).TextColor(theme.Muted).LineHeight(1.45),
+		el.Text(hint).TextSize(12).TextColor(theme.Muted).LineHeight(1.45),
 	)
+	if m.syncNotice != "" {
+		root.Child(el.Text(m.syncNotice).TextSize(12).TextColor(theme.Success))
+	}
+	return root
 }
 
 func (a *app) teamSettingsMemoryListContent(cx *el.Context) el.Element {
@@ -192,6 +294,39 @@ func (a *app) teamSettingsMemoryListContent(cx *el.Context) el.Element {
 			kit.SelectOption{Value: domain.MemoryLessons, Label: "经验教训（Lessons）"},
 		)
 	}
+	if m.memoryWorkspaceFilter == nil {
+		m.memoryWorkspaceFilter = teamSelect("all").Hint("筛选项目").RenderValue(func(cx *el.Context, entries []kit.SelectOption) el.Element {
+			return el.Div().Row().Items(el.Center).Gap(6).H(el.Dp(24)).Child(
+				uiassets.Lucide(cx, "folder", 14, theme.Muted),
+				el.Text(entries[0].Label).TextSize(12.5).TextColor(theme.Text).MaxLines(1),
+			)
+		})
+	}
+	filterOpts := a.teamWorkspaceOptions(
+		kit.SelectOption{Value: "all", Label: "全部项目"},
+		kit.SelectOption{Value: "global", Label: "仅全局"},
+	)
+	m.memoryWorkspaceFilter.SetEntries(filterOpts...)
+	if cur := m.memoryWorkspaceFilter.Value(); cur == "" || !slices.ContainsFunc(filterOpts, func(o kit.SelectOption) bool { return o.Value == cur }) {
+		m.memoryWorkspaceFilter.SetValue("all")
+	}
+	if m.memoryWorkspace == nil {
+		m.memoryWorkspace = teamSelect(memoryScopeGlobal).Hint("适用项目")
+	}
+	editWSOpts := a.teamWorkspaceOptions(kit.SelectOption{Value: memoryScopeGlobal, Label: "全部项目（全局）"})
+	m.memoryWorkspace.SetEntries(editWSOpts...)
+	if cur := m.memoryWorkspace.Value(); cur == "" || !slices.ContainsFunc(editWSOpts, func(o kit.SelectOption) bool { return o.Value == cur }) {
+		m.memoryWorkspace.SetValue(memoryScopeGlobal)
+	}
+	if m.memoryMember == nil {
+		m.memoryMember = teamSelect(memoryMemberAll).Hint("适用成员")
+	}
+	memberOpts := a.teamMemberOptions()
+	m.memoryMember.SetEntries(memberOpts...)
+	if cur := m.memoryMember.Value(); cur == "" || !slices.ContainsFunc(memberOpts, func(o kit.SelectOption) bool { return o.Value == cur }) {
+		m.memoryMember.SetValue(memoryMemberAll)
+	}
+
 	root := el.Div().WFull().Gap(12)
 	if banner := a.teamSettingsErrorBanner(); banner != nil {
 		root.Child(banner)
@@ -207,25 +342,48 @@ func (a *app) teamSettingsMemoryListContent(cx *el.Context) el.Element {
 		cid := cat.id
 		catTabs.Child(teamSegmentedTab(cx, "team-memory-cat/"+cid, cat.label, m.memoryFilter == cid, func() { m.memoryFilter = cid }))
 	}
-	root.Child(el.Div().Row().Wrap().Items(el.Center).Gap(10).Child(
+	root.Child(el.Div().Row().Wrap().Items(el.Center).Gap(8).Child(
 		catTabs,
+		el.Div().W(el.Dp(160)).H(el.Dp(32)).Justify(el.Center).Bg(theme.Subtle).Border(1, seamColor).Rounded(8).Px(6).Child(
+			m.memoryWorkspaceFilter.Render(cx),
+		),
 		el.Div().Grow(),
 		teamActionBtn("添加记忆", func() {
 			cat := m.memoryFilter
 			if cat == "" {
 				cat = domain.MemoryFocus
 			}
-			m.memory = domain.Memory{Category: cat}
+			wsID := ""
+			if fv := m.memoryWorkspaceFilter.Value(); fv != "" && fv != "all" && fv != "global" {
+				wsID = fv
+			}
+			m.memory = domain.Memory{Category: cat, WorkspaceID: wsID}
 			m.memoryCategory.SetValue(cat)
+			if wsID == "" {
+				m.memoryWorkspace.SetValue(memoryScopeGlobal)
+			} else {
+				m.memoryWorkspace.SetValue(wsID)
+			}
+			m.memoryMember.SetValue(memoryMemberAll)
 			m.memoryOpen = true
 		}, true).Render(cx),
 	))
 	if m.memoryOpen {
+		selectBox := func(label string, view *kit.SelectView) el.Element {
+			return el.Div().Gap(4).Items(el.Stretch).Child(
+				el.Text(label).TextSize(12).TextColor(theme.Muted),
+				el.Div().H(el.Dp(34)).Justify(el.Center).Bg(theme.Surface).Border(1, seamColor).Rounded(8).Px(6).Child(view.Render(cx)),
+			)
+		}
 		root.Child(el.Div().P(14).Rounded(10).Bg(theme.Subtle).Border(1, seamColor).Gap(10).Child(
 			el.Text("编辑团队记忆").TextSize(14).Medium(),
-			el.Div().W(el.Dp(240)).Child(el.Div().H(el.Dp(34)).Justify(el.Center).Bg(theme.Surface).Border(1, seamColor).Rounded(8).Px(6).Child(m.memoryCategory.Render(cx))),
+			el.Div().Grid(3).Gap(10).Items(el.Stretch).Child(
+				selectBox("分类", m.memoryCategory),
+				selectBox("适用项目", m.memoryWorkspace),
+				selectBox("适用成员", m.memoryMember),
+			),
 			textArea("team-memory-text", "记忆内容", &m.memory.Text, 3, 6).WFull(),
-			el.Text("手动新增记忆默认适用于所有项目；编辑保留原有项目和成员范围。").TextSize(12).TextColor(theme.Muted),
+			el.Text("经验教训推荐设为「所有成员」，让同项目下的所有角色都能共享并可同步到规则文件。").TextSize(12).TextColor(theme.Muted),
 			el.Div().Row().Gap(8).Child(
 				teamActionBtn("保存记忆", func() {
 					if m.memory.ID == "" {
@@ -233,18 +391,35 @@ func (a *app) teamSettingsMemoryListContent(cx *el.Context) el.Element {
 					}
 					memory := m.memory
 					memory.Category = m.memoryCategory.Value()
+					if wsVal := m.memoryWorkspace.Value(); wsVal == memoryScopeGlobal {
+						memory.WorkspaceID = ""
+					} else {
+						memory.WorkspaceID = wsVal
+					}
+					if memVal := m.memoryMember.Value(); memVal == memoryMemberAll {
+						memory.MemberID = ""
+					} else {
+						memory.MemberID = memVal
+					}
 					a.teamAction(func(ctx context.Context) error { return a.backend.service.SaveTeamMemory(ctx, memory) }, func() { m.memoryOpen = false })
 				}, true).Loading(a.team.busy).Render(cx),
 				teamActionBtn("关闭编辑", func() { m.memoryOpen = false }, false).Render(cx),
 			),
 		))
 	}
+	wsFilter := m.memoryWorkspaceFilter.Value()
 	list := el.Div().WFull()
 	shown := 0
 	for _, memory := range a.team.snapshot.Memories {
 		item := memory
 		cat := domain.NormalizeMemoryCategory(item.Category)
 		if m.memoryFilter != "" && cat != m.memoryFilter {
+			continue
+		}
+		if wsFilter == "global" && item.WorkspaceID != "" {
+			continue
+		}
+		if wsFilter != "" && wsFilter != "all" && wsFilter != "global" && item.WorkspaceID != wsFilter {
 			continue
 		}
 		if shown > 0 {
@@ -259,14 +434,22 @@ func (a *app) teamSettingsMemoryListContent(cx *el.Context) el.Element {
 		if item.WorkspaceID != "" {
 			scope = a.teamWorkspaceName(item.WorkspaceID)
 		}
-		if item.MemberID != "" {
-			scope += " · " + item.MemberID
-		}
 		header := el.Div().Row().Wrap().Items(el.Center).Gap(8).Child(
 			el.Div().Px(7).Py(2).Rounded(5).Bg(theme.Subtle).Child(
 				el.Text(domain.MemoryCategoryLabel(cat)).TextSize(11).Medium().TextColor(theme.Text),
 			),
 			el.Text(scope).TextSize(12).TextColor(theme.Muted),
+		)
+		if item.MemberID != "" {
+			memberName := a.teamMemberDisplayName(item.MemberID)
+			header.Child(
+				el.Div().Row().Items(el.Center).Gap(5).Child(
+					uiassets.TeamAvatar(cx, memberName, 18),
+					el.Text(memberName).TextSize(12).TextColor(theme.Muted),
+				),
+			)
+		}
+		header.Child(
 			teamStatusPill(state, tone),
 			el.Div().Grow(),
 		)
@@ -279,6 +462,16 @@ func (a *app) teamSettingsMemoryListContent(cx *el.Context) el.Element {
 			teamActionBtn("编辑", func() {
 				m.memory = item
 				m.memoryCategory.SetValue(cat)
+				if item.WorkspaceID == "" {
+					m.memoryWorkspace.SetValue(memoryScopeGlobal)
+				} else {
+					m.memoryWorkspace.SetValue(item.WorkspaceID)
+				}
+				if item.MemberID == "" {
+					m.memoryMember.SetValue(memoryMemberAll)
+				} else {
+					m.memoryMember.SetValue(item.MemberID)
+				}
 				m.memoryOpen = true
 			}, false).Render(cx),
 			button("删除", func() {
@@ -292,7 +485,7 @@ func (a *app) teamSettingsMemoryListContent(cx *el.Context) el.Element {
 	}
 	if shown == 0 {
 		list.Child(el.Div().Py(16).Gap(4).Child(
-			el.Text("当前分类下还没有记忆").TextSize(13.5).Medium(),
+			el.Text("当前筛选条件下还没有记忆").TextSize(13.5).Medium(),
 			el.Text("可以直接在「主会话」说“记住…”，或点击右上角「添加记忆」。").TextSize(12).TextColor(theme.Muted),
 		))
 	}
@@ -351,14 +544,6 @@ func (a *app) teamSettingsPolicyGroups() []kit.SettingGroup {
 				Label:    "工作主题频道",
 				Keywords: []string{"主题", "频道", "Channel", "归档"},
 				Content:  el.ViewFunc(a.teamPolicyChannelsContent),
-			}},
-		},
-		{
-			Title: "多账号目录轮换",
-			Items: []kit.SettingItem{{
-				Label:    "多账号目录轮换",
-				Keywords: []string{"账号", "轮换", "限流", "codex", "claude"},
-				Content:  el.ViewFunc(a.teamPolicyAccountsContent),
 			}},
 		},
 	}
@@ -534,23 +719,6 @@ func (a *app) teamPolicyChannelsContent(cx *el.Context) el.Element {
 		))
 	}
 	return root
-}
-
-func (a *app) teamPolicyAccountsContent(cx *el.Context) el.Element {
-	m := &a.team.manage
-	accounts := el.Div().Row().Wrap().Gap(8)
-	for _, harness := range []string{"codex", "claude"} {
-		h := harness
-		accounts.Child(teamActionBtn("添加 "+h+" 账号目录", func() {
-			dir := m.accountDir
-			a.teamAction(func(ctx context.Context) error { return a.backend.service.AddTeamAccount(ctx, h, dir) }, func() { m.accountDir = "" })
-		}, false).Loading(a.team.busy).Render(cx))
-	}
-	return el.Div().WFull().Gap(10).Child(
-		el.Text("当某一账号触发限流时，调度器会自动跳过该配置目录 30 分钟并切换到备用账号。").TextSize(12).TextColor(theme.Muted),
-		field("team-account-dir", "已登录账号的本地配置目录", &m.accountDir).WFull().H(el.Dp(34)).Border(1, seamColor),
-		accounts,
-	)
 }
 
 func (a *app) teamWeeklyRow(week int) el.Element {

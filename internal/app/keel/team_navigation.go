@@ -135,7 +135,8 @@ func (a *app) teamSidebar(cx *el.Context, height float32, peek bool) el.Element 
 			c = accessWarningColor()
 			hint = teamStatus(j)
 		}
-		nav.Child(teamSideRow(cx, "job/"+j.ID, j.Title, hint, c, s.detail == nil && s.view == "job" && s.jobID == j.ID, func() { s.jobID = j.ID; a.selectTeamPage("job") }))
+		selected := (s.view == "job" || s.detail != nil) && s.jobID == j.ID
+		nav.Child(teamSideRow(cx, "job/"+j.ID, j.Title, hint, c, selected, func() { a.openTeamJob(j) }))
 	}
 	section("进行中", len(running), nil)
 	if len(running) == 0 {

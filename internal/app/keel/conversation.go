@@ -585,13 +585,18 @@ func toolDisplay(e *entry) (title, body, icon string) {
 		return "修改文件 · " + firstLine(body), body, "file-diff"
 	}
 	name, target, description := "", "", ""
+	isPathTarget := false
 	var args map[string]any
 	if start := strings.Index(body, " {"); start > 0 && json.Unmarshal([]byte(body[start+1:]), &args) == nil {
 		name = strings.TrimSpace(body[:start])
 		description, _ = args["description"].(string)
+		if description == "" {
+			description, _ = args["toolSummary"].(string)
+		}
 		for _, key := range []string{"command", "cmd", "CommandLine", "file_path", "filePath", "path", "Path", "query", "url", "prompt"} {
 			if value, ok := args[key].(string); ok && strings.TrimSpace(value) != "" {
 				target = value
+				isPathTarget = key == "file_path" || key == "filePath" || key == "path" || key == "Path"
 				break
 			}
 		}
@@ -604,16 +609,26 @@ func toolDisplay(e *entry) (title, body, icon string) {
 	}
 	action := "调用工具"
 	switch {
-	case lower == "read" || strings.HasSuffix(lower, "/read") || strings.HasSuffix(lower, ".read"):
+	case lower == "read" || lower == "read_file" || strings.HasSuffix(lower, "/read") || strings.HasSuffix(lower, ".read"):
 		action, icon = "读取文件", "book-open"
-	case lower == "write" || lower == "edit" || strings.HasSuffix(lower, "/edit") || strings.HasSuffix(lower, ".edit"):
+	case lower == "write" || lower == "edit" || lower == "edit_file" || lower == "write_file" || strings.HasSuffix(lower, "/edit") || strings.HasSuffix(lower, ".edit"):
 		action, icon = "修改文件", "file-diff"
 	case lower == "grep" || lower == "glob" || lower == "search":
 		action, icon = "搜索", "search"
 	case lower == "fetch":
 		action, icon = "获取内容", "globe"
-	case lower == "bash" || lower == "shell" || lower == "exec_command" || name == "":
+	case lower == "bash" || lower == "shell" || lower == "exec_command" || lower == "run_command" || name == "":
 		action, icon = "执行命令", "square-terminal"
+	case lower == "tool" && len(args) > 0:
+		if _, ok := args["command"].(string); ok {
+			action, icon = "执行命令", "square-terminal"
+		} else if _, ok := args["cmd"].(string); ok {
+			action, icon = "执行命令", "square-terminal"
+		} else if _, ok := args["CommandLine"].(string); ok {
+			action, icon = "执行命令", "square-terminal"
+		} else if isPathTarget {
+			action, icon = "读取文件", "book-open"
+		}
 	}
 	if name == "" && (lower == "read" || lower == "write" || lower == "edit" || lower == "grep" || lower == "glob" || lower == "bash") {
 		return action + " · 参数未保存", body, icon

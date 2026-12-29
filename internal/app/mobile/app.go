@@ -82,7 +82,9 @@ type client struct {
 	prefs                   mobilePrefs
 	nearby                  []landiscovery.Candidate
 	searching               bool
+	mode                    string // "", "team"
 	page                    screen
+	team                    mobileTeamState
 	devices                 []worker.Info
 	deviceStatuses          map[string]deviceStatus
 	cancelChecks            context.CancelFunc
@@ -171,6 +173,7 @@ func Run(root string) {
 		service:           s,
 		prefsPath:         mobilePrefsPath(root),
 		prefs:             prefs,
+		mode:              prefs.Mode,
 		dark:              dark,
 		collapsedProjects: prefs.CollapsedProjects,
 	}
@@ -228,6 +231,9 @@ func (m *mobileRoot) dismissTopmostOverlay() bool {
 		a.confirmStop = false
 		return true
 	}
+	if a.dismissTeamOverlay() {
+		return true
+	}
 	if a.overlayDrawerOpen {
 		a.overlayDrawerOpen = false
 		return true
@@ -243,7 +249,8 @@ func (a *client) hasSheetOrPreview() bool {
 	return a.imagePreview.open ||
 		a.composePicker != composePickerNone ||
 		a.queuedEdit.open ||
-		a.runMenu.open
+		a.runMenu.open ||
+		a.team.hasOverlay()
 }
 
 func (m *mobileRoot) Layout(gtx core.C) core.D {
@@ -258,11 +265,16 @@ func (m *mobileRoot) Layout(gtx core.C) core.D {
 		a.setForeground(a.win.Focused())
 	}
 	hasOverlay := m.hasModalOverlay() || a.confirmStop || a.overlayDrawerOpen
-	if hasOverlay || a.page == conversation || a.page == compose || a.page == usage || a.page == pairing && a.device.ID != "" {
+	teamCanBack := a.inTeamMode() && a.page != pairing && a.page != usage && a.teamCanGoBack()
+	if hasOverlay || teamCanBack || a.page == conversation || a.page == compose || a.page == usage || a.page == pairing && a.device.ID != "" {
 		if ev, ok := gtx.Event(key.Filter{Name: key.NameBack}); ok {
 			if k, ok := ev.(key.Event); ok && k.State == key.Press {
 				core.Call(gtx, func() {
 					if m.dismissTopmostOverlay() {
+						return
+					}
+					if a.inTeamMode() && a.page != pairing && a.page != usage {
+						a.teamBack()
 						return
 					}
 					if a.page == conversation {
@@ -489,11 +501,15 @@ func (a *client) selectHost(device worker.Info) {
 	a.usageErr = ""
 	a.usageLoading = false
 	a.usageReqGen++
+	a.resetTeamForHost(device.ID)
 	if device.ID != "" && a.prefs.LastDeviceID != device.ID {
 		a.prefs.LastDeviceID = device.ID
 		a.savePrefs()
 	}
 	a.refresh()
+	if device.ID != "" && a.service != nil {
+		a.refreshTeam(false)
+	}
 }
 
 func (a *client) openUsage() {
@@ -658,7 +674,11 @@ func (a *client) back() {
 func (a *client) finishBack() {
 	a.navigate(inbox)
 	if a.device.ID != "" {
-		a.refresh()
+		if a.inTeamMode() {
+			a.refreshTeam(false)
+		} else {
+			a.refresh()
+		}
 	}
 }
 
@@ -860,13 +880,20 @@ func (a *client) setForeground(focused bool) {
 		a.checkDevices()
 		return
 	}
-	if !focused && a.stopStream != nil {
-		a.stopPoll()
+	if !focused {
+		if a.stopStream != nil {
+			a.stopPoll()
+		}
+		a.stopTeamPoll()
 	}
 	if !wasUnfocused || !focused {
 		return
 	}
 	if a.busy || a.syncing || a.device.ID == "" {
+		return
+	}
+	if a.inTeamMode() && a.page != pairing && a.page != usage {
+		a.refreshTeam(false)
 		return
 	}
 	if a.page == inbox || a.page == conversation && (!a.stale || a.pollFailures > 0) {

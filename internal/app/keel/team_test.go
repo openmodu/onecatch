@@ -363,12 +363,12 @@ func TestTeamSidebarJobNavigationPreservesDrafts(t *testing.T) {
 	}
 	choose("排队")
 	choose("检查测试")
-	if a.team.view != "job" || a.team.detail != nil || a.team.jobID != "a" || a.team.threads["ts_a"] == nil {
-		t.Fatal("job did not open inline")
+	if a.team.view != "job" || a.team.detail == nil || a.team.detail.taskID != "ts_a" || a.team.jobID != "a" || a.team.threads["ts_a"] == nil {
+		t.Fatal("job did not open conversation directly")
 	}
 	a.team.threads["ts_a"].draft = "追问 A"
 	choose("核对文档")
-	if a.team.threads["ts_b"] == nil || a.team.threads["ts_b"].draft != "" {
+	if a.team.detail == nil || a.team.detail.taskID != "ts_b" || a.team.threads["ts_b"] == nil || a.team.threads["ts_b"].draft != "" {
 		t.Fatal("follow-up leaked between runs")
 	}
 	choose("是否继续？")

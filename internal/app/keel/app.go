@@ -571,6 +571,16 @@ func (a *app) syncMessages() {
 				// Drag selection follows displayed prose; message copy retains
 				// the untouched raw JSON in the original document.
 				doc = readable
+			} else if out, ok := a.teamMessageOutcome(e); ok {
+				if out.Prose != "" {
+					key := e.key + "/prose"
+					prose := a.conversationSource(key, out.Prose, false)
+					selectable = append(selectable, prose)
+				}
+				if body := teamOutcomeText(out); body != "" {
+					key := e.key + "/readable"
+					doc = a.conversationSource(key, body, false)
+				}
 			}
 			selectable = append(selectable, doc)
 		}

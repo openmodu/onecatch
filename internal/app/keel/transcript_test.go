@@ -95,6 +95,18 @@ func TestTranscriptReconcilesLiveHistoryAndRepeatedFrames(t *testing.T) {
 	}
 }
 
+func TestTranscriptPreservesStreamedTextOnEmptyStreamEnd(t *testing.T) {
+	tx := newTranscript()
+	at := time.Now().UTC()
+	tx.frame(runstream.Frame{StepRunID: "step", Seq: 1, Event: agentrun.Event{Kind: agentrun.KindMessage, StreamID: "dsh-message-1", Phase: agentrun.StreamDelta, Revision: 1, Text: "第一段", At: at}})
+	tx.frame(runstream.Frame{StepRunID: "step", Seq: 2, Event: agentrun.Event{Kind: agentrun.KindMessage, StreamID: "dsh-message-1", Phase: agentrun.StreamDelta, Revision: 2, Text: "第二段", At: at}})
+	tx.frame(runstream.Frame{StepRunID: "step", Seq: 3, Event: agentrun.Event{Kind: agentrun.KindMessage, StreamID: "dsh-message-1", Phase: agentrun.StreamEnd, Revision: 3, Text: "", At: at}})
+	items := tx.visible()
+	if len(items) != 1 || items[0].text != "第一段第二段" || items[0].streaming {
+		t.Fatalf("expected empty StreamEnd to preserve streamed text, got %+v", items)
+	}
+}
+
 func TestTranscriptSeparatesStepsWithEqualStreamIDs(t *testing.T) {
 	tx := newTranscript()
 	for _, step := range []string{"first", "second"} {

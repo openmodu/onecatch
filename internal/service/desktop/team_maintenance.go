@@ -58,15 +58,34 @@ func (a *Service) SyncTeamRules(ctx context.Context, id string) error {
 	const end = "<!-- /onecatch:team-rules -->"
 	var rules strings.Builder
 	for _, m := range s.Memories {
-		if m.Approved && m.MemberID == "" && (m.WorkspaceID == "" || m.WorkspaceID == id) {
-			if strings.Contains(m.Text, begin) || strings.Contains(m.Text, end) {
-				return errors.New("记忆包含保留标记")
-			}
-			rules.WriteString("- " + m.Text + "\n")
+		if !m.Approved || (m.WorkspaceID != "" && m.WorkspaceID != id) {
+			continue
 		}
+		if m.MemberID != "" && domain.NormalizeMemoryCategory(m.Category) != domain.MemoryLessons {
+			continue
+		}
+		if strings.Contains(m.Text, begin) || strings.Contains(m.Text, end) {
+			return errors.New("记忆包含保留标记")
+		}
+		rules.WriteString("- " + m.Text + "\n")
 	}
 	block := begin + "\n## 已确认的团队偏好\n\n" + rules.String() + end
+	// Only update rule files that already exist in the repository; if neither
+	// AGENTS.md nor CLAUDE.md exists yet, create AGENTS.md only so we never
+	// leave an unwanted untracked CLAUDE.md behind.
+	var targets []string
 	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
+		path := filepath.Join(w.Path, name)
+		if _, err := os.Lstat(path); err == nil {
+			targets = append(targets, name)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	if len(targets) == 0 {
+		targets = []string{"AGENTS.md"}
+	}
+	for _, name := range targets {
 		path := filepath.Join(w.Path, name)
 		info, err := os.Lstat(path)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {

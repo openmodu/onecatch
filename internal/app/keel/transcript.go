@@ -122,7 +122,12 @@ func (t *transcript) merge(e entry, delta bool) bool {
 		b.WriteString(e.text)
 		e.text = b.String()
 	} else {
-		// A snapshot or the end of a stream replaces the text.
+		// A snapshot or the end of a stream replaces the text, unless the
+		// stream-end frame carries no body (e.g. DeepSeek Harness sends an
+		// empty StreamEnd marker after streaming deltas).
+		if e.text == "" && old != nil && old.text != "" && !e.streaming {
+			e.text = old.text
+		}
 		delete(t.streams, e.key)
 	}
 	if old != nil {

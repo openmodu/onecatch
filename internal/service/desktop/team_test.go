@@ -2,10 +2,8 @@ package desktop
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +13,6 @@ import (
 	workflows "github.com/openmodu/onecatch/internal/domain/workflows"
 	"github.com/openmodu/onecatch/internal/service/teamrun"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
-	"github.com/openmodu/onecatch/pkg/localfile"
 )
 
 func TestTeamGoalUsesIndependentQueueAndSurvivesServiceReopen(t *testing.T) {
@@ -285,33 +282,35 @@ func TestRuleSyncPreservesExistingProjectInstructions(t *testing.T) {
 	if err := a.SaveTeamMemory(ctx, domain.Memory{Text: "Run the targeted tests", WorkspaceID: w.ID}); err != nil {
 		t.Fatal(err)
 	}
+	// Legacy approved project lessons with a MemberID should still sync.
+	if err := a.SaveTeamMemory(ctx, domain.Memory{Category: domain.MemoryLessons, Text: "Use make_latest=false when backfilling historical releases", WorkspaceID: w.ID, MemberID: "lead"}); err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < 2; i++ {
 		if err := a.SyncTeamRules(ctx, w.ID); err != nil {
 			t.Fatal(err)
 		}
 	}
 	b, err := os.ReadFile(filepath.Join(dir, "AGENTS.md"))
-	if err != nil || !strings.HasPrefix(string(b), "Original instructions\n") || strings.Count(string(b), "Run the targeted tests") != 1 {
+	if err != nil || !strings.HasPrefix(string(b), "Original instructions\n") ||
+		strings.Count(string(b), "Run the targeted tests") != 1 ||
+		strings.Count(string(b), "Use make_latest=false when backfilling historical releases") != 1 {
 		t.Fatalf("bad managed section %q %v", b, err)
 	}
-}
-func TestTeamBoundAccountSurvivesCooldown(t *testing.T) {
-	a, _ := newStorageTestApp(t)
-	r := a.runtimes
-	dir := t.TempDir()
-	binding := filepath.Join(r.dataRoot, "team-account-runs", "run-codex.json")
-	if err := localfile.WriteJSONAtomic(binding, dir); err != nil {
+	// Must not create an untracked CLAUDE.md when the repo only has AGENTS.md.
+	if _, err := os.Stat(filepath.Join(dir, "CLAUDE.md")); !os.IsNotExist(err) {
+		t.Fatalf("expected CLAUDE.md not to be created when absent, got err=%v", err)
+	}
+	// When CLAUDE.md already exists, SyncTeamRules updates it too.
+	if err := os.WriteFile(filepath.Join(dir, "CLAUDE.md"), []byte("Claude rules\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	req := agentrun.Request{TeamProfile: true, RunID: "run", Runtime: agentrun.RuntimeCodex, ResumeSessionID: "session", Environment: []string{"PATH=/bin", "CODEX_HOME=old"}}
-	r.noteTeamAccountFailure(req, errors.New("rate limit exceeded"))
-	var until time.Time
-	if err := localfile.ReadJSON(r.teamCooldown(req.Runtime, dir), &until); err != nil || !until.After(time.Now()) {
-		t.Fatal("cooldown not persisted", err)
+	if err := a.SyncTeamRules(ctx, w.ID); err != nil {
+		t.Fatal(err)
 	}
-	env, err := r.teamEnvironment(context.Background(), req)
-	if err != nil || !slices.Equal(env, []string{"PATH=/bin", "CODEX_HOME=" + dir}) {
-		t.Fatalf("resumed against wrong account: %v %v", env, err)
+	cb, err := os.ReadFile(filepath.Join(dir, "CLAUDE.md"))
+	if err != nil || !strings.HasPrefix(string(cb), "Claude rules\n") || !strings.Contains(string(cb), "Run the targeted tests") {
+		t.Fatalf("bad CLAUDE.md managed section %q %v", cb, err)
 	}
 }
 func TestWorkbenchTasksExcludeTeamAndHistoricalRepairs(t *testing.T) {

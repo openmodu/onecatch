@@ -132,6 +132,7 @@ func (a *Service) hostWorkerOptions(root string) hosting.Options {
 		Engine: a.runtimes, Git: a.git,
 		SharedWorkspaces: a.hostedWorkspaces,
 		SharedRuns:       &hostedRuns{app: a},
+		SharedTeam:       &hostedTeam{app: a},
 	}
 }
 

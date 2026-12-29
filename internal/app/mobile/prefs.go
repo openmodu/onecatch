@@ -13,6 +13,7 @@ const mobilePrefsFilename = "mobile-prefs.json"
 type mobilePrefs struct {
 	ProjectNames      map[string]map[string]string `json:"projectNames,omitempty"`
 	Theme             string                       `json:"theme,omitempty"` // "", "dark", "light"
+	Mode              string                       `json:"mode,omitempty"`  // "", "team"
 	LastDeviceID      string                       `json:"lastDeviceId,omitempty"`
 	CollapsedProjects map[string]bool              `json:"collapsedProjects,omitempty"`
 	LastHarness       string                       `json:"lastHarness,omitempty"`
@@ -39,6 +40,11 @@ func loadMobilePrefs(root string) mobilePrefs {
 	if p.Theme != "dark" && p.Theme != "light" {
 		p.Theme = ""
 	}
+	if strings.ToLower(strings.TrimSpace(p.Mode)) == "team" {
+		p.Mode = "team"
+	} else {
+		p.Mode = ""
+	}
 	p.LastDeviceID = strings.TrimSpace(p.LastDeviceID)
 	p.LastHarness = strings.TrimSpace(p.LastHarness)
 	return p
@@ -62,6 +68,7 @@ func (a *client) savePrefs() error {
 	p := mobilePrefs{
 		ProjectNames: a.prefs.ProjectNames,
 		Theme:        a.prefs.Theme,
+		Mode:         a.prefs.Mode,
 		LastDeviceID: a.prefs.LastDeviceID,
 		LastHarness:  a.prefs.LastHarness,
 	}
