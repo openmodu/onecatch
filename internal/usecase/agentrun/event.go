@@ -109,11 +109,12 @@ type UserInputOption struct {
 
 // UserInputQuestion is one decision shown inside a human-input card.
 type UserInputQuestion struct {
-	ID       string            `json:"id"`
-	Header   string            `json:"header,omitempty"`
-	Question string            `json:"question"`
-	Options  []UserInputOption `json:"options"`
-	IsSecret bool              `json:"isSecret,omitempty"`
+	ID          string            `json:"id"`
+	Header      string            `json:"header,omitempty"`
+	Question    string            `json:"question"`
+	Options     []UserInputOption `json:"options"`
+	MultiSelect bool              `json:"multiSelect,omitempty"`
+	IsSecret    bool              `json:"isSecret,omitempty"`
 }
 
 // UserInputRequest is a runtime-neutral round of questions.

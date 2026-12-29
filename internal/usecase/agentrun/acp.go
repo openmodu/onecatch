@@ -47,6 +47,9 @@ type acpLaunch struct {
 	// Some agents ask before leaving their sandbox. Only an explicit
 	// approval or a full-access run may authorize that escalation.
 	requireApproval bool
+	// supportsUserInput enables ACP form elicitation (`elicitation/create`)
+	// when the host supplies a UserInputHandler.
+	supportsUserInput bool
 	// contextWindow resolves the model's window from the initialize result.
 	// Standard usage_update notifications may supply it later.
 	contextWindow func(initializeResult json.RawMessage, model string) int
@@ -106,6 +109,10 @@ type acpClient struct {
 	// Dsh sends only a toolCallId when requesting permission.
 	tools       map[string]acpTool
 	toolChanges map[string][]FileChange
+
+	turnCtx       context.Context
+	turnCancel    context.CancelFunc
+	elicitationWG sync.WaitGroup
 }
 
 // acpEnvelope is one JSON-RPC frame in either direction.
@@ -178,6 +185,13 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 	if sink == nil {
 		sink = func(Event) {}
 	}
+	var sinkMu sync.Mutex
+	rawSink := sink
+	sink = func(e Event) {
+		sinkMu.Lock()
+		defer sinkMu.Unlock()
+		rawSink(e)
+	}
 	command, err := launch.command(req)
 	if err != nil {
 		return Result{}, err
@@ -238,13 +252,17 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 	}
 	defer stopACPServer(cmd, stdin)
 
+	turnCtx, turnCancel := context.WithCancel(ctx)
 	client := &acpClient{
-		launch:  launch,
-		now:     now,
-		encoder: json.NewEncoder(stdin),
-		remote:  remote,
-		tools:   make(map[string]acpTool),
+		launch:     launch,
+		now:        now,
+		encoder:    json.NewEncoder(stdin),
+		remote:     remote,
+		tools:      make(map[string]acpTool),
+		turnCtx:    turnCtx,
+		turnCancel: turnCancel,
 	}
+	defer client.closePendingElicitations()
 	cancelDone := make(chan struct{})
 	defer close(cancelDone)
 	go func() {
@@ -260,6 +278,9 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 	}
 	if remote != nil {
 		capabilities = remote.capabilities()
+	}
+	if launch.supportsUserInput && req.UserInputHandler != nil {
+		capabilities["elicitation"] = map[string]any{"form": map[string]any{}}
 	}
 	if err := client.send(map[string]any{
 		"jsonrpc": "2.0", "id": acpIDInitialize, "method": "initialize",
@@ -439,6 +460,7 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 				return client.result(), err
 			}
 		case acpIDPrompt:
+			client.closePendingElicitations()
 			if len(envelope.Error) > 0 {
 				client.completed = true
 				client.succeeded = false
@@ -676,6 +698,10 @@ func (c *acpClient) recordUsage(raw json.RawMessage, line string, sink Sink) {
 func (c *acpClient) handleRequest(ctx context.Context, envelope acpEnvelope, req Request, line string, sink Sink) {
 	if envelope.Method == "session/request_permission" {
 		c.handlePermission(ctx, envelope, req, line, sink)
+		return
+	}
+	if envelope.Method == "elicitation/create" {
+		c.handleElicitation(ctx, envelope, req, line, sink)
 		return
 	}
 	if c.remote != nil && c.remote.supports(envelope.Method) {

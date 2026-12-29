@@ -800,21 +800,46 @@ func (a *app) requestMessage(cx *el.Context, e *entry) el.Element {
 		active := a.detail != nil && a.detail.Active
 		complete := true
 		for _, q := range e.question.Questions {
-			key := requestKey(e.step, e.question.ID) + "/" + q.ID
-			inner.Child(el.Text(q.Question).TextSize(14).Medium().LineHeight(1.5))
+			question := q
+			key := requestKey(e.step, e.question.ID) + "/" + question.ID
+			if question.MultiSelect {
+				inner.Child(el.Div().WFull().Row().Items(el.Start).Gap(8).Child(
+					el.Div().Grow().W(el.Dp(0)).Child(el.Text(question.Question).TextSize(14).Medium().LineHeight(1.5)),
+					el.Div().NoShrink().Pt(2).Child(
+						el.Text("可多选").TextSize(11).Medium().TextColor(theme.Muted).Px(6).Py(1).Rounded(5).Bg(theme.Subtle),
+					),
+				))
+			} else {
+				inner.Child(el.Text(question.Question).TextSize(14).Medium().LineHeight(1.5))
+			}
 			options := el.Div().WFull().Gap(6)
-			for _, option := range q.Options {
+			for _, option := range question.Options {
 				opt := option
 				selected := a.answers[key] == opt.Label
+				if question.MultiSelect {
+					selected = a.multiAnswers[key][opt.Label]
+				}
 				bg := theme.Subtle
 				if selected {
 					bg = mixColor(theme.Primary, theme.Surface, 0.14)
 				}
-				dot := el.Div().Size(el.Dp(13)).Rounded(7).Bg(cardBorderColor).Center().NoShrink()
-				if selected {
-					dot = el.Div().Size(el.Dp(13)).Rounded(7).Bg(theme.Primary).Center().NoShrink().Child(
-						el.Div().Size(el.Dp(5)).Rounded(3).Bg(theme.OnColor),
-					)
+				var indicator el.Element
+				if question.MultiSelect {
+					box := el.Div().Size(el.Dp(14)).Rounded(4).Bg(cardBorderColor).Center().NoShrink()
+					if selected {
+						box = el.Div().Size(el.Dp(14)).Rounded(4).Bg(theme.Primary).Center().NoShrink().Child(
+							uiassets.Lucide(cx, "check", 10, theme.OnColor),
+						)
+					}
+					indicator = box
+				} else {
+					dot := el.Div().Size(el.Dp(13)).Rounded(7).Bg(cardBorderColor).Center().NoShrink()
+					if selected {
+						dot = el.Div().Size(el.Dp(13)).Rounded(7).Bg(theme.Primary).Center().NoShrink().Child(
+							el.Div().Size(el.Dp(5)).Rounded(3).Bg(theme.OnColor),
+						)
+					}
+					indicator = dot
 				}
 				body := el.Div().Grow().W(el.Dp(0)).Gap(2).Child(
 					el.Text(opt.Label).TextSize(13).Medium().TextColor(theme.Text),
@@ -824,15 +849,25 @@ func (a *app) requestMessage(cx *el.Context, e *entry) el.Element {
 				}
 				card := el.Div().Role("button").Name(opt.Label).Selected(selected).Focusable(!busy && active).Disabled(busy || !active).
 					CursorPointer().Row().Items(el.Start).Gap(10).Px(12).Py(9).Rounded(9).Bg(bg).
-					OnClick(func() { a.answers[key] = opt.Label }).
+					OnClick(func() {
+						if question.MultiSelect {
+							a.toggleMultiAnswer(key, opt.Label)
+						} else {
+							a.answers[key] = opt.Label
+						}
+					}).
 					Hover(func(s *el.Style) { s.Bg(theme.SubtleHover) }).FocusStyle(neutralFocus).
-					Child(el.Div().Pt(3).Child(dot), body)
+					Child(el.Div().Pt(3).Child(indicator), body)
 				options.Child(card)
 			}
 			answer := a.answers[key]
-			complete = complete && strings.TrimSpace(answer) != ""
-			input := field("answer/"+key, "或输入自定义回答…", &answer).ReadOnly(busy || !active).OnChange(func(value string) { a.answers[key] = value }).WFull().MinH(el.Dp(34))
-			if q.IsSecret {
+			complete = complete && strings.TrimSpace(a.questionAnswer(key, question)) != ""
+			placeholder := "或输入自定义回答…"
+			if question.MultiSelect {
+				placeholder = "可补充其他回答…"
+			}
+			input := field("answer/"+key, placeholder, &answer).ReadOnly(busy || !active).OnChange(func(value string) { a.answers[key] = value }).WFull().MinH(el.Dp(34))
+			if question.IsSecret {
 				input.Password()
 			}
 			inner.Child(options, input)

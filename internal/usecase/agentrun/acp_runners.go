@@ -42,6 +42,7 @@ func NewAgyRunner(binary string) *ACPRunner {
 	return &ACPRunner{launch: acpLaunch{
 		runtime: RuntimeAgy, displayName: "Antigravity CLI", binary: binary,
 		command: agyCommand, resumeMethod: "session/resume", requireApproval: true,
+		supportsUserInput: true,
 	}}
 }
 
@@ -49,6 +50,9 @@ func (r *ACPRunner) Runtime() Runtime { return r.launch.runtime }
 func (r *ACPRunner) Available() bool  { _, err := exec.LookPath(r.launch.binary); return err == nil }
 func (r *ACPRunner) SupportsInteractivePermissions(s Sandbox) bool {
 	return s == "" || s == SandboxWorkspaceWrite || (s == SandboxReadOnly && r.launch.runtime == RuntimeDsh)
+}
+func (r *ACPRunner) SupportsInteractiveUserInput() bool {
+	return r.launch.supportsUserInput
 }
 func (r *ACPRunner) Run(ctx context.Context, req Request, sink Sink) (Result, error) {
 	if req.Remote != nil {

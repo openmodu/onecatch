@@ -91,6 +91,7 @@ type app struct {
 	captionVersion                                                                          uint64
 	captionLoading                                                                          bool
 	answers                                                                                 map[string]string
+	multiAnswers                                                                            map[string]map[string]bool
 	pendingResponses                                                                        map[string]bool
 	instructionEdit                                                                         instructionEdit
 	instructionAction                                                                       instructionAction
@@ -390,7 +391,7 @@ func (a *app) resetTask(workspaceID string) {
 	a.transcript, a.docs = newTranscript(), make(map[string]*markdown.Doc)
 	a.conversation = conversationState{}
 	a.scroller, a.scrollerKeys, a.rowSigs = a.newMessageScroller(), nil, nil
-	a.answers, a.pendingResponses = make(map[string]string), make(map[string]bool)
+	a.answers, a.multiAnswers, a.pendingResponses = make(map[string]string), nil, make(map[string]bool)
 	a.runtime.SetDisabled(false)
 	a.workflow.SetDisabled(false)
 	a.sandbox.SetDisabled(false)
@@ -1012,6 +1013,39 @@ func (a *app) respondPermission(e *entry, decision string) {
 	}()
 }
 
+func (a *app) toggleMultiAnswer(key, label string) {
+	if a.multiAnswers == nil {
+		a.multiAnswers = make(map[string]map[string]bool)
+	}
+	selected := a.multiAnswers[key]
+	if selected == nil {
+		selected = make(map[string]bool)
+		a.multiAnswers[key] = selected
+	}
+	if selected[label] {
+		delete(selected, label)
+	} else {
+		selected[label] = true
+	}
+}
+
+func (a *app) questionAnswer(key string, q agentrun.UserInputQuestion) string {
+	if !q.MultiSelect {
+		return a.answers[key]
+	}
+	var parts []string
+	selected := a.multiAnswers[key]
+	for _, opt := range q.Options {
+		if selected[opt.Label] {
+			parts = append(parts, opt.Label)
+		}
+	}
+	if custom := strings.TrimSpace(a.answers[key]); custom != "" {
+		parts = append(parts, custom)
+	}
+	return strings.Join(parts, "\n")
+}
+
 func (a *app) respondQuestion(e *entry, cancelled bool) {
 	id := e.question.ID
 	if a.pendingResponses[id] {
@@ -1020,7 +1054,7 @@ func (a *app) respondQuestion(e *entry, cancelled bool) {
 	a.pendingResponses[id] = true
 	answers := make(map[string]string)
 	for _, q := range e.question.Questions {
-		answers[q.ID] = a.answers[requestKey(e.step, id)+"/"+q.ID]
+		answers[q.ID] = a.questionAnswer(requestKey(e.step, id)+"/"+q.ID, q)
 	}
 	runID, version := a.runID, a.selection
 	go func() {

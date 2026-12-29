@@ -288,6 +288,12 @@ workspace runs. Unattended approval requests are denied unless full access
 was selected. Agy's plan mode cannot enforce a read-only filesystem, so
 read-only runs return an error.
 
+For interactive Agy runs (`UserInputHandler` set), OneCatch advertises ACP
+`elicitation.form` in `initialize` and bridges `elicitation/create` requests
+to OneCatch's interactive question cards (including single-select, multi-select,
+and paired `*_other` custom answers), replying with `action: "accept"` or
+`action: "cancel"`. Validated against `agy 1.6.4`.
+
 ## Local project registration
 
 The engine resolves the local directory before running a task. Remote FS
