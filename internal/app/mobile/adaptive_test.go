@@ -126,7 +126,9 @@ func TestTabletUnifiedWorkspaceNavigationAndModals(t *testing.T) {
 	// alongside the persistent sidebar (no redundant empty splash screen).
 	w.Want("Alpha session")
 	w.Want("Beta session")
-	w.Want("开始一个新任务")
+	w.WantNot("开始一个新任务")
+	w.Want("选择项目")
+	w.Want("选择会话权限")
 	w.Want("任务内容")
 	w.Want("开始任务")
 
@@ -214,6 +216,29 @@ func TestTabletOfflineWorkspaceState(t *testing.T) {
 	w.Want("还没有共享项目")
 }
 
+func TestTabletTaskInputGrowsAboveSettings(t *testing.T) {
+	a := &client{page: compose, harness: "codex", project: "p1",
+		host: mobile.HostSnapshot{Projects: []worker.WorkspaceMapping{{ID: "p1", Name: "OneCatch"}}}}
+	w := windowtest.New(t, window.Options{Width: 834, Height: 1210, Content: &mobileRoot{a, el.Root(a)}})
+	field, clip, send := w.Find("任务内容"), w.Find("添加图片"), w.Find("开始任务")
+	if field.Height < 44 || field.Height > 50 || clip.X+clip.Width > field.X || field.X+field.Width > send.X {
+		t.Fatalf("expected a single row of controls: %v %v %v", clip, field, send)
+	}
+	a.draft = "一\n二\n三"
+	w.Resize(834, 740)
+	grown := w.Find("任务内容")
+	if grown.Y != field.Y || grown.Height < field.Height+30 {
+		t.Fatalf("task field should grow down: %v -> %v", field, grown)
+	}
+	if w.Find("选择项目").Y < grown.Y+grown.Height {
+		t.Fatal("settings overlap the draft")
+	}
+	w.Resize(1210, 380)
+	if w.Find("任务内容").Y != field.Y || a.draft != "一\n二\n三" {
+		t.Fatal("keyboard or sidebar moved the task field or lost the draft")
+	}
+}
+
 func TestTabletComposePreservesDraftOnProjectSwitch(t *testing.T) {
 	a := &client{
 		page:   inbox,
@@ -255,6 +280,9 @@ func TestTabletModalCenteredOverDetailPane(t *testing.T) {
 	}
 	w := windowtest.New(t, window.Options{Width: 1200, Height: 800, Content: el.Root(a)})
 	closeBtn := w.Find("关闭")
+	if closeBtn.Height < 44 || closeBtn.Width < 44 {
+		t.Fatalf("small modal close target: %v", closeBtn)
+	}
 	side := sidebarWidth(1200)
 	paneCenter := side + (1200-side)/2
 	// The close button sits at the right edge of the 480dp modal centered over

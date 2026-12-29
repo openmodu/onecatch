@@ -111,6 +111,7 @@ type client struct {
 	replyGrowth             replyGrowth
 	hideSidebar             bool
 	overlayDrawerOpen       bool
+	drawer                  sidebarMotion
 	sidebarSyncing          bool
 	sidebarProblem          string
 	sidebarGen              uint64
@@ -235,9 +236,11 @@ func (m *mobileRoot) dismissTopmostOverlay() bool {
 }
 
 func (m *mobileRoot) hasModalOverlay() bool {
-	a := m.client
-	return m.RootWidget.HasTouchOverlay() ||
-		a.imagePreview.open ||
+	return m.RootWidget.HasTouchOverlay() || m.client.hasSheetOrPreview()
+}
+
+func (a *client) hasSheetOrPreview() bool {
+	return a.imagePreview.open ||
 		a.composePicker != composePickerNone ||
 		a.queuedEdit.open ||
 		a.runMenu.open
@@ -245,6 +248,12 @@ func (m *mobileRoot) hasModalOverlay() bool {
 
 func (m *mobileRoot) Layout(gtx core.C) core.D {
 	a := m.client
+	// Scale text once at the root, including Markdown, measurement and editors.
+	// Keep the system's preferred text scaling and the original touch geometry.
+	safe := a.safeInsets()
+	if sidebarWidth(float32(gtx.Constraints.Max.X)/max(1, gtx.Metric.PxPerDp)-safe.Left-safe.Right) > 0 {
+		gtx.Metric.PxPerSp *= 17.0 / bodySize
+	}
 	if a.win != nil {
 		a.setForeground(a.win.Focused())
 	}
@@ -288,7 +297,7 @@ func (m *mobileRoot) Layout(gtx core.C) core.D {
 					switch k.Name {
 					case key.NameReturn, key.NameEnter:
 						canSend := !a.busy && !a.stale &&
-							(strings.TrimSpace(a.draft) != "" || len(a.pendingImages) > 0) &&
+							a.hasDraft() &&
 							(a.page == conversation || a.page == compose || (a.page == inbox && len(a.host.Projects) > 0))
 						if canSend {
 							a.send()

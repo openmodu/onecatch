@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/clipperhouse/uax29/v2/graphemes"
+	"github.com/dyike/keel/gio/font"
 	"github.com/dyike/keel/gio/op/clip"
 	"github.com/dyike/keel/gio/op/paint"
 	"github.com/dyike/keel/ui/core"
@@ -1710,6 +1711,7 @@ func replyPlaceholder(run mobile.RunView) string {
 
 type replyGrowth struct {
 	id     string
+	wide   bool
 	target float32
 	height el.AnimatedFloat
 
@@ -1765,8 +1767,6 @@ func (a *client) conversationHeader(cx *el.Context) el.Element {
 	width, _ := a.usableSize(cx)
 	wide := a.usesWorkspaceShell(width)
 
-	// Tablet / iPad: full-width docked 56dp toolbar with crisp bottom hairline,
-	// quiet metadata, lightweight session status pill, and actions menu.
 	if wide {
 		dw := a.detailPaneWidth(cx)
 		subText := "· " + agentName(string(a.run.Runtime)) + " · " + a.projectName(a.run.WorkspaceID)
@@ -1779,15 +1779,15 @@ func (a *client) conversationHeader(cx *el.Context) el.Element {
 		}
 		meta := row().Gap(5).Child(
 			el.Div().W(el.Dp(6)).H(el.Dp(6)).NoShrink().Rounded(3).Bg(fg),
-			el.Text(status).Medium().TextSize(microSize).TextColor(fg).NoShrink(),
-			el.Text(subText).MaxLines(1).TextSize(microSize).TextColor(ui.muted).Grow().W(el.Dp(0)),
+			el.Text(status).Medium().TextSize(captionSize).TextColor(fg).NoShrink(),
+			el.Text(subText).MaxLines(1).TextSize(captionSize).TextColor(ui.muted).Grow().W(el.Dp(0)),
 		)
 		titleCol := el.Div().Grow().W(el.Dp(0)).Gap(2).Justify(el.Center).
-			Px(6).Py(4).Rounded(8).Name("会话详情").
+			MinH(el.Dp(44)).Px(4).Py(3).Rounded(12).Name("会话详情").
 			Active(func(s *el.Style) { s.Bg(ui.subtle) }).
 			OnClick(open).
 			Child(
-				el.Text(title(a.run)).Bold().MaxLines(1).TextSize(taskTitleSize).TextColor(ui.ink),
+				el.Text(title(a.run)).Weight(font.SemiBold).MaxLines(1).TextSize(navTitleSize).TextColor(ui.ink),
 				meta,
 			)
 		right := row().Gap(6).NoShrink()
@@ -1936,115 +1936,5 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 		return
 	}
 
-	sendLabel := "发送"
-	if a.run.Status == "running" {
-		sendLabel = "排队"
-	}
-
-	// Keep left padding >= 8dp so Keel's empty-field caret (drawn 2..3.5dp
-	// left of inner.Min.X beside placeholder text) is never clipped away.
-	replyID := "reply-" + a.run.ID
-	if a.replyGrowth.id != replyID {
-		a.replyGrowth = replyGrowth{id: replyID}
-	}
-	maxGrowLines := 3
-	placeholder := a.replyHint()
-	if wide {
-		maxGrowLines = 5
-		placeholder = "继续追问、补充要求或粘贴代码…"
-	}
-	input := a.attachPasteReader(el.TextArea().
-		ID(replyID).Name("追加指令").Bind(&a.draft).
-		Placeholder(placeholder).ReadOnly(a.busy).AutoGrow(1, maxGrowLines).
-		TextSize(bodySize).TextColor(ui.ink).
-		MinH(el.Dp(36)).Pl(8).Pr(4).Py(7).
-		Bg(transparent()).Border(0, transparent()).
-		FocusStyle(func(s *el.Style) { s.Bg(transparent()).BorderColor(transparent()) }).
-		WFull().NoShrink(), a.busy)
-
-	hasDraft := strings.TrimSpace(a.draft) != "" || len(a.pendingImages) > 0
-
-	// Grounded Tablet Composer Card: comfortable touch targets, explicit
-	// permission pill with text label, quiet model badge separated on the right,
-	// and a crisp circular send/stop button.
-	if wide {
-		dock := el.Div().NoShrink().Bg(ui.canvas).Px(padX).Pt(6).Pb(14)
-		imgStripSlot := el.Div().Px(4).Pt(2).Hidden(len(a.pendingImages) == 0)
-		if strip := a.renderPendingImagesStrip(cx); strip != nil {
-			imgStripSlot.Child(strip)
-		}
-
-		attachBtn := row().Name("添加图片").W(el.Dp(38)).H(el.Dp(38)).Rounded(19).NoShrink().Justify(el.Center).
-			Active(func(s *el.Style) { s.Bg(ui.subtle) }).
-			Child(assets.Lucide(cx, "paperclip", 18, ui.muted))
-		if len(a.pendingImages) > 0 {
-			attachBtn = row().Name("添加图片").Gap(5).H(el.Dp(38)).Px(11).Rounded(19).NoShrink().Justify(el.Center).
-				Bg(ui.accentSoft).
-				Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
-				Child(
-					assets.Lucide(cx, "paperclip", 16, ui.accentInk),
-					el.Text(fmt.Sprintf("%d", len(a.pendingImages))).TextSize(microSize).Bold().TextColor(ui.accentInk),
-				)
-		}
-		a.attachReliableTap(cx, "attach-"+a.run.ID, attachBtn, a.busy, a.pickImages)
-
-		accessIcon, accessColor, accessBg := sandboxVisual(a.run.Sandbox)
-		accessTextClr := ui.muted
-		if a.run.Sandbox == "full" {
-			accessTextClr = ui.warning
-		} else {
-			accessBg = ui.subtle
-		}
-		accessBtn := row().Name("会话权限").Gap(5).H(el.Dp(36)).Px(10).Rounded(18).NoShrink().
-			Bg(accessBg).
-			Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
-			Child(
-				assets.Lucide(cx, accessIcon, 15, accessColor),
-				el.Text(runSandboxLabel(a.run.Sandbox)).TextSize(captionSize).Medium().TextColor(accessTextClr).MaxLines(1),
-				assets.Lucide(cx, "chevron-down", 12, ui.faint),
-			)
-		if a.run.Sandbox == "full" {
-			accessBtn.Border(1, ui.warningBorder)
-		}
-		a.attachReliableTap(cx, "access-"+a.run.ID, accessBtn, a.busy, func() {
-			cx.Focus("")
-			a.openRunAccess(a.run)
-		})
-
-		modelHint := el.Div().Px(8).Py(4).Rounded(8).Bg(ui.canvas).NoShrink().Child(
-			el.Text(a.replyHint()).TextSize(microSize).TextColor(ui.muted).MaxLines(1),
-		)
-
-		action := el.Div().W(el.Dp(40)).H(el.Dp(40)).NoShrink().Rounded(20).Center()
-		if a.run.Status == "running" && !hasDraft {
-			action.Name("中断").Bg(ui.dangerSoft).
-				Active(func(s *el.Style) { s.Bg(ui.dangerBorder) }).
-				Child(el.Div().W(el.Dp(12)).H(el.Dp(12)).Rounded(3).Bg(ui.danger))
-			a.attachReliableTap(cx, "stop-"+a.run.ID, action, a.busy, func() { a.confirmStop = true })
-		} else {
-			enabled := hasDraft && !a.busy
-			sendBg, sendFg := ui.accent, ui.onAccent
-			if !enabled {
-				sendBg, sendFg = ui.subtle, ui.faint
-			}
-			action.Name(sendLabel).Bg(sendBg).
-				Child(assets.Lucide(cx, "arrow-up", 19, sendFg))
-			if enabled {
-				action.Active(func(s *el.Style) { s.Bg(ui.accentHover) })
-			}
-			a.attachTap(cx, "send-"+a.run.ID, action, !enabled, a.send, replyID)
-		}
-
-		composerCard := el.Div().Rounded(18).Bg(ui.surface).Border(1, ui.seam).
-			Px(12).Pt(6).Pb(8).Gap(4).Child(
-			imgStripSlot,
-			el.Div().Row().WFull().Child(a.replyGrowth.wrap(cx, input)),
-			row().Gap(6).Pt(2).Child(attachBtn, accessBtn, el.Div().Grow(), modelHint, action),
-		)
-		dock.Child(composerCard)
-		root.Child(dock)
-		return
-	}
-
-	root.Child(a.phoneReplyDock(cx, replyID, input, hasDraft, sendLabel))
+	root.Child(a.replyDock(cx, wide, padX))
 }

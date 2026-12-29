@@ -106,6 +106,12 @@ func loadStaticFaces(path string, aliases ...font.Typeface) []font.FontFace {
 // phone's native variable system fonts (Google Sans on Pixel, Roboto on all
 // Android devices) plus system monospace and symbol fallbacks.
 func loadMobileFonts() {
+	if platformIsPad() {
+		// Use the installed sans-serif face for Latin letters and numbers.
+		// The toolkit's fallback list starts with PingFang SC for Chinese.
+		theme.Material.Face = "Helvetica Neue, " + theme.Face
+		return
+	}
 	if runtime.GOOS != "android" {
 		return
 	}

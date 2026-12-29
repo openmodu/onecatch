@@ -508,14 +508,18 @@ func (a *client) renderPendingImagesStrip(cx *el.Context) el.Element {
 		return nil
 	}
 	strip := row().Wrap().Gap(8)
+	width, _ := a.usableSize(cx)
+	target := float32(20)
+	if a.usesWorkspaceShell(width) {
+		target = 44
+	}
 	for i := range a.pendingImages {
 		idx := i
 		item := a.pendingImages[i]
-		rmBtn := el.Div().Absolute().Top(-5).Right(-5).
-			W(el.Dp(20)).H(el.Dp(20)).Rounded(10).Center().
-			Bg(ui.ink).Border(1.5, ui.surface).Name("移除图片").
-			OnClick(func() { a.removePendingImage(idx) }).
-			Child(assets.Lucide(cx, "x", 11, ui.surface))
+		rmBtn := el.Div().Absolute().Top(-5).Right(-5).Size(el.Dp(target)).Items(el.End).
+			Name("移除图片").OnClick(func() { a.removePendingImage(idx) }).
+			Child(el.Div().Size(el.Dp(20)).Rounded(10).Center().Bg(ui.ink).Border(1.5, ui.surface).
+				Child(assets.Lucide(cx, "x", 11, ui.surface)))
 		tile := el.Div().W(el.Dp(58)).H(el.Dp(58)).NoShrink().Rounded(10).
 			Bg(ui.subtle).Border(1, ui.seam).Child(
 			item.Thumb.Render(cx),

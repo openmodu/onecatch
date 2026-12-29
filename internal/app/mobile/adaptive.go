@@ -11,9 +11,9 @@ import (
 )
 
 const (
-	tabletHeaderHeight      float32 = 58
+	tabletHeaderHeight      float32 = 64
 	overlaySidebarMaxWidth  float32 = 900
-	conversationReadingMaxW float32 = 780
+	conversationReadingMaxW float32 = 760
 	composeReadingMaxW      float32 = 740
 	usageReadingMaxW        float32 = 960
 	devicesReadingMaxW      float32 = 920
@@ -42,9 +42,9 @@ func sidebarWidth(width float32) float32 {
 		return 0
 	}
 	if width < overlaySidebarMaxWidth {
-		return min(316, max(280, width*0.42))
+		return min(348, max(310, width*0.43))
 	}
-	return min(332, max(296, width*0.265))
+	return min(360, max(304, width*0.275))
 }
 
 func (a *client) isOverlaySidebar(width float32) bool {
@@ -103,28 +103,25 @@ func (a *client) inboxWidth(cx *el.Context) float32 {
 
 func toolbarIconButton(cx *el.Context, name, label string, active bool, fn func()) el.Element {
 	bg, fg := transparent(), ui.ink
-	hoverBg := ui.subtleHover
 	if active {
-		bg, fg = ui.surface, ui.accentInk
+		bg, fg = ui.accentSoft, ui.accentInk
 	}
-	b := row().W(el.Dp(40)).H(el.Dp(40)).NoShrink().Rounded(10).Justify(el.Center).
-		Bg(bg).Name(label).Child(assets.Lucide(cx, name, 18, fg))
-	if active {
-		b.Border(1, ui.seam)
+	b := el.Div().Size(el.Dp(44)).NoShrink().Rounded(22).Center().
+		Bg(bg).Name(label).Child(tabletIcon(cx, name, 24, fg))
+	if name == "panel-left-open" || name == "panel-left-close" || name == "ellipsis" {
+		b.Bg(ui.surface).Border(1, ui.seam).Shadow(theme.ElevationSm)
 	}
 	if fn != nil {
-		b.Active(func(s *el.Style) { s.Bg(hoverBg) }).OnClick(fn)
+		b.Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).OnClick(fn)
 	}
 	return b
 }
 
 func toolbarSpinButton(cx *el.Context, name, label string, spinning bool, fn func()) el.Element {
-	btn := row().W(el.Dp(40)).H(el.Dp(40)).NoShrink().Rounded(10).Justify(el.Center).
-		Name(label).Child(syncIcon(cx, name, spinning))
-	if !spinning && fn != nil {
-		btn.Active(func(s *el.Style) { s.Bg(ui.subtle) }).OnClick(fn)
+	if !spinning {
+		return toolbarIconButton(cx, name, label, false, fn)
 	}
-	return btn
+	return el.Div().Size(el.Dp(44)).NoShrink().Center().Name(label).Child(syncIcon(cx, name, true))
 }
 
 func (a *client) sidebarToggleButton(cx *el.Context) el.Element {
@@ -133,11 +130,16 @@ func (a *client) sidebarToggleButton(cx *el.Context) el.Element {
 	if a.sidebarVisible(width) {
 		icon, label = "panel-left-close", "收起会话列表"
 	}
-	return toolbarIconButton(cx, icon, label, false, func() { a.toggleSidebar(width) })
+	return toolbarIconButton(cx, icon, label, false, func() {
+		if a.isOverlaySidebar(width) {
+			cx.Focus("")
+		}
+		a.toggleSidebar(width)
+	})
 }
 
 func tabletDetailHeader(left, center, right el.Element) el.Element {
-	bar := row().Gap(10).Px(16).H(el.Dp(tabletHeaderHeight)).NoShrink().Bg(ui.canvas)
+	bar := row().Gap(8).Px(14).MinH(el.Dp(tabletHeaderHeight)).NoShrink().Bg(ui.canvas)
 	if left != nil {
 		bar.Child(left)
 	}
@@ -149,7 +151,7 @@ func tabletDetailHeader(left, center, right el.Element) el.Element {
 	if right != nil {
 		bar.Child(right)
 	}
-	return el.Div().NoShrink().Bg(ui.canvas).Child(bar, rule())
+	return bar
 }
 
 func (a *client) renderWorkspace(cx *el.Context, root *el.DivEl) {
@@ -157,6 +159,10 @@ func (a *client) renderWorkspace(cx *el.Context, root *el.DivEl) {
 	width, _ := a.usableSize(cx)
 	wide := a.usesWorkspaceShell(width)
 	side := sidebarWidth(width)
+	if !wide || !a.isOverlaySidebar(width) {
+		a.overlayDrawerOpen = false
+		a.drawer = sidebarMotion{}
+	}
 	if wide && a.detailSlide.active {
 		if a.detailSlide.back {
 			a.finishBack()
@@ -198,7 +204,9 @@ func (a *client) renderWorkspace(cx *el.Context, root *el.DivEl) {
 		)
 	}
 
-	stage := el.Div().Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(safe.Left).Right(safe.Right)
+	// A tap on a non-interactive sheet label must never activate a row behind it.
+	stage := el.Div().Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(safe.Left).Right(safe.Right).
+		Disabled(a.hasSheetOrPreview())
 	if !overlay && dockedSide > 0 {
 		a.inboxLayer(cx, stage, 0)
 	}
@@ -206,8 +214,6 @@ func (a *client) renderWorkspace(cx *el.Context, root *el.DivEl) {
 	detail := el.Div().Absolute().Left(dockedSide).Right(0).Top(0).Bottom(0).Bg(ui.canvas)
 	switch a.page {
 	case inbox:
-		// On iPad, land directly on the ready-to-type New Task canvas (matching
-		// desktop OneCatch) instead of a dead placeholder screen.
 		if projects := a.orderedProjects(); len(projects) > 0 {
 			if a.project == "" || !a.hasProject(a.project) || a.harness == "" {
 				a.ensureDefaultCompose()
@@ -229,30 +235,40 @@ func (a *client) renderWorkspace(cx *el.Context, root *el.DivEl) {
 	stage.Child(detail)
 	root.Child(stage)
 
-	if overlay && a.overlayDrawerOpen {
-		scrim := color.NRGBA{A: 92}
+	if !overlay {
+		return
+	}
+	progress := a.sidebarProgress(cx)
+	if progress > 0 || a.overlayDrawerOpen {
+		scrim := color.NRGBA{A: 64}
 		if ui.dark {
-			scrim.A = 144
+			scrim.A = 112
 		}
-		drawerW := side
-		dismissDrawer := func() { a.overlayDrawerOpen = false }
-		backdrop := el.Div().Absolute().Top(0).Bottom(0).Left(0).Right(0).Bg(scrim).Child(
-			el.Div().Absolute().Top(0).Bottom(0).Left(safe.Left+drawerW).Right(0).
-				Name("关闭会话列表").OnClick(dismissDrawer),
-		)
-		drawerShell := el.Div().Absolute().Top(0).Bottom(0).Left(0).W(el.Dp(safe.Left+drawerW)).
-			Bg(ui.subtle).Shadow(theme.ElevationLg).Child(
-			el.Div().Absolute().Top(0).Bottom(0).Right(0).W(el.Dp(1)).Bg(ui.seam),
-			el.Div().Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(safe.Left).Right(1).Child(
+		scrim.A = uint8(float32(scrim.A) * progress)
+		panelWidth := safe.Left + side
+		layer := el.Div().Absolute().Top(0).Bottom(0).Left(0).Right(0).Bg(scrim)
+		dismiss := el.Div().Absolute().Top(0).Bottom(0).Left(panelWidth * progress).Right(0).
+			Name("关闭会话列表").OnClick(func() { a.overlayDrawerOpen = false })
+		panel := el.Div().Absolute().Top(0).Bottom(0).Left(0).W(el.Dp(panelWidth)).
+			Translate(panelWidth*(progress-1), 0).Bg(ui.subtle).Shadow(theme.ElevationLg).
+			RoundedCorners(0, 24, 24, 0).Child(
+			el.Div().Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(safe.Left).Right(0).Child(
 				a.renderOverlaySidebarContent(cx),
 			),
 		)
-		root.Child(backdrop, drawerShell)
+		layer.Child(dismiss, panel)
+		root.Child(layer)
 	}
+	hitWidth := safe.Left + 18
+	if a.overlayDrawerOpen {
+		hitWidth = safe.Left + side
+	}
+	root.Child(el.Div().ID("sidebar-pan").Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(0).
+		W(el.Dp(hitWidth)).Decorate(a.sidebarPan(side + safe.Left)))
 }
 
 func (a *client) renderOverlaySidebarContent(cx *el.Context) el.Element {
-	panel := el.Div().ID("inbox-page").WFull().HFull().Bg(ui.subtle)
+	panel := el.Div().ID("inbox-page").WFull().HFull()
 	a.renderInbox(cx, panel)
 	return panel
 }

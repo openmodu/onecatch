@@ -139,6 +139,7 @@ func applyTheme(dark bool) {
 	} else {
 		ui = lightPalette
 	}
+	ui = platformPalette(ui)
 	p := theme.Light()
 	markdown.SelectionBg = theme.RGB(0xbce0de)
 	if dark {

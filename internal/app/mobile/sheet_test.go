@@ -78,14 +78,18 @@ func TestSheetPullDown(t *testing.T) {
 }
 
 func mobileTestFrames(a *client) (*input.Router, func()) {
-	root := el.Root(a)
+	return mobileTestFramesAt(a, 360, 680)
+}
+
+func mobileTestFramesAt(a *client, width, height int) (*input.Router, func()) {
+	root := &mobileRoot{a, el.Root(a)}
 	var router input.Router
 	var ops op.Ops
 	now := time.Now()
 	frame := func() {
 		ops.Reset()
 		now = now.Add(time.Second / 60)
-		root.Layout(layout.Context{Ops: &ops, Source: router.Source(), Now: now, Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Constraints: layout.Exact(image.Pt(360, 680))})
+		root.Layout(layout.Context{Ops: &ops, Source: router.Source(), Now: now, Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Constraints: layout.Exact(image.Pt(width, height))})
 		router.Frame(&ops)
 	}
 	return &router, frame
