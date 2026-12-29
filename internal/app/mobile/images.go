@@ -791,9 +791,11 @@ func (a *client) renderImagePreviewOverlay(cx *el.Context) el.Element {
 	white := color.NRGBA{R: 255, G: 255, B: 255, A: 255}
 	pillBg := color.NRGBA{R: 255, G: 255, B: 255, A: 32}
 
-	topBar := row().Gap(10).Px(14).Pt(12).Pb(8).NoShrink().Child(
+	// The scrim covers the full window, but controls must stay below system bars.
+	safe := a.safeInsets()
+	topBar := row().Gap(10).Pl(14+safe.Left).Pr(14+safe.Right).Pt(12+safe.Top).Pb(8).NoShrink().Child(
 		el.Text(a.imagePreview.title).TextSize(subSize).Medium().TextColor(white).MaxLines(1).Grow().W(el.Dp(0)),
-		row().Name("关闭预览").Gap(4).Px(12).H(el.Dp(34)).Rounded(17).Bg(pillBg).
+		row().Name("关闭预览").Gap(4).Px(12).H(el.Dp(44)).Rounded(22).Bg(pillBg).
 			OnClick(a.closeImagePreview).
 			Child(
 				assets.Lucide(cx, "x", 15, white),

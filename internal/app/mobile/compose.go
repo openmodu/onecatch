@@ -217,21 +217,15 @@ func (a *client) composeAccessIcon() (string, color.NRGBA, color.NRGBA) {
 
 func (a *client) renderCompose(cx *el.Context, root *el.DivEl) {
 	vw, vh := a.usableSize(cx)
-	wide := a.usesWorkspaceShell(vw)
-	editingPrompt := cx.FocusWithin("compose-prompt")
-	// Collapse the settings card into a compact 1-line summary bar while typing
-	// with the soft keyboard open so the prompt TextArea stays comfortable and never blurs.
-	compactIME := editingPrompt && vh > 0 && vh < 560
+	if a.usesWorkspaceShell(vw) {
+		a.renderTabletCompose(cx, root, vh, cx.FocusWithin("compose-prompt"))
+		return
+	}
 
 	hostPill := row().Gap(5).Px(10).H(el.Dp(32)).Rounded(16).Bg(ui.surface).Border(1, ui.seam).NoShrink().Child(
 		el.Div().W(el.Dp(6)).H(el.Dp(6)).Rounded(3).Bg(ui.success),
 		el.Text(a.device.Name).TextSize(captionSize).Medium().TextColor(ui.muted).MaxLines(1),
 	)
-
-	if wide {
-		a.renderTabletCompose(cx, root, vh, editingPrompt)
-		return
-	}
 
 	root.Child(a.navBar(cx, "新建任务", func() {
 		if !a.busy {
@@ -249,23 +243,12 @@ func (a *client) renderCompose(cx *el.Context, root *el.DivEl) {
 	efforts := a.availableComposeEfforts()
 	hasEfforts := len(efforts) > 0
 
-	// Compact 1-line summary bar when IME shrinks the viewport.
-	summaryMeta := a.projectName(a.project) + " · " + agentName(a.harness)
-	if a.reasoningEffort != "" {
-		summaryMeta += " · " + effortDisplayLabel(a.reasoningEffort)
-	}
-	summaryBar := row().Gap(8).Px(14).Py(10).Rounded(14).Bg(ui.surface).Border(1, ui.seam).Hidden(!compactIME).Child(
-		runtimeMark(cx, a.harness, 16),
-		el.Text(summaryMeta).TextSize(subSize).Medium().TextColor(ui.ink).MaxLines(1).Grow().W(el.Dp(0)),
-		el.Text(a.composeWorktreeDisplay()).TextSize(microSize).TextColor(ui.muted).MaxLines(1),
-	)
-
 	accessIcon, accessClr, _ := a.composeAccessIcon()
 	if accessClr == ui.muted {
 		accessClr = ui.accentInk
 	}
 	// Main structured dropdown configuration card.
-	configCard := el.Div().Rounded(16).Bg(ui.surface).Border(1, ui.seam).Hidden(compactIME)
+	configCard := el.Div().Rounded(16).Bg(ui.surface).Border(1, ui.seam)
 	configCard.Child(
 		composeDropdownRow(cx, "选择项目", "项目", a.projectName(a.project),
 			assets.Lucide(cx, "folder", 14, ui.accentInk),
@@ -327,10 +310,8 @@ func (a *client) renderCompose(cx *el.Context, root *el.DivEl) {
 			),
 		)
 	}
-	form.Child(summaryBar, configCard)
-
 	if a.harness == "" {
-		form.Child(card().Gap(8).Child(
+		form.Child(configCard, card().Gap(8).Child(
 			el.Text("没有可用的 Agent").Bold().TextSize(taskTitleSize).TextColor(ui.ink),
 			note("请先在电脑端配置并启用至少一个 Agent，然后返回刷新。"),
 		))
@@ -338,10 +319,6 @@ func (a *client) renderCompose(cx *el.Context, root *el.DivEl) {
 		return
 	}
 
-	areaHeight := float32(172)
-	if compactIME {
-		areaHeight = 132
-	}
 	attachLabel := "添加图片"
 	if len(a.pendingImages) > 0 {
 		attachLabel = fmt.Sprintf("图片 %d/%d", len(a.pendingImages), maxPendingImages)
@@ -362,7 +339,7 @@ func (a *client) renderCompose(cx *el.Context, root *el.DivEl) {
 		ID("task").Name("任务内容").Bind(&a.draft).ReadOnly(a.busy).
 		Placeholder("描述想让 Agent 完成的任务，例如排查 bug、补充测试或修改代码…").
 		TextSize(bodySize).TextColor(ui.ink).
-		H(el.Dp(areaHeight)).P(12).Rounded(12).Bg(ui.canvas).Border(1, ui.border).
+		H(el.Dp(172)).P(12).Rounded(12).Bg(ui.canvas).Border(1, ui.border).
 		FocusStyle(func(s *el.Style) { s.BorderColor(ui.accent).Bg(ui.surface) })
 	a.attachInputTouch(cx, taskInput, inputTouchConfig{
 		id:         "task",
@@ -382,7 +359,9 @@ func (a *client) renderCompose(cx *el.Context, root *el.DivEl) {
 		taskInput,
 		imgStripSlot,
 	)
-	form.Child(promptCard)
+	// Resizing for the keyboard must not move the editor under a held finger.
+	// Keep the variable-height settings after it in the same scroll view.
+	form.Child(promptCard, configCard)
 	root.Child(form)
 
 	ready := (strings.TrimSpace(a.draft) != "" || len(a.pendingImages) > 0) && !a.busy
