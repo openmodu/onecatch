@@ -282,8 +282,10 @@ func (a *app) refresh() {
 				a.loadUsage(false)
 			}
 			if a.workspaceID == "" && len(workspaces) > 0 {
-				a.workspaceID = workspaces[0].ID
-				a.ui.Expanded[a.workspaceID] = true
+				if id := defaultStartupWorkspace(workspaces, tasks); id != "" {
+					a.workspaceID = id
+					a.ui.Expanded[a.workspaceID] = true
+				}
 			}
 			a.updatePickers()
 			if a.captionContext != a.workspaceContext() {

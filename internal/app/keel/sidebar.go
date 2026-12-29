@@ -17,6 +17,7 @@ import (
 	"github.com/dyike/keel/ui/theme"
 	uiassets "github.com/openmodu/onecatch/internal/app/keel/assets"
 	domaintasks "github.com/openmodu/onecatch/internal/domain/tasks"
+	domainworkspaces "github.com/openmodu/onecatch/internal/domain/workspaces"
 )
 
 // sectionTitleWeight is shared by the Sidebar's section headings and the
@@ -30,6 +31,30 @@ const (
 	sidebarHeaderRowHeight     float32 = 36
 	sidebarProjectVisibleLimit         = 8
 )
+
+// defaultStartupWorkspace picks the first visible project in the same order
+// the sidebar displays them (most recently active task first, preserving
+// workspace order on ties), so startup always expands the top project.
+func defaultStartupWorkspace(workspaces []domainworkspaces.Workspace, tasks map[string][]domaintasks.Task) string {
+	bestID := ""
+	var bestActivity time.Time
+	for _, w := range workspaces {
+		if w.Hidden {
+			continue
+		}
+		var latest time.Time
+		for _, task := range tasks[w.ID] {
+			if activity := sidebarTaskActivity(task); activity.After(latest) {
+				latest = activity
+			}
+		}
+		if bestID == "" || latest.After(bestActivity) {
+			bestID = w.ID
+			bestActivity = latest
+		}
+	}
+	return bestID
+}
 
 // Sidebar owns navigation, expansion, scrolling, keyboard handling and context
 // menus. OneCatch supplies the model and calls its existing application actions.

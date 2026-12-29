@@ -77,6 +77,27 @@ func TestKeelSidebarRecentActivityPreservesPinsAndUpdatesRunningLight(t *testing
 	}
 }
 
+func TestDefaultStartupWorkspaceMatchesSidebarTopProject(t *testing.T) {
+	base := time.Date(2026, 12, 29, 13, 0, 0, 0, time.UTC)
+	ws := []workspaces.Workspace{
+		{ID: "mirage", Name: "mirage", Pinned: true, LastOpenedAt: base},
+		{ID: "onecatch", Name: "Onecatch", Pinned: true, LastOpenedAt: base.Add(-24 * time.Hour)},
+		{ID: "hidden", Name: "Hidden", Hidden: true},
+	}
+	tasks := map[string][]domaintasks.Task{
+		"mirage":   {{ID: "t1", UpdatedAt: base.Add(-12 * time.Hour)}},
+		"onecatch": {{ID: "t2", UpdatedAt: base.Add(time.Hour)}},
+		"hidden":   {{ID: "t3", UpdatedAt: base.Add(2 * time.Hour)}},
+	}
+	if got := defaultStartupWorkspace(ws, tasks); got != "onecatch" {
+		t.Fatalf("defaultStartupWorkspace = %q, want onecatch", got)
+	}
+	// When no project has tasks yet, keep the first visible workspace order.
+	if got := defaultStartupWorkspace(ws, nil); got != "mirage" {
+		t.Fatalf("defaultStartupWorkspace without tasks = %q, want mirage", got)
+	}
+}
+
 func TestKeelSidebarOrdersSessionsAndProjectsByLastActivity(t *testing.T) {
 	a := conversationFixture(t)
 	base := time.Now()
