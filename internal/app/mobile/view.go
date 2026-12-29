@@ -82,11 +82,11 @@ func softButton(cx *el.Context, iconName, label string, fn func()) *el.DivEl {
 }
 
 func modalCloseButton(cx *el.Context, fn func()) el.Element {
-	return row().W(el.Dp(32)).H(el.Dp(32)).NoShrink().Rounded(16).Justify(el.Center).
+	return row().W(el.Dp(38)).H(el.Dp(38)).NoShrink().Rounded(19).Justify(el.Center).
 		Name("关闭").
 		Active(func(s *el.Style) { s.Bg(ui.subtle) }).
 		OnClick(fn).
-		Child(assets.Lucide(cx, "x", 17, ui.muted))
+		Child(assets.Lucide(cx, "x", 18, ui.muted))
 }
 
 func dangerButton(label string, fn func()) *el.DivEl {
@@ -163,12 +163,16 @@ func (a *client) styledInputSize(cx *el.Context, id, name, placeholder string, b
 }
 
 func (a *client) errorBanner(cx *el.Context) el.Element {
+	return a.errorBannerText(cx, a.problem, func() { a.problem = "" })
+}
+
+func (a *client) errorBannerText(cx *el.Context, msg string, dismiss func()) el.Element {
 	return row().Gap(10).Px(14).Py(11).Rounded(13).Bg(ui.dangerSoft).Border(1, ui.dangerBorder).NoShrink().Child(
 		assets.Lucide(cx, "triangle-alert", 16, ui.danger),
-		el.Text(a.problem).Grow().TextSize(captionSize).TextColor(ui.danger).LineHeight(1.35),
-		row().W(el.Dp(28)).H(el.Dp(28)).NoShrink().Rounded(14).Justify(el.Center).Name("关闭提示").
+		el.Text(msg).Grow().TextSize(captionSize).TextColor(ui.danger).LineHeight(1.35),
+		row().W(el.Dp(32)).H(el.Dp(32)).NoShrink().Rounded(16).Justify(el.Center).Name("关闭提示").
 			Active(func(s *el.Style) { s.Bg(ui.dangerBorder) }).
-			OnClick(func() { a.problem = "" }).
+			OnClick(dismiss).
 			Child(assets.Lucide(cx, "x", 14, ui.danger)),
 	)
 }
@@ -246,15 +250,21 @@ func (a *client) Render(cx *el.Context) el.Element {
 }
 
 func (a *client) renderRunMenu(cx *el.Context) el.Element {
+	vw, vh := a.usableSize(cx)
+	wideModal := sidebarWidth(vw) > 0
 	sheet := el.Div().Px(18).Pb(20).Gap(14)
-	if _, h := cx.ViewportSize(); h > 0 && (a.runMenu.mode == runMenuStatus || a.runMenu.mode == runMenuActions) {
-		sheet.MaxH(el.Dp(max(80, h-66))).ScrollY()
+	if vh > 0 && (a.runMenu.mode == runMenuStatus || a.runMenu.mode == runMenuActions) {
+		maxH := max(float32(120), vh-66)
+		if wideModal {
+			maxH = max(float32(160), vh-72)
+			sheet.Scrollbars(el.ScrollbarAlways)
+		}
+		sheet.MaxH(el.Dp(maxH)).ScrollY()
 	}
 	r := a.runMenu.run
 	switch a.runMenu.mode {
 	case runMenuStatus:
-		vw, _ := a.usableSize(cx)
-		if sidebarWidth(vw) > 0 {
+		if wideModal {
 			sheet.Child(a.sessionStatusDetails(cx, a.closeRunMenu))
 		} else {
 			sheet.Child(a.sessionStatusDetails(cx, nil), secondaryButton("关闭", a.closeRunMenu))
@@ -271,7 +281,11 @@ func (a *client) renderRunMenu(cx *el.Context) el.Element {
 			el.Text(title(r)).Bold().TextSize(taskTitleSize).MaxLines(2).TextColor(ui.ink),
 			el.Text(strings.Join(subParts, " · ")).TextSize(captionSize).TextColor(ui.muted),
 		)
-		sheet.Child(headerCol)
+		if wideModal {
+			sheet.Child(row().Gap(8).Items(el.Start).Child(headerCol.Grow().W(el.Dp(0)), modalCloseButton(cx, a.closeRunMenu)))
+		} else {
+			sheet.Child(headerCol)
+		}
 
 		// Structured copyable workspace / branch / worktree context card.
 		branch := strings.TrimSpace(r.Branch)
@@ -378,8 +392,12 @@ func (a *client) renderRunMenu(cx *el.Context) el.Element {
 	case runMenuRename:
 		saveRenameBtn := primaryButton("保存", nil, a.busy || strings.TrimSpace(a.runMenu.titleDraft) == "").Grow().W(el.Dp(0))
 		a.attachReliableTap(cx, "rename-save", saveRenameBtn, a.busy || strings.TrimSpace(a.runMenu.titleDraft) == "", a.renameConversation)
+		renameHdr := row().Gap(8).Child(el.Text("编辑会话标题").Bold().TextSize(navTitleSize).TextColor(ui.ink).Grow())
+		if wideModal {
+			renameHdr.Child(modalCloseButton(cx, a.closeRunMenu))
+		}
 		sheet.Child(
-			el.Text("编辑会话标题").Bold().TextSize(navTitleSize).TextColor(ui.ink),
+			renameHdr,
 			a.styledInput(cx, "rename-title", "会话标题", "输入新的会话标题", &a.runMenu.titleDraft, a.busy).
 				OnSubmit(func(string) { a.renameConversation() }),
 			row().Gap(10).Child(
@@ -389,11 +407,15 @@ func (a *client) renderRunMenu(cx *el.Context) el.Element {
 		)
 
 	case runMenuConfirmDelete:
+		delHdr := row().Gap(8).Child(
+			assets.Lucide(cx, "triangle-alert", 19, ui.danger),
+			el.Text("删除这个会话？").Bold().TextSize(navTitleSize).TextColor(ui.ink).Grow(),
+		)
+		if wideModal {
+			delHdr.Child(modalCloseButton(cx, a.closeRunMenu))
+		}
 		sheet.Child(
-			row().Gap(8).Child(
-				assets.Lucide(cx, "triangle-alert", 19, ui.danger),
-				el.Text("删除这个会话？").Bold().TextSize(navTitleSize).TextColor(ui.ink),
-			),
+			delHdr,
 			el.Div().Rounded(12).Bg(ui.canvas).Border(1, ui.seam).Px(12).Py(10).Child(
 				el.Text(title(r)).Medium().TextSize(subSize).MaxLines(2).TextColor(ui.ink),
 			),
@@ -416,7 +438,7 @@ func (a *client) renderQueuedEditSheet(cx *el.Context) el.Element {
 		OnClick(a.removeQueuedEdit).
 		Child(assets.Lucide(cx, "trash-2", 17, ui.danger))
 
-	_, vh := cx.ViewportSize()
+	vw, vh := a.usableSize(cx)
 	compactH := vh > 0 && vh < 520
 	textAreaH := float32(120)
 	if compactH {
@@ -433,10 +455,14 @@ func (a *client) renderQueuedEditSheet(cx *el.Context) el.Element {
 		TextSize(bodySize).TextColor(ui.ink).
 		H(el.Dp(textAreaH)).P(12).Rounded(12).Bg(ui.canvas).Border(1, ui.border).
 		FocusStyle(func(s *el.Style) { s.BorderColor(ui.accent).Bg(ui.surface) }), a.busy)
+	queuedHdr := row().Gap(8).Child(
+		el.Text("编辑待发送消息").Bold().TextSize(navTitleSize).TextColor(ui.ink).Grow(),
+	)
+	if sidebarWidth(vw) > 0 {
+		queuedHdr.Child(modalCloseButton(cx, a.closeQueuedEdit))
+	}
 	sheet := el.Div().Px(18).Pb(16).Gap(12).Child(
-		row().Gap(8).Child(
-			el.Text("编辑待发送消息").Bold().TextSize(navTitleSize).TextColor(ui.ink).Grow(),
-		),
+		queuedHdr,
 		queuedArea,
 		row().Gap(8).Child(
 			removeBtn,
@@ -447,7 +473,7 @@ func (a *client) renderQueuedEditSheet(cx *el.Context) el.Element {
 	return a.bottomSheet(cx, "queued", sheet, a.closeQueuedEdit)
 }
 
-const pairSplitWidth = 720
+const pairSplitWidth = 860
 
 func (a *client) renderPair(cx *el.Context, root *el.DivEl) {
 	width, vh := a.usableSize(cx)
@@ -469,13 +495,21 @@ func (a *client) renderPair(cx *el.Context, root *el.DivEl) {
 	a.lastViewportH = vhInt
 
 	if inWorkspace {
+		statusRefresh := row().Name("刷新连接状态").Gap(6).H(el.Dp(38)).Px(12).Rounded(10).NoShrink().
+			Bg(ui.subtle).
+			Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
+			OnClick(a.checkDevices).
+			Child(
+				assets.Lucide(cx, "refresh-cw", 15, ui.ink),
+				el.Text("刷新状态").TextSize(captionSize+1).Medium().TextColor(ui.ink),
+			)
 		root.Child(tabletDetailHeader(
 			a.sidebarToggleButton(cx),
 			el.Div().Grow().W(el.Dp(0)).Gap(1).Child(
 				el.Text("电脑连接").Bold().TextSize(navTitleSize).TextColor(ui.ink).MaxLines(1),
 				el.Text("管理已配对的桌面端或添加新设备").TextSize(microSize).TextColor(ui.muted).MaxLines(1),
 			),
-			toolbarIconButton(cx, "refresh-cw", "刷新连接状态", false, a.checkDevices),
+			statusRefresh,
 		))
 	} else if a.device.ID != "" {
 		root.Child(a.navBar(cx, "电脑连接", func() {
@@ -743,11 +777,19 @@ func (a *client) inboxRow(cx *el.Context, r mobile.RunView, now time.Time) el.El
 		r.UpdatedAt = runActivity(a.run)
 	}
 	status, fg, glyph := statusMeta(r.Status)
-	width := inboxWidth(cx)
+	width := a.inboxWidth(cx)
 	windowW, _ := a.usableSize(cx)
 	wide := a.usesWorkspaceShell(windowW)
 	stamp := formatActivityStamp(runActivity(r), now)
-	if width < 360 {
+	if wide {
+		if date, clock, ok := strings.Cut(stamp, " "); ok {
+			if date == "今天" {
+				stamp = clock
+			} else if width < 290 {
+				stamp = date
+			}
+		}
+	} else if width < 360 {
 		if date, clock, ok := strings.Cut(stamp, " "); ok {
 			if date == "今天" {
 				stamp = clock
@@ -773,27 +815,37 @@ func (a *client) inboxRow(cx *el.Context, r mobile.RunView, now time.Time) el.El
 	)
 
 	if wide {
+		catBg := ui.surface
+		if selected {
+			catBg = ui.subtle
+		}
 		meta := row().Gap(5).Child(
-			el.Text(location).TextSize(microSize).TextColor(locationColor).MaxLines(1),
+			el.Div().Px(5).Py(1).Rounded(4).Bg(catBg).NoShrink().Child(
+				el.Text(category).Medium().TextSize(10).TextColor(ui.muted),
+			),
+			row().Gap(3).NoShrink().Child(
+				assets.Lucide(cx, icon, 11, locationColor),
+				el.Text(location).TextSize(microSize).TextColor(locationColor).MaxLines(1),
+			),
 		)
 		if stamp != "" {
 			meta.Child(
 				el.Text("·").TextSize(microSize).TextColor(ui.faint).NoShrink(),
-				el.Text(stamp).TextSize(microSize).TextColor(ui.faint).NoShrink(),
+				el.Text(stamp).TextSize(microSize).TextColor(ui.faint).MaxLines(1),
 			)
 		}
 		main := row().Grow().W(el.Dp(0)).Gap(9).Name(label).OnClick(func() { a.selectSession(r) }).Child(
 			agent,
-			el.Div().Grow().W(el.Dp(0)).Gap(3).Child(
+			el.Div().Grow().W(el.Dp(0)).Gap(4).Child(
 				el.Text(title(r)).Medium().MaxLines(1).TextSize(subSize+1).TextColor(ui.ink),
 				meta,
 			),
 		)
-		more := row().Name("更多操作 " + title(r)).W(el.Dp(26)).H(el.Dp(32)).NoShrink().Rounded(7).Justify(el.Center).
+		more := row().Name("更多操作 " + title(r)).W(el.Dp(36)).H(el.Dp(40)).NoShrink().Rounded(9).Justify(el.Center).
 			Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
 			OnClick(func() { a.openRunMenu(r, false) }).
-			Child(assets.Lucide(cx, "ellipsis", 14, ui.faint))
-		item := row().Gap(2).MinH(el.Dp(54)).Pl(10).Pr(4).Py(7).Rounded(10).
+			Child(assets.Lucide(cx, "ellipsis", 16, ui.muted))
+		item := row().Gap(2).MinH(el.Dp(58)).Pl(10).Pr(4).Py(7).Rounded(11).
 			Active(func(s *el.Style) { s.Bg(ui.subtleHover) })
 		if selected {
 			item.Bg(ui.surface).Border(1, ui.seam)
@@ -962,35 +1014,55 @@ func (a *client) orderedProjects() []worker.WorkspaceMapping {
 const projectPageSize = 10
 
 func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
-	width := inboxWidth(cx)
+	width := a.inboxWidth(cx)
 	windowWidth, _ := a.usableSize(cx)
 	wide := a.usesWorkspaceShell(windowWidth)
-	sidebar := wide
 	foreground := a.page == inbox || wide
 	busy := a.page == inbox && (a.busy || a.syncing && a.pollFailures == 0)
-	problem := a.page == inbox && a.problem != ""
+	if wide {
+		busy = a.sidebarSyncing || (a.page == inbox && (a.busy || a.syncing && a.pollFailures == 0))
+	}
+	refreshFn := a.refresh
+	if wide {
+		refreshFn = a.refreshSidebar
+	}
+	// On phone, inbox owns a.problem. On iPad split view, only show sidebar
+	// refresh errors in the sidebar; compose/empty-workspace panes show a.problem
+	// in the detail area so the same error is never duplicated side-by-side.
+	sidebarErr := ""
+	dismissSidebarErr := func() { a.sidebarProblem = "" }
+	if !wide {
+		if a.page == inbox && a.problem != "" {
+			sidebarErr = a.problem
+			dismissSidebarErr = func() { a.problem = "" }
+		}
+	} else if a.sidebarProblem != "" {
+		sidebarErr = a.sidebarProblem
+	}
+	problem := sidebarErr != ""
 	topBar := row().Gap(7).Px(16).Pt(12).Pb(8).NoShrink().Bg(ui.canvas)
 	if wide {
-		brandClick := row().Gap(8).Grow().W(el.Dp(0)).Name("回到工作区").
-			Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
-			Rounded(8).Px(4).Py(4).
-			OnClick(func() {
-				if !a.busy && a.page != inbox {
-					a.navigate(inbox)
-				}
-			}).
-			Child(
-				brandBadge(cx, 24),
-				el.Text("会话").TextSize(navTitleSize+1).Bold().TextColor(ui.ink).MaxLines(1),
-			)
-		topBar = row().Gap(6).Pl(10).Pr(10).H(el.Dp(tabletHeaderHeight)).NoShrink().Bg(ui.subtle).Child(
-			brandClick,
-			toolbarSpinButton(cx, "refresh-cw", "刷新", busy, a.refresh),
+		brandHeader := row().Gap(8).Grow().W(el.Dp(0)).Rounded(8).Px(4).Py(4).Child(
+			brandBadge(cx, 26),
+			el.Text("会话").TextSize(navTitleSize+1).Bold().TextColor(ui.ink).MaxLines(1),
+		)
+		if a.page != inbox {
+			brandHeader.Name("回到工作区").
+				Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
+				OnClick(func() {
+					if !a.busy {
+						a.navigate(inbox)
+					}
+				})
+		}
+		topBar = row().Gap(4).Pl(10).Pr(8).H(el.Dp(tabletHeaderHeight)).NoShrink().Bg(ui.subtle).Child(
+			brandHeader,
+			toolbarSpinButton(cx, "refresh-cw", "刷新", busy && !a.inboxPull.motion.refreshing, refreshFn),
 		)
 		if projects := a.orderedProjects(); len(projects) > 0 {
 			topBar.Child(toolbarIconButton(cx, "square-pen", "新建任务", a.page == compose || a.page == inbox, func() {
 				if !a.busy {
-					a.openCompose(projects[0].ID)
+					a.openOrFocusCompose("")
 				}
 			}))
 		}
@@ -1041,7 +1113,7 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 	}
 	if foreground {
 		atEnd := offset > 0 && limit > 0 && offset >= limit-0.5 && !a.runMenu.open && !el.ReducedMotion()
-		contentWrap.Decorate(a.inboxPull.watch(!sidebar && offset <= 0 && !busy && !a.runMenu.open, atEnd, a.refresh))
+		contentWrap.Decorate(a.inboxPull.watch(offset <= 0 && !busy && !a.runMenu.open, atEnd, refreshFn))
 		if !el.ReducedMotion() {
 			shift, moving := a.inboxPull.endShift(cx.Now(), offset, limit)
 			if shift > 0 {
@@ -1053,18 +1125,22 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 		}
 	}
 	if problem {
-		list.Child(a.errorBanner(cx))
+		list.Child(a.errorBannerText(cx, sidebarErr, dismissSidebarErr))
 	}
 	groups := a.projectGroups()
 	if len(groups) == 0 && !busy && !problem {
 		if wide {
+			titleMsg := "暂无会话"
 			msg := "发起第一个任务后会显示在这里"
-			if len(a.host.Projects) == 0 {
+			if a.problem != "" || a.pollFailures > 0 {
+				titleMsg = "连接中断"
+				msg = cmp.Or(a.problem, reconnectNotice)
+			} else if len(a.host.Projects) == 0 {
 				msg = "暂无共享项目"
 			}
 			list.Child(
 				el.Div().Mt(28).Px(12).Items(el.Center).Gap(6).Child(
-					el.Text("暂无会话").Medium().TextSize(subSize).TextColor(ui.muted),
+					el.Text(titleMsg).Medium().TextSize(subSize).TextColor(ui.muted),
 					el.Text(msg).TextSize(captionSize).TextColor(ui.faint).TextAlign(el.Center).LineHeight(1.45),
 				),
 			)
@@ -1098,7 +1174,7 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 		if !wide {
 			section.Gap(8)
 		}
-		header := row().Name(action+" "+g.name).Gap(5).Px(6).Py(4).Rounded(8).
+		header := row().Name(action+" "+g.name).Gap(6).MinH(el.Dp(36)).Px(6).Py(4).Rounded(9).
 			Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
 			OnClick(func() {
 				if a.collapsedProjects == nil {
@@ -1109,9 +1185,12 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 				a.savePrefs()
 			}).
 			Child(
-				assets.Lucide(cx, chevron, 13, ui.faint),
-				el.Text(g.name).TextSize(captionSize+1).Bold().TextColor(ui.muted).MaxLines(1).Grow().W(el.Dp(0)),
-				el.Text(fmt.Sprintf("%d", len(g.runs))).TextSize(microSize).Medium().TextColor(ui.faint).NoShrink(),
+				assets.Lucide(cx, chevron, 13, ui.muted),
+				assets.Lucide(cx, "folder", 14, ui.muted),
+				el.Text(g.name).TextSize(captionSize+1).Bold().TextColor(ui.ink).MaxLines(1).Grow().W(el.Dp(0)),
+				el.Div().Px(6).Py(1).Rounded(7).Bg(ui.surface).NoShrink().Child(
+					el.Text(fmt.Sprintf("%d", len(g.runs))).TextSize(microSize).Medium().TextColor(ui.muted),
+				),
 			)
 		if !wide {
 			header = row().Name(action+" "+g.name).Gap(7).Px(4).Py(4).Rounded(10).
@@ -1136,17 +1215,17 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 		}
 		if a.hasProject(g.id) && wide {
 			compactBtn := func(iconName, btnLabel string, fn func()) el.Element {
-				return row().W(el.Dp(26)).H(el.Dp(26)).NoShrink().Rounded(7).Justify(el.Center).
+				return row().W(el.Dp(36)).H(el.Dp(36)).NoShrink().Rounded(9).Justify(el.Center).
 					Name(btnLabel).
 					Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
 					OnClick(fn).
-					Child(assets.Lucide(cx, iconName, 14, ui.faint))
+					Child(assets.Lucide(cx, iconName, 16, ui.muted))
 			}
 			section.Child(row().Gap(2).Child(
 				header.Grow().W(el.Dp(0)),
 				compactBtn("plus", "在 "+g.name+" 新建任务", func() {
 					if !a.busy {
-						a.openCompose(g.id)
+						a.openOrFocusCompose(g.id)
 					}
 				}),
 			))
@@ -1212,7 +1291,7 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 		if a.page == pairing {
 			switcherBg = ui.surface
 		}
-		switcher := row().Grow().W(el.Dp(0)).Gap(7).MinH(el.Dp(36)).Px(9).Rounded(9).Bg(switcherBg).Name("切换电脑").
+		switcher := row().Grow().W(el.Dp(0)).Gap(7).MinH(el.Dp(40)).Px(10).Rounded(10).Bg(switcherBg).Name("切换电脑").
 			Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).OnClick(func() {
 			if !a.busy {
 				a.navigate(pairing)

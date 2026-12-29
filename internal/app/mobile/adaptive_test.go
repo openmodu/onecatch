@@ -1,8 +1,15 @@
 package mobile
 
 import (
+	"image"
 	"testing"
+	"time"
 
+	"github.com/dyike/keel/gio/io/input"
+	"github.com/dyike/keel/gio/io/key"
+	"github.com/dyike/keel/gio/layout"
+	"github.com/dyike/keel/gio/op"
+	"github.com/dyike/keel/gio/unit"
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/window"
@@ -19,20 +26,30 @@ func TestFoldAndResizeConversation(t *testing.T) {
 	a.setMessages()
 	ui := windowtest.New(t, window.Options{Width: 320, Height: 780, Content: el.Root(a)})
 	ui.WantNot("Second session")
+
+	// Portrait / narrow split (680-899dp) uses an overlay drawer so the active
+	// conversation keeps full width until the user opens the sidebar.
 	ui.Resize(680, 820)
-	ui.Want("Second session")
-	ui.Click("收起会话列表")
 	ui.WantNot("Second session")
 	ui.Click("展开会话列表")
 	ui.Want("Second session")
+	ui.Click("关闭会话列表")
+	ui.WantNot("Second session")
+
+	// Wide landscape (>= 900dp) docks the sidebar side-by-side without overlap.
 	ui.Resize(1200, 800)
+	ui.Want("Second session")
 	ui.Want("切换电脑")
 	ui.Want("用量")
 	list, reply := ui.Find("Second session"), ui.Find("追加指令")
 	if list.X+list.Width > reply.X {
 		t.Fatal("sidebar overlaps the conversation editor")
 	}
+	ui.Click("收起会话列表")
+	ui.WantNot("Second session")
+	ui.Click("展开会话列表")
 	ui.Want("Second session")
+
 	ui.Resize(800, 390)
 	ui.Want("追加指令")
 	ui.Resize(360, 740)
@@ -168,5 +185,131 @@ func TestTabletUnifiedWorkspaceNavigationAndModals(t *testing.T) {
 	w.Want("刷新")
 	w.Click("更多操作 Beta session")
 	w.Want("编辑标题")
+	w.Want("关闭")
 	w.WantNot("下拉关闭")
+}
+
+func TestTabletOfflineWorkspaceState(t *testing.T) {
+	a := &client{
+		page:         inbox,
+		device:       worker.Info{ID: "mac", Name: "MacBook Pro"},
+		problem:      reconnectNotice,
+		pollFailures: 2,
+	}
+	w := windowtest.New(t, window.Options{Width: 1200, Height: 800, Content: el.Root(a)})
+	w.Want("暂时无法连接到电脑")
+	w.Want("立即重连")
+	w.Want("管理电脑连接")
+	w.WantNot("还没有共享项目")
+
+	// Connecting state should show loading rather than "no projects".
+	a.problem = ""
+	a.pollFailures = 0
+	a.syncing = true
+	w.Want("正在连接 MacBook Pro…")
+	w.WantNot("还没有共享项目")
+
+	// Only a settled, healthy empty response reports no shared projects.
+	a.syncing = false
+	w.Want("还没有共享项目")
+}
+
+func TestTabletComposePreservesDraftOnProjectSwitch(t *testing.T) {
+	a := &client{
+		page:   inbox,
+		device: worker.Info{ID: "mac", Name: "MacBook Pro"},
+		host: mobile.HostSnapshot{
+			Projects: []worker.WorkspaceMapping{{ID: "p1", Name: "OneCatch"}, {ID: "p2", Name: "Keel"}},
+			Runtimes: map[string]bool{"codex": true},
+			Runs: []mobile.RunView{
+				{ID: "r1", WorkspaceID: "p1", Title: "First", Runtime: "codex", Status: "succeeded"},
+				{ID: "r2", WorkspaceID: "p2", Title: "Second", Runtime: "codex", Status: "succeeded"},
+			},
+		},
+		project: "p1",
+		harness: "codex",
+		draft:   "不要清空我的草稿",
+	}
+	w := windowtest.New(t, window.Options{Width: 1200, Height: 800, Content: el.Root(a)})
+	w.Click("新建任务")
+	if a.draft != "不要清空我的草稿" {
+		t.Fatalf("draft wiped by clicking New Task: %q", a.draft)
+	}
+	w.Click("在 Keel 新建任务")
+	if a.project != "p2" || a.draft != "不要清空我的草稿" {
+		t.Fatalf("project=%q draft=%q, want p2 and preserved draft", a.project, a.draft)
+	}
+}
+
+func TestTabletModalCenteredOverDetailPane(t *testing.T) {
+	a := &client{
+		page:   compose,
+		device: worker.Info{ID: "mac", Name: "MacBook Pro"},
+		host: mobile.HostSnapshot{
+			Projects: []worker.WorkspaceMapping{{ID: "p1", Name: "OneCatch"}},
+			Runtimes: map[string]bool{"codex": true},
+		},
+		project:       "p1",
+		harness:       "codex",
+		composePicker: composePickerAgent,
+	}
+	w := windowtest.New(t, window.Options{Width: 1200, Height: 800, Content: el.Root(a)})
+	closeBtn := w.Find("关闭")
+	side := sidebarWidth(1200)
+	paneCenter := side + (1200-side)/2
+	// The close button sits at the right edge of the 480dp modal centered over
+	// the detail pane (~paneCenter + 240 - padding). It must be well right of
+	// the full-screen center (600 + 240 = 840) -> close to paneCenter + 200 (~956).
+	if float32(closeBtn.X) < paneCenter+120 {
+		t.Fatalf("modal close button X=%d is skewed left (expected > %.0f over detail center %.0f)", closeBtn.X, paneCenter+120, paneCenter)
+	}
+}
+
+func TestTabletHardwareKeyboardShortcuts(t *testing.T) {
+	a := &client{
+		page:   compose,
+		device: worker.Info{ID: "mac", Name: "MacBook Pro"},
+		host: mobile.HostSnapshot{
+			Projects: []worker.WorkspaceMapping{{ID: "p1", Name: "OneCatch"}},
+			Runtimes: map[string]bool{"codex": true},
+		},
+		project:       "p1",
+		harness:       "codex",
+		composePicker: composePickerAgent,
+	}
+	root := &mobileRoot{a, el.Root(a)}
+	var router input.Router
+	var ops op.Ops
+	frame := func(w, h int) {
+		ops.Reset()
+		root.Layout(layout.Context{
+			Ops:         &ops,
+			Source:      router.Source(),
+			Now:         time.Now(),
+			Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+			Constraints: layout.Exact(image.Pt(w, h)),
+		})
+		router.Frame(&ops)
+	}
+	frame(1200, 800)
+	// Escape closes the open compose picker modal.
+	router.Queue(key.Event{Name: key.NameEscape, State: key.Press})
+	frame(1200, 800)
+	frame(1200, 800)
+	if a.composePicker != composePickerNone {
+		t.Fatalf("Escape did not close modal: picker=%v", a.composePicker)
+	}
+	// Cmd+\ toggles the docked sidebar.
+	router.Queue(key.Event{Name: "\\", Modifiers: key.ModCommand, State: key.Press})
+	frame(1200, 800)
+	frame(1200, 800)
+	if !a.hideSidebar {
+		t.Fatal("Cmd+\\ did not hide sidebar")
+	}
+	router.Queue(key.Event{Name: "\\", Modifiers: key.ModCommand, State: key.Press})
+	frame(1200, 800)
+	frame(1200, 800)
+	if a.hideSidebar {
+		t.Fatal("Cmd+\\ did not restore sidebar")
+	}
 }

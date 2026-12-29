@@ -65,7 +65,7 @@ func (a *client) sessionStatusBar(cx *el.Context, s sessionUsage) el.Element {
 }
 
 func (a *client) tabletSessionStatusChip(cx *el.Context, s sessionUsage, compact bool) el.Element {
-	chip := row().Name("查看会话状态").Gap(5).H(el.Dp(30)).Px(10).Rounded(15).NoShrink().
+	chip := row().Name("查看会话状态").Gap(5).H(el.Dp(36)).Px(12).Rounded(18).NoShrink().
 		Bg(ui.subtle).
 		Active(func(style *el.Style) { style.Bg(ui.subtleHover) }).
 		OnClick(func() {
@@ -73,7 +73,7 @@ func (a *client) tabletSessionStatusChip(cx *el.Context, s sessionUsage, compact
 			a.runMenu.mode = runMenuStatus
 		}).
 		Child(
-			assets.Lucide(cx, "chart-no-axes-column", 12, ui.muted),
+			assets.Lucide(cx, "chart-no-axes-column", 13, ui.muted),
 			el.Text(formatCompactTokens(s.total)).Mono().Medium().TextSize(captionSize).TextColor(ui.ink),
 		)
 	if s.InputTokens > 0 && !compact {

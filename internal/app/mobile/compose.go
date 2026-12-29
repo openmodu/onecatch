@@ -252,15 +252,15 @@ func (a *client) composeWorktreeShortDisplay() string {
 }
 
 func composeGhostTrigger(cx *el.Context, name, value string, leading el.Element, fn func()) *el.DivEl {
-	btn := row().Name(name).Gap(5).H(el.Dp(32)).Px(8).Rounded(8).NoShrink().
+	btn := row().Name(name).Gap(6).H(el.Dp(36)).Px(10).Rounded(9).NoShrink().
 		Active(func(s *el.Style) { s.Bg(ui.subtle) }).
 		OnClick(fn)
 	if leading != nil {
 		btn.Child(leading)
 	}
 	btn.Child(
-		el.Text(value).TextSize(captionSize+1).Medium().TextColor(ui.ink).MaxLines(1).MaxW(el.Dp(170)),
-		assets.Lucide(cx, "chevron-down", 12, ui.faint),
+		el.Text(value).TextSize(captionSize+1).Medium().TextColor(ui.ink).MaxLines(1).MaxW(el.Dp(176)),
+		assets.Lucide(cx, "chevron-down", 13, ui.faint),
 	)
 	return btn
 }
@@ -420,36 +420,50 @@ func (a *client) renderCompose(cx *el.Context, root *el.DivEl) {
 func (a *client) renderTabletCompose(cx *el.Context, root *el.DivEl, vh float32, editingPrompt bool) {
 	compactIME := editingPrompt && vh > 0 && vh < 500
 	projectBtn := composeGhostTrigger(cx, "选择项目", a.projectName(a.project),
-		assets.Lucide(cx, "folder", 14, ui.muted),
+		assets.Lucide(cx, "folder", 15, ui.muted),
 		func() {
 			if !a.busy {
 				a.composePicker = composePickerProject
 			}
 		})
 	worktreeBtn := composeGhostTrigger(cx, "选择 Worktree 与分支", a.composeWorktreeShortDisplay(),
-		assets.Lucide(cx, "git-fork", 14, ui.muted),
+		assets.Lucide(cx, "git-fork", 15, ui.muted),
 		func() {
 			if !a.busy {
 				a.composePicker = composePickerWorktree
 			}
 		})
 
-	accessIcon, accessClr, accessBg := sandboxVisual(a.effectiveComposeSandbox())
-	accessBtn := row().W(el.Dp(34)).H(el.Dp(34)).NoShrink().Rounded(9).Justify(el.Center).
+	permission := a.effectiveComposeSandbox()
+	accessIcon, accessClr, accessBg := sandboxVisual(permission)
+	accessTextClr := ui.ink
+	if permission == "full" {
+		accessTextClr = ui.warning
+	} else {
+		accessBg = ui.subtle
+	}
+	accessBtn := row().Gap(6).H(el.Dp(36)).Px(10).NoShrink().Rounded(9).
 		Bg(accessBg).Name("会话权限").
-		Active(func(s *el.Style) { s.Bg(ui.subtle) }).
+		Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
 		OnClick(func() { a.openComposeAccess() }).
-		Child(assets.Lucide(cx, accessIcon, 17, accessClr))
+		Child(
+			assets.Lucide(cx, accessIcon, 15, accessClr),
+			el.Text(runSandboxLabel(permission)).TextSize(captionSize+1).Medium().TextColor(accessTextClr).MaxLines(1),
+			assets.Lucide(cx, "chevron-down", 12, ui.faint),
+		)
+	if permission == "full" {
+		accessBtn.Border(1, ui.warningBorder)
+	}
 
 	headerCenter := row().Grow().W(el.Dp(0)).Gap(4).Child(
 		projectBtn,
-		el.Div().W(el.Dp(1)).H(el.Dp(14)).Mx(2).Bg(ui.seam),
+		el.Div().W(el.Dp(1)).H(el.Dp(16)).Mx(2).Bg(ui.seam),
 		worktreeBtn,
 	)
 	root.Child(tabletDetailHeader(a.sidebarToggleButton(cx), headerCenter, accessBtn))
 
 	padX := a.detailInsetX(cx, composeReadingMaxW, 24)
-	topSpace := max(float32(24), min(float32(136), (vh-420)/2))
+	topSpace := max(float32(28), min(float32(184), (vh-410)*0.38))
 	if compactIME {
 		topSpace = 14
 	}
@@ -472,23 +486,23 @@ func (a *client) renderTabletCompose(cx *el.Context, root *el.DivEl, vh float32,
 
 	// Calm desktop-style heading above the centered composer (hidden when keyboard shrinks viewport).
 	heroSlot := el.Div().Items(el.Center).Gap(10).Pb(2).Hidden(compactIME).Child(
-		brandBadge(cx, 40),
-		el.Text("开始一个新任务").Bold().TextSize(21).TextColor(ui.ink),
+		brandBadge(cx, 42),
+		el.Text("开始一个新任务").Bold().TextSize(22).TextColor(ui.ink),
 	)
 	form.Child(heroSlot)
 
-	areaHeight := float32(152)
+	areaHeight := float32(168)
 	if compactIME {
 		areaHeight = 96
 	}
 	attachIconColor, attachBg := ui.muted, transparent()
-	attachBtn := row().Name("添加图片").Gap(4).MinW(el.Dp(34)).H(el.Dp(34)).Px(8).Rounded(17).NoShrink().
+	attachBtn := row().Name("添加图片").Gap(5).MinW(el.Dp(38)).H(el.Dp(38)).Px(9).Rounded(19).NoShrink().
 		Justify(el.Center).Bg(attachBg).
 		Active(func(s *el.Style) { s.Bg(ui.subtle) }).
-		Child(assets.Lucide(cx, "paperclip", 17, attachIconColor))
+		Child(assets.Lucide(cx, "paperclip", 18, attachIconColor))
 	if len(a.pendingImages) > 0 {
 		attachIconColor, attachBg = ui.accentInk, ui.accentSoft
-		attachBtn = row().Name("添加图片").Gap(4).H(el.Dp(34)).Px(10).Rounded(17).NoShrink().
+		attachBtn = row().Name("添加图片").Gap(5).H(el.Dp(38)).Px(11).Rounded(19).NoShrink().
 			Justify(el.Center).Bg(attachBg).
 			Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
 			Child(
@@ -515,10 +529,12 @@ func (a *client) renderTabletCompose(cx *el.Context, root *el.DivEl, vh float32,
 	if !ready {
 		submitBg, submitFg = ui.subtle, ui.faint
 	}
-	submitBtn := el.Div().Name("开始任务").W(el.Dp(36)).H(el.Dp(36)).Rounded(18).NoShrink().Center().
+	submitBtn := el.Div().Name("开始任务").W(el.Dp(40)).H(el.Dp(40)).Rounded(20).NoShrink().Center().
 		Bg(submitBg).
-		Active(func(s *el.Style) { s.Bg(ui.accentHover) }).
-		Child(assets.Lucide(cx, "arrow-up", 18, submitFg))
+		Child(assets.Lucide(cx, "arrow-up", 19, submitFg))
+	if ready {
+		submitBtn.Active(func(s *el.Style) { s.Bg(ui.accentHover) })
+	}
 	a.attachReliableTap(cx, "compose-submit", submitBtn, a.busy, a.send)
 
 	controls := row().Gap(2).Wrap().Grow().W(el.Dp(0)).Child(
@@ -553,10 +569,13 @@ func (a *client) renderTabletCompose(cx *el.Context, root *el.DivEl, vh float32,
 		rule(),
 		row().Gap(6).Items(el.Center).Child(
 			controls,
-			row().Gap(4).NoShrink().Child(attachBtn, submitBtn),
+			row().Gap(6).NoShrink().Child(attachBtn, submitBtn),
 		),
 	)
-	form.Child(composerCard)
+	hintSlot := el.Div().Items(el.Center).Hidden(compactIME).Child(
+		el.Text("⌘+Enter 快速开始 · 支持从相册添加或粘贴图片").TextSize(microSize).TextColor(ui.faint),
+	)
+	form.Child(composerCard, hintSlot)
 	root.Child(form)
 }
 
@@ -593,12 +612,15 @@ func (a *client) renderComposePickerSheet(cx *el.Context) el.Element {
 		return r
 	}
 
-	_, vh := cx.ViewportSize()
+	vw, vh := a.usableSize(cx)
 	listMaxH := float32(360)
 	if vh > 0 {
 		listMaxH = min(380, max(180, vh*0.52))
 	}
 	scrollList := el.Div().ScrollY().MaxH(el.Dp(listMaxH)).Pr(10).Gap(4)
+	if sidebarWidth(vw) > 0 {
+		scrollList.Scrollbars(el.ScrollbarAlways)
+	}
 
 	renderSandboxOptions := func(current string, remote, running bool, onSelect func(string)) {
 		sheet.Child(row().Child(el.Text("会话权限").Bold().TextSize(navTitleSize).TextColor(ui.ink).Grow(),

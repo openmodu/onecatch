@@ -49,14 +49,23 @@ func inboxStatusFixture() *client {
 }
 
 func TestInboxStatusPlacement(t *testing.T) {
-	for _, width := range []int{320, 390, 744} {
+	for _, tc := range []struct {
+		width  int
+		drawer bool
+	}{
+		{320, false},
+		{390, false},
+		{744, true},
+		{1024, false},
+	} {
 		a := inboxStatusFixture()
+		a.overlayDrawerOpen = tc.drawer
 		root := el.Root(a)
 		var router input.Router
 		var ops op.Ops
 		for range 2 {
 			ops.Reset()
-			root.Layout(layout.Context{Ops: &ops, Source: router.Source(), Now: time.Now(), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Constraints: layout.Exact(image.Pt(width, 800))})
+			root.Layout(layout.Context{Ops: &ops, Source: router.Source(), Now: time.Now(), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Constraints: layout.Exact(image.Pt(tc.width, 800))})
 			router.Frame(&ops)
 		}
 		bounds := map[string]image.Rectangle{}
@@ -82,7 +91,7 @@ func TestInboxStatusPlacement(t *testing.T) {
 				}
 			}
 			if status.Empty() || !status.In(row) || status.Max.X > row.Min.X+30 || status.Min.Y < row.Min.Y+row.Dy()/2 || status.Dx() != status.Dy() {
-				t.Errorf("width %d: expected %s below agent, got %v in row %v", width, name, status, row)
+				t.Errorf("width %d: expected %s below agent, got %v in row %v", tc.width, name, status, row)
 			}
 		}
 	}

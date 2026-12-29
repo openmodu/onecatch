@@ -110,6 +110,10 @@ type client struct {
 	detailSlide             detailSlide
 	replyGrowth             replyGrowth
 	hideSidebar             bool
+	overlayDrawerOpen       bool
+	sidebarSyncing          bool
+	sidebarProblem          string
+	sidebarGen              uint64
 	replyDrafts             map[string]replyDraft
 	pairInputFocused        bool
 	pairScrollSeq           int
@@ -197,43 +201,109 @@ type mobileRoot struct {
 	*el.RootWidget
 }
 
+func (m *mobileRoot) dismissTopmostOverlay() bool {
+	a := m.client
+	if m.RootWidget.HasTouchOverlay() {
+		m.RootWidget.DismissTouchOverlay()
+		return true
+	}
+	if a.imagePreview.open {
+		a.closeImagePreview()
+		return true
+	}
+	if a.composePicker != composePickerNone {
+		a.composePicker = composePickerNone
+		return true
+	}
+	if a.queuedEdit.open {
+		a.closeQueuedEdit()
+		return true
+	}
+	if a.runMenu.open {
+		a.closeRunMenu()
+		return true
+	}
+	if a.confirmStop {
+		a.confirmStop = false
+		return true
+	}
+	if a.overlayDrawerOpen {
+		a.overlayDrawerOpen = false
+		return true
+	}
+	return false
+}
+
+func (m *mobileRoot) hasModalOverlay() bool {
+	a := m.client
+	return m.RootWidget.HasTouchOverlay() ||
+		a.imagePreview.open ||
+		a.composePicker != composePickerNone ||
+		a.queuedEdit.open ||
+		a.runMenu.open
+}
+
 func (m *mobileRoot) Layout(gtx core.C) core.D {
 	a := m.client
 	if a.win != nil {
 		a.setForeground(a.win.Focused())
 	}
-	if m.RootWidget.HasTouchOverlay() || a.imagePreview.open || a.composePicker != composePickerNone || a.queuedEdit.open || a.runMenu.open || a.page == conversation || a.page == compose || a.page == usage || a.page == pairing && a.device.ID != "" {
+	hasOverlay := m.hasModalOverlay() || a.confirmStop || a.overlayDrawerOpen
+	if hasOverlay || a.page == conversation || a.page == compose || a.page == usage || a.page == pairing && a.device.ID != "" {
 		if ev, ok := gtx.Event(key.Filter{Name: key.NameBack}); ok {
 			if k, ok := ev.(key.Event); ok && k.State == key.Press {
 				core.Call(gtx, func() {
-					if m.RootWidget.HasTouchOverlay() {
-						m.RootWidget.DismissTouchOverlay()
-						return
-					}
-					if a.imagePreview.open {
-						a.closeImagePreview()
-						return
-					}
-					if a.composePicker != composePickerNone {
-						a.composePicker = composePickerNone
-						return
-					}
-					if a.queuedEdit.open {
-						a.closeQueuedEdit()
-						return
-					}
-					if a.runMenu.open {
-						a.closeRunMenu()
-						return
-					}
-					if a.confirmStop {
-						a.confirmStop = false
+					if m.dismissTopmostOverlay() {
 						return
 					}
 					if a.page == conversation {
 						a.back()
 					} else if !a.busy {
 						a.finishBack()
+					}
+				})
+			}
+		}
+	}
+	// iPad hardware keyboard shortcuts: Escape closes modals/drawers, Cmd/Ctrl+Enter
+	// submits drafts, Cmd+N starts/focuses a new task, and Cmd+\ toggles the sidebar.
+	if hasOverlay {
+		if ev, ok := gtx.Event(key.Filter{Name: key.NameEscape}); ok {
+			if k, ok := ev.(key.Event); ok && k.State == key.Press {
+				core.Call(gtx, func() { _ = m.dismissTopmostOverlay() })
+			}
+		}
+	}
+	if !m.hasModalOverlay() {
+		if ev, ok := gtx.Event(
+			key.Filter{Name: key.NameReturn, Required: key.ModCommand},
+			key.Filter{Name: key.NameEnter, Required: key.ModCommand},
+			key.Filter{Name: key.NameReturn, Required: key.ModCtrl},
+			key.Filter{Name: key.NameEnter, Required: key.ModCtrl},
+			key.Filter{Name: "N", Required: key.ModCommand},
+			key.Filter{Name: "\\", Required: key.ModCommand},
+		); ok {
+			if k, ok := ev.(key.Event); ok && k.State == key.Press {
+				core.Call(gtx, func() {
+					switch k.Name {
+					case key.NameReturn, key.NameEnter:
+						canSend := !a.busy && !a.stale &&
+							(strings.TrimSpace(a.draft) != "" || len(a.pendingImages) > 0) &&
+							(a.page == conversation || a.page == compose || (a.page == inbox && len(a.host.Projects) > 0))
+						if canSend {
+							a.send()
+						}
+					case "N":
+						if !a.busy && a.device.ID != "" && len(a.host.Projects) > 0 {
+							a.openOrFocusCompose("")
+						}
+					case "\\":
+						w := float32(gtx.Constraints.Max.X) / max(1, gtx.Metric.PxPerDp)
+						safe := a.safeInsets()
+						usableW := max(0, w-safe.Left-safe.Right)
+						if a.usesWorkspaceShell(usableW) {
+							a.toggleSidebar(usableW)
+						}
 					}
 				})
 			}
@@ -301,6 +371,7 @@ func (a *client) navigate(p screen) {
 	if p == pairing && a.device.ID == "" {
 		a.hideSidebar = false
 	}
+	a.overlayDrawerOpen = false
 	a.page = p
 	a.composeSandbox = ""
 	a.accessRun = mobile.RunView{}
@@ -398,6 +469,9 @@ func (a *client) selectHost(device worker.Info) {
 	a.projectLimits = nil
 	a.replyDrafts = nil
 	a.inboxOffset = 0
+	a.sidebarSyncing = false
+	a.sidebarProblem = ""
+	a.sidebarGen++
 	a.host = mobile.HostSnapshot{Runs: a.service.CachedHostRuns(device.ID)}
 	a.usageItems = nil
 	a.usageFilter = ""
@@ -457,7 +531,59 @@ func (a *client) refresh() {
 	}
 	a.stopPoll()
 	a.problem = ""
+	a.sidebarProblem = ""
 	a.syncInbox()
+}
+
+// refreshSidebar updates the session/project sidebar without interrupting an
+// active conversation stream, usage fetch, or compose draft on iPad split view.
+func (a *client) refreshSidebar() {
+	if a.page == inbox {
+		a.refresh()
+		return
+	}
+	if a.sidebarSyncing || a.service == nil || a.device.ID == "" {
+		return
+	}
+	a.sidebarGen++
+	gen := a.sidebarGen
+	id := a.device.ID
+	a.sidebarSyncing = true
+	a.sidebarProblem = ""
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		host, err := a.service.RefreshHost(ctx, id)
+		for i, run := range host.Runs {
+			host.Runs[i].Category = sessionCategory(run)
+		}
+		core.UpdateIf(func() bool {
+			if gen != a.sidebarGen || a.device.ID != id {
+				return false
+			}
+			a.sidebarSyncing = false
+			if err != nil {
+				var remote worker.RemoteError
+				if errors.As(err, &remote) && remote.Code == "worker_unauthorized" {
+					a.sidebarProblem = accessDeniedNotice
+				} else if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &remote) && remote.Code == "worker_unavailable") {
+					a.sidebarProblem = reconnectNotice
+				} else {
+					a.sidebarProblem = syncErrorNotice
+				}
+				return true
+			}
+			a.sidebarProblem = ""
+			a.host = host
+			if a.runMenu.open || a.composePicker == composePickerRunAccess {
+				for i := range host.Runs {
+					a.syncRunActions(&host.Runs[i])
+				}
+			}
+			a.rememberProjectNames()
+			return true
+		})
+	}()
 }
 
 func (a *client) syncInbox() {
@@ -476,10 +602,24 @@ func (a *client) syncInbox() {
 			}
 			a.syncing = false
 			if err != nil {
-				host.Projects = nil
-				a.host = host
+				var remote worker.RemoteError
+				if errors.As(err, &remote) && remote.Code == "worker_unauthorized" {
+					host.Projects = nil
+					a.host = host
+				} else {
+					// Preserve previously loaded projects/runtimes across transient
+					// disconnects so the workspace doesn't falsely claim no projects exist.
+					if len(host.Projects) == 0 && len(a.host.Projects) > 0 {
+						host.Projects = a.host.Projects
+					}
+					if len(host.Runtimes) == 0 && len(a.host.Runtimes) > 0 {
+						host.Runtimes = a.host.Runtimes
+					}
+					a.host = host
+				}
 				return a.syncFailed(err)
 			}
+			a.sidebarProblem = ""
 			a.host = host
 			if a.runMenu.open || a.composePicker == composePickerRunAccess {
 				for i := range host.Runs {
@@ -916,6 +1056,31 @@ func (a *client) openCompose(defaultProject string) {
 	a.initCompose(defaultProject)
 }
 
+// openOrFocusCompose switches to the New Task composer without discarding an
+// in-progress draft when the user is already composing on iPad split view.
+func (a *client) openOrFocusCompose(projectID string) {
+	a.overlayDrawerOpen = false
+	if a.page == compose || a.page == inbox {
+		a.page = compose
+		if projectID != "" && a.hasProject(projectID) {
+			if a.project == "" || a.harness == "" {
+				a.initCompose(projectID)
+			} else if a.project != projectID {
+				a.selectComposeProject(projectID)
+			}
+		} else {
+			a.ensureDefaultCompose()
+		}
+		return
+	}
+	if projectID == "" {
+		if projects := a.orderedProjects(); len(projects) > 0 {
+			projectID = projects[0].ID
+		}
+	}
+	a.openCompose(projectID)
+}
+
 func (a *client) ensureDefaultCompose() {
 	projects := a.orderedProjects()
 	if len(projects) == 0 {
@@ -1101,7 +1266,7 @@ func (a *client) deleteConversation() {
 				return conversationKey(r) == convID || r.ID == target.ID
 			})
 			a.closeRunMenu()
-			if fromDetail && a.page == conversation {
+			if a.page == conversation && (fromDetail || conversationKey(a.run) == convID || a.run.ID == target.ID) {
 				a.navigate(inbox)
 			}
 			delete(a.replyDrafts, convID)

@@ -46,13 +46,16 @@ func (a *client) bottomSheet(cx *el.Context, key string, body *el.DivEl, closeSh
 		}
 	}
 	// On iPad / tablet screens, present dialogs as native centered floating
-	// modal sheets rather than stretched phone bottom sheets with drag handles.
+	// modal sheets centered over the active detail pane (never skewed up against
+	// a docked sidebar) while keeping the entire scrim clickable to dismiss.
 	if sidebarWidth(width) > 0 {
 		scrim := color.NRGBA{A: 96}
 		if ui.dark {
 			scrim.A = 148
 		}
-		modalW := min(float32(480), max(float32(340), width-64))
+		dockedSide := a.activeSidebarWidth(width)
+		paneW := max(float32(340), width-dockedSide)
+		modalW := min(float32(480), max(float32(340), paneW-48))
 		dialog := el.Div().W(el.Dp(modalW)).NoShrink().Rounded(20).Bg(ui.surface).Border(1, ui.seam).
 			Shadow(theme.ElevationLg).Pt(18).Child(body)
 		if height > 0 {
@@ -65,9 +68,13 @@ func (a *client) bottomSheet(cx *el.Context, key string, body *el.DivEl, closeSh
 		leftGutter := el.Div().Grow().W(el.Dp(0)).OnClick(dismiss)
 		rightGutter := el.Div().Grow().W(el.Dp(0)).OnClick(dismiss)
 		midRow := el.Div().Row().WFull().Items(el.Stretch).Child(leftGutter, dialog, rightGutter)
-		stage := el.Div().Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(safe.Left).Right(safe.Right).
+		stage := el.Div().Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(safe.Left+dockedSide).Right(safe.Right).
 			Child(topGutter, midRow, botGutter)
-		return el.Div().Absolute().Top(0).Bottom(0).Left(0).Right(0).Bg(scrim).Child(stage)
+		overlay := el.Div().Absolute().Top(0).Bottom(0).Left(0).Right(0).Bg(scrim)
+		if dockedSide > 0 {
+			overlay.Child(el.Div().Absolute().Top(0).Bottom(0).Left(0).W(el.Dp(safe.Left + dockedSide)).OnClick(dismiss))
+		}
+		return overlay.Child(stage)
 	}
 
 	m := &a.sheet

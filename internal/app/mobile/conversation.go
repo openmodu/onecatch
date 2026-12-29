@@ -1575,14 +1575,14 @@ func (a *client) messageRow(cx *el.Context, i int) el.Element {
 		queueID := m.queueID
 		bodyText := cleanDisplayText(m.body)
 		attGrid := a.renderMessageAttachments(cx, m.attachments, false)
-		editBtn := row().Name("编辑待发送消息").W(el.Dp(26)).H(el.Dp(26)).Rounded(8).Justify(el.Center).
+		editBtn := row().Name("编辑待发送消息").W(el.Dp(36)).H(el.Dp(36)).Rounded(9).Justify(el.Center).
 			Active(func(s *el.Style) { s.Bg(ui.subtle) }).
 			OnClick(func() {
 				if !a.busy && queueID != "" {
 					a.openQueuedEdit(queueID, bodyText)
 				}
 			}).
-			Child(assets.Lucide(cx, "square-pen", 14, ui.muted))
+			Child(assets.Lucide(cx, "square-pen", 15, ui.muted))
 		header := row().Gap(6).Child(
 			el.Text("待发送").TextSize(microSize).Medium().TextColor(ui.muted).Grow(),
 		)
@@ -1951,20 +1951,21 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 
 	hasDraft := strings.TrimSpace(a.draft) != "" || len(a.pendingImages) > 0
 
-	// Grounded Tablet Composer Card: icon-only actions matching Android's crispness,
-	// quiet plain model label, and a circular send/stop button.
+	// Grounded Tablet Composer Card: comfortable touch targets, explicit
+	// permission pill with text label, quiet model badge separated on the right,
+	// and a crisp circular send/stop button.
 	if wide {
-		dock := el.Div().NoShrink().Bg(ui.canvas).Px(padX).Pt(8).Pb(16)
+		dock := el.Div().NoShrink().Bg(ui.canvas).Px(padX).Pt(6).Pb(14)
 		imgStripSlot := el.Div().Px(4).Pt(2).Hidden(len(a.pendingImages) == 0)
 		if strip := a.renderPendingImagesStrip(cx); strip != nil {
 			imgStripSlot.Child(strip)
 		}
 
-		attachBtn := row().Name("添加图片").W(el.Dp(34)).H(el.Dp(34)).Rounded(17).NoShrink().Justify(el.Center).
+		attachBtn := row().Name("添加图片").W(el.Dp(38)).H(el.Dp(38)).Rounded(19).NoShrink().Justify(el.Center).
 			Active(func(s *el.Style) { s.Bg(ui.subtle) }).
-			Child(assets.Lucide(cx, "paperclip", 17, ui.muted))
+			Child(assets.Lucide(cx, "paperclip", 18, ui.muted))
 		if len(a.pendingImages) > 0 {
-			attachBtn = row().Name("添加图片").Gap(4).H(el.Dp(34)).Px(10).Rounded(17).NoShrink().Justify(el.Center).
+			attachBtn = row().Name("添加图片").Gap(5).H(el.Dp(38)).Px(11).Rounded(19).NoShrink().Justify(el.Center).
 				Bg(ui.accentSoft).
 				Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
 				Child(
@@ -1975,19 +1976,37 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 		a.attachReliableTap(cx, "attach-"+a.run.ID, attachBtn, a.busy, a.pickImages)
 
 		accessIcon, accessColor, accessBg := sandboxVisual(a.run.Sandbox)
-		accessBtn := el.Div().Name("会话权限").W(el.Dp(34)).H(el.Dp(34)).Rounded(17).NoShrink().Center().
+		accessTextClr := ui.muted
+		if a.run.Sandbox == "full" {
+			accessTextClr = ui.warning
+		} else {
+			accessBg = ui.subtle
+		}
+		accessBtn := row().Name("会话权限").Gap(5).H(el.Dp(36)).Px(10).Rounded(18).NoShrink().
 			Bg(accessBg).
-			Active(func(s *el.Style) { s.Bg(ui.subtle) }).
-			Child(assets.Lucide(cx, accessIcon, 17, accessColor))
-		a.attachReliableTap(cx, "access-"+a.run.ID, accessBtn, a.busy, func() { a.openRunAccess(a.run) })
+			Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
+			Child(
+				assets.Lucide(cx, accessIcon, 15, accessColor),
+				el.Text(runSandboxLabel(a.run.Sandbox)).TextSize(captionSize).Medium().TextColor(accessTextClr).MaxLines(1),
+				assets.Lucide(cx, "chevron-down", 12, ui.faint),
+			)
+		if a.run.Sandbox == "full" {
+			accessBtn.Border(1, ui.warningBorder)
+		}
+		a.attachReliableTap(cx, "access-"+a.run.ID, accessBtn, a.busy, func() {
+			cx.Focus("")
+			a.openRunAccess(a.run)
+		})
 
-		modelHint := el.Text(a.replyHint()).TextSize(captionSize).TextColor(ui.faint).MaxLines(1).Pl(4)
+		modelHint := el.Div().Px(8).Py(4).Rounded(8).Bg(ui.canvas).NoShrink().Child(
+			el.Text(a.replyHint()).TextSize(microSize).TextColor(ui.muted).MaxLines(1),
+		)
 
-		action := el.Div().W(el.Dp(36)).H(el.Dp(36)).NoShrink().Rounded(18).Center()
+		action := el.Div().W(el.Dp(40)).H(el.Dp(40)).NoShrink().Rounded(20).Center()
 		if a.run.Status == "running" && !hasDraft {
 			action.Name("中断").Bg(ui.dangerSoft).
 				Active(func(s *el.Style) { s.Bg(ui.dangerBorder) }).
-				Child(el.Div().W(el.Dp(11)).H(el.Dp(11)).Rounded(3).Bg(ui.danger))
+				Child(el.Div().W(el.Dp(12)).H(el.Dp(12)).Rounded(3).Bg(ui.danger))
 			a.attachReliableTap(cx, "stop-"+a.run.ID, action, a.busy, func() { a.confirmStop = true })
 		} else {
 			enabled := hasDraft && !a.busy
@@ -1996,16 +2015,18 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 				sendBg, sendFg = ui.subtle, ui.faint
 			}
 			action.Name(sendLabel).Bg(sendBg).
-				Active(func(s *el.Style) { s.Bg(ui.accentHover) }).
-				Child(assets.Lucide(cx, "arrow-up", 18, sendFg))
+				Child(assets.Lucide(cx, "arrow-up", 19, sendFg))
+			if enabled {
+				action.Active(func(s *el.Style) { s.Bg(ui.accentHover) })
+			}
 			a.attachTap(cx, "send-"+a.run.ID, action, !enabled, a.send, replyID)
 		}
 
 		composerCard := el.Div().Rounded(18).Bg(ui.surface).Border(1, ui.seam).
-			Px(12).Pt(8).Pb(8).Gap(4).Child(
+			Px(12).Pt(6).Pb(8).Gap(4).Child(
 			imgStripSlot,
 			el.Div().Row().WFull().Child(a.replyGrowth.wrap(cx, input)),
-			row().Gap(4).Pt(2).Child(attachBtn, accessBtn, modelHint, el.Div().Grow(), action),
+			row().Gap(6).Pt(2).Child(attachBtn, accessBtn, el.Div().Grow(), modelHint, action),
 		)
 		dock.Child(composerCard)
 		root.Child(dock)

@@ -287,7 +287,7 @@ func (a *client) renderUsage(cx *el.Context, root *el.DivEl) {
 			if active {
 				bg, fg = ui.surface, ui.ink
 			}
-			chip := row().Name("筛选 " + label).Gap(5).H(el.Dp(28)).Px(10).Rounded(9).NoShrink().
+			chip := row().Name("筛选 " + label).Gap(5).H(el.Dp(32)).Px(11).Rounded(9).NoShrink().
 				Bg(bg).
 				Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
 				OnClick(func() {
@@ -908,8 +908,8 @@ func (a *client) renderUsageHeatmapCard(cx *el.Context, s mobileUsageSummary, no
 	availW := max(180, vw-64)
 	if a.usesWorkspaceShell(vw) {
 		dw := min(usageReadingMaxW, max(float32(320), a.detailPaneWidth(cx)-48))
-		availW = max(180, dw-32)
-		maxWeeks = 44
+		availW = max(180, dw-30)
+		maxWeeks = 52
 	}
 	weeks := int((availW + gap) / step)
 	weeks = max(12, min(maxWeeks, weeks))
