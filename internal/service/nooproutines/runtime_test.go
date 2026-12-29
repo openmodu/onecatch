@@ -28,18 +28,25 @@ func TestOriginalRules(t *testing.T) {
 		t.Fatalf("%+v", first.Rows)
 	}
 	for _, row := range first.Rows {
-		if !row.Enabled {
-			t.Fatal(row)
+		if row.Enabled {
+			t.Fatalf("expected default routine to be disabled: %+v", row)
 		}
 	}
-	off := false
-	if err := r.Patch(ctx, "daily-report", "", &off); err != nil {
+	on := true
+	if err := r.Patch(ctx, "daily-report", "", &on); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.Patch(ctx, "daily-report", "2h", nil); err != nil {
 		t.Fatal(err)
 	}
-	if row := run(nil).Rows[1]; row.Enabled || row.Every != "2h" {
+	if row := run(nil).Rows[1]; !row.Enabled || row.Every != "2h" {
+		t.Fatal(row)
+	}
+	off := false
+	if err := r.Patch(ctx, "daily-report", "", &off); err != nil {
+		t.Fatal(err)
+	}
+	if row := run(nil).Rows[1]; row.Enabled {
 		t.Fatal(row)
 	}
 	t.Setenv("HOME", t.TempDir())

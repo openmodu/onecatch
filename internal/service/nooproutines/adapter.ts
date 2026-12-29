@@ -10,6 +10,13 @@ import { basename } from "node:path";
 
 const input = await Bun.stdin.json();
 const cfg = loadConfig();
+const settingsPath = P("settings.json");
+const uiRoutines = existsSync(settingsPath) ? (JSON.parse(readFileSync(settingsPath, "utf8")).routines ?? {}) : {};
+for (const r of cfg.routine ?? []) {
+  if (r.builtin && !Object.hasOwn(uiRoutines[r.name] ?? {}, "enabled")) {
+    r.enabled = false;
+  }
+}
 const host = hostName(cfg);
 // Use the same effective names (including built-ins) as the scheduler.
 // Keep comments and formatting in the owner's existing TOML intact.

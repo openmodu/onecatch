@@ -122,6 +122,7 @@ extra = []                            # more Claude Code tool patterns to hard-b
 
 [[routine]]
 name = "workflow-coach"
+enabled = false
 every = "weekdays 10:00"
 agent = "chief-of-staff"
 prompt = """Workflow coach for a new Noop owner. Noop ships with only a small, general team; your job is to help the owner
@@ -139,18 +140,21 @@ build, step by step, the routines and members that fit THEIR role (any job, not 
 
 [[routine]]
 name = "daily-report"
+enabled = false
 every = "weekdays 19:00"
 agent = "reporter"
 prompt = "Write today's short daily report to reports/daily/<date>.md from the journal and finished tasks. Send a 5-line summary notification."
 
 [[routine]]
 name = "weekly-report"
+enabled = false
 every = "weekly FRI 17:00"
 agent = "reporter"
 prompt = "Draft this week's report from the journal, finished tasks and reports/daily, in the format the owner set in memory/projects.md (if any). Ask before submitting anywhere official."
 
 [[routine]]
 name = "focus-check"
+enabled = false
 readonly = true                       # only observes: runs without approval; changes come back as gated followups
 every = "weekly MON 09:30"
 agent = "chief-of-staff"
@@ -158,17 +162,20 @@ prompt = "Weekly focus check. Read memory/focus.md and last week's journal/repor
 
 [[routine]]
 name = "learn-ceo"
+enabled = false
 kind = "learn"                        # runs on EVERY host over its local Claude/Codex history (incremental)
 every = "daily 04:00"
 
 [[routine]]
 name = "evolve"
+enabled = false
 every = "daily 03:30"
 agent = "architect"
 prompt = "Run your evolve loop (see profile) on the last 7 days."
 
 [[routine]]
 name = "evolve-deep"
+enabled = false
 every = "weekly SUN 21:00"
 agent = "architect"
 weight = "heavy"

@@ -152,7 +152,9 @@ func TestNoopCoachCreation(t *testing.T) {
 			must(err)
 			for _, row := range rows {
 				off := false
+				on := true
 				if answer != "chat" && row.Name == "workflow-coach" {
+					must(a.PatchTeamRoutine(ctx, row.Name, "", &on))
 					must(a.PatchTeamRoutine(ctx, row.Name, "15m", nil))
 				} else {
 					must(a.PatchTeamRoutine(ctx, row.Name, "", &off))

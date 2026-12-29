@@ -172,7 +172,7 @@ function loadConfig() {
   cfg.routine = Array.isArray(cfg.routine) ? cfg.routine : [];
   for (const b of BUILTIN_ROUTINES)
     if (!cfg.routine.some((r) => r.name === b.name)) {
-      const r = { ...b, builtin: true };
+      const r = { ...b, builtin: true, enabled: false };
       if (r.agent && !existsSync2(P("agents", String(r.agent))))
         r.agent = "lead";
       cfg.routine.push(r);

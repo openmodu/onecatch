@@ -543,7 +543,7 @@ func TestTeamRoutineControls(t *testing.T) {
 		t.Fatal("cancel did not discard draft")
 	}
 	c := a.team.routines["focus-check"]
-	if c == nil || !c.enabled.Value() || c.every.Value() != "weekly MON 09:30" || len(c.every.Entries()) != 7 {
+	if c == nil || c.enabled.Value() || c.every.Value() != "weekly MON 09:30" || len(c.every.Entries()) != 7 {
 		t.Fatal("wrong default")
 	}
 	if len(routineIntervals("2h")) != 6 {
