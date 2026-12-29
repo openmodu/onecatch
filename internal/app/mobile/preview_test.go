@@ -149,6 +149,11 @@ func TestPreview(t *testing.T) {
 	a.run.Queued = []worker.QueuedInstruction{{ID: "q1", Text: "完成后顺便检查一下暗色模式的对比度"}}
 	a.setMessages()
 	shot(conversation, "chat")
+	a.draft = "继续检查其他项目的切换逻辑。"
+	a.replyGrowth = replyGrowth{}
+	shot(conversation, "chat_draft")
+	a.draft = ""
+	a.replyGrowth = replyGrowth{}
 	a.problem = "发送失败，请检查电脑上的 Agent 是否可用，再试一次。"
 	wide("chat_error", 320, 440)
 	a.problem = ""

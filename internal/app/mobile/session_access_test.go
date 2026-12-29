@@ -3,6 +3,7 @@ package mobile
 import (
 	"testing"
 
+	"github.com/dyike/keel/ui/kit"
 	"github.com/openmodu/onecatch/internal/service/worker"
 )
 
@@ -69,5 +70,30 @@ func TestComposeDefaultRefreshKeepsExplicitChoice(t *testing.T) {
 	a.navigate(inbox)
 	if !a.composeReadOnly() {
 		t.Fatal("new draft did not return to the desktop default")
+	}
+}
+
+func TestAccessMenuTracksRefreshedSession(t *testing.T) {
+	a := &client{page: conversation}
+	a.scroll = kit.MessageScroller(nil, 92, a.row)
+	a.run.ID, a.run.Status, a.run.Sandbox = "r", "running", "read-only"
+	a.openRunMenu(a.run, true)
+	fresh := a.run
+	fresh.Status, fresh.Sandbox = "succeeded", "workspace-write"
+	a.show(fresh)
+	if r := a.runMenu.run; r.Status != fresh.Status || r.Sandbox != fresh.Sandbox {
+		t.Fatalf("menu kept stale access %q and status %q", r.Sandbox, r.Status)
+	}
+	a.openRunAccess(a.runMenu.run)
+	a.closeRunMenu()
+	fresh.Sandbox = "full"
+	a.show(fresh)
+	if a.accessRun.Sandbox != fresh.Sandbox {
+		t.Fatal("picker did not follow the desktop selection")
+	}
+	fresh.Status = "cancelled"
+	a.show(fresh)
+	if a.composePicker != composePickerNone {
+		t.Fatal("cancelled conversation still offers access changes")
 	}
 }

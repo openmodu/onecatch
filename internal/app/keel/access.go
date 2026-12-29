@@ -6,13 +6,14 @@ import (
 	"github.com/dyike/keel/ui/theme"
 	accessui "github.com/openmodu/onecatch/internal/app/access"
 	uiassets "github.com/openmodu/onecatch/internal/app/keel/assets"
+	"github.com/openmodu/onecatch/internal/domain/sandbox"
 )
 
 func accessEntries(remote bool) []kit.SelectOption {
 	var entries []kit.SelectOption
 	for _, opt := range accessui.Options() {
 		entries = append(entries, kit.SelectOption{
-			Value: opt.Value, Label: uiText(opt.Label), Disabled: remote && opt.Value == "full",
+			Value: opt.Value, Label: uiText(opt.Label), Disabled: !sandbox.Allowed(opt.Value, remote),
 		})
 	}
 	return entries
@@ -26,7 +27,7 @@ func newAccessSelect() *kit.SelectView {
 		tint := theme.Text
 		if item.Option.Disabled {
 			tint = theme.Muted
-			opt.Description = "远端执行暂不支持完全访问"
+			opt.Description = accessui.RemoteFullUnavailable
 		} else if opt.Value == "full" {
 			tint = accessWarningColor()
 		}

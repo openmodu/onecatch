@@ -28,6 +28,10 @@ func (a *client) isRemoteProject(id string) bool {
 	return false
 }
 
+func (a *client) remoteRun(r mobile.RunView) bool {
+	return r.RemoteWorker || a.isRemoteProject(r.WorkspaceID)
+}
+
 func (a *client) effectiveComposeSandbox() string {
 	return access.Resolve(a.composeSandbox, a.host.DefaultSandbox, a.isRemoteProject(a.project))
 }
@@ -69,15 +73,26 @@ func (a *client) openComposeAccess() {
 }
 
 func (a *client) setComposeSandbox(sandbox string) {
-	if !access.Valid(sandbox) {
-		return
-	}
-	if sandbox == "full" && a.isRemoteProject(a.project) {
+	if !access.Allowed(sandbox, a.isRemoteProject(a.project)) {
 		return
 	}
 	a.composeSandbox = sandbox
 	a.syncComposeWorktree()
 	a.composePicker = composePickerNone
+}
+
+// The menu and picker can stay open while a turn ends or another client
+// changes access. Keep their actions tied to the refreshed run.
+func (a *client) syncRunActions(r *mobile.RunView) {
+	if a.runMenu.open && a.runMenu.run.ID == r.ID {
+		a.runMenu.run = *r
+	}
+	if a.composePicker == composePickerRunAccess && a.accessRun.ID == r.ID {
+		a.accessRun = *r
+		if r.Status == "cancelled" {
+			a.composePicker = composePickerNone
+		}
+	}
 }
 
 func (a *client) openRunAccess(r mobile.RunView) {
@@ -100,8 +115,8 @@ func (a *client) setRunAccess(sandbox string) {
 		a.showToast("当前会话无法切换权限")
 		return
 	}
-	if sandbox == "full" && (target.RemoteWorker || a.isRemoteProject(target.WorkspaceID)) {
-		a.showToast("远端执行暂不支持完全访问")
+	if !access.Allowed(sandbox, a.remoteRun(target)) {
+		a.showToast(accessui.RemoteFullUnavailable)
 		return
 	}
 	convID := conversationKey(target)

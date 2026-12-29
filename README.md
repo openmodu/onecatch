@@ -63,7 +63,7 @@ Build the ARM64 Android development APK with `go tool keel build -target android
 
 On a trusted LAN, enable **Settings → Connect from your phone** on the desktop and generate a pairing code. Find the computer on the phone or enter its HTTPS address, verify the address and enter the code. The phone stores credentials, a certificate fingerprint and cached history. The host must stay online to run tasks. While a running conversation is open, the desktop app or `onecatch serve` pushes updates over a secure WebSocket (WSS) on the same port. The phone falls back to HTTPS polling if the stream drops or the host is older. Messages, approvals and answers use HTTPS. Choose an option or type an answer for each question in the conversation card, then submit. Handle secret inputs on the computer.
 
-Tap **Session access** when starting a task or in an existing conversation. The choice stays with that session across desktop and phone. Pause the current turn or wait for it to finish before switching. Remote filesystems and remote workers do not support full access.
+On your phone, tap **Session access** when starting a task. In an existing conversation, tap the reply field to reveal the access icon or open **… → Session access**. The choice stays with that session across desktop and phone. Pause the current turn or wait for it to finish before switching. Remote filesystems and remote workers do not support full access.
 
 ### Phone access without a desktop window
 

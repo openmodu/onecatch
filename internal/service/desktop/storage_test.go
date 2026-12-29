@@ -407,3 +407,36 @@ func TestSessionAccessSurvivesDefaultChanges(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacySessionDoesNotInheritNewDefault(t *testing.T) {
+	ctx := t.Context()
+	app, _ := newLocalTestApp(t, completingEngine{})
+	w, err := app.AddWorkspace(ctx, AddWorkspaceInput{Path: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := app.CreateTask(ctx, CreateTaskInput{WorkspaceID: w.ID, WorkflowID: directAgentWorkflowID, Harness: "codex", Title: "legacy", Prompt: "check"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := app.GetSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.UpdateAccessSettings(ctx, "full", cfg.Security, cfg.Revision); err != nil {
+		t.Fatal(err)
+	}
+	// Older records may have access only on the run snapshot, or neither.
+	task.Sandbox = ""
+	for _, saved := range []string{"", "read-only", "workspace-write", "full"} {
+		def := domainworkflows.Definition{ID: directAgentWorkflowID, Steps: []domainworkflows.Step{{ID: "execute", Runtime: "codex", Sandbox: saved}}}
+		want := SessionSandbox(task, def)
+		resolved, _, err := app.resolveExecutionSettings(ctx, task, def)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := resolved.Steps[0].Sandbox; got != want {
+			t.Fatalf("snapshot %q: displayed %q, resolved %q", saved, want, got)
+		}
+	}
+}

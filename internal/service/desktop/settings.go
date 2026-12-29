@@ -310,7 +310,7 @@ func (a *Service) resolveRunSettings(ctx context.Context, taskID string) (domain
 			step.Model = settings.Runtimes[step.Runtime].DefaultModel
 		}
 		if step.Kind != domainworkflows.StepCommand {
-			step.Sandbox = resolveStepSandbox(*step, task.Sandbox, settings.Execution.DefaultSandbox, definition.ID == directAgentWorkflowID, workspace.RemoteFS != nil)
+			step.Sandbox = resolveStepSandbox(*step, task.Sandbox, definition.ID == directAgentWorkflowID, workspace.RemoteFS != nil)
 		}
 	}
 	if err := validateDefinitionSettings(definition, settings, workspace.RemoteFS != nil); err != nil {
@@ -351,15 +351,13 @@ func resolvedRuntimeSetting(id string, item domainsettings.RuntimeSettings) doma
 	}
 }
 
-func resolveStepSandbox(step domainworkflows.Step, session, fallback string, direct, remoteFS bool) string {
+func resolveStepSandbox(step domainworkflows.Step, session string, direct, remoteFS bool) string {
 	remote := remoteFS || (step.WorkerID != "" && step.WorkerID != "local")
 	if direct && session != "" {
-		return access.Resolve(session, fallback, remote)
+		// A single agent follows the session, even after a change between turns.
+		return access.Resolve(session, "", remote)
 	}
-	if session != "" {
-		fallback = session
-	}
-	return access.Limit(access.Resolve(step.Sandbox, fallback, remote), session)
+	return access.ResolveStep(step.Sandbox, session, remote)
 }
 
 func mapSettingsError(err error) error {

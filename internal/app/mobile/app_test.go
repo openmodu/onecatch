@@ -578,7 +578,13 @@ func TestDescribeActionErrorSurfacesPolicyRejectionsWithoutMarkingStale(t *testi
 		{
 			name:      "remote FS full sandbox blocked",
 			err:       worker.RemoteError{Code: "shared_run_failed", Message: "remote_fs_full_sandbox_unsupported: remote FS workspaces do not support full access"},
-			wantMsg:   "远端目录暂不支持完全访问",
+			wantMsg:   "远端执行暂不支持完全访问",
+			wantStale: false,
+		},
+		{
+			name:      "remote worker full sandbox blocked",
+			err:       worker.RemoteError{Code: "shared_run_failed", Message: "worker_full_sandbox_unsupported: remote workers do not support full access"},
+			wantMsg:   "远端执行暂不支持完全访问",
 			wantStale: false,
 		},
 		{
@@ -624,6 +630,13 @@ func TestConversationAccessPickerShowsThreeChoices(t *testing.T) {
 	a.scroll = kit.MessageScroller(nil, 88, a.row)
 	a.setMessages()
 	ui := windowtest.New(t, window.Options{Width: 390, Height: 820, Content: el.Root(a)})
+	field, clip := ui.Find("追加指令"), ui.Find("添加图片")
+	if clip.X < field.X || clip.X+clip.Width > field.X+field.Width {
+		t.Fatal("paperclip must be inside the idle reply field")
+	}
+	ui.WantNot("会话权限")
+	ui.WantNot("发送")
+	ui.Click("追加指令")
 	ui.Click("会话权限")
 	ui.Want("只读访问")
 	ui.Want("工作区访问")

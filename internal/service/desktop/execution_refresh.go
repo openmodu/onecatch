@@ -33,7 +33,7 @@ func (a *Service) resolveExecutionSettings(ctx context.Context, task tasks.Task,
 		if step.Model == "" && !(direct && step.WorkerID != "" && step.WorkerID != "local") {
 			step.Model = settings.Runtimes[step.Runtime].DefaultModel
 		}
-		step.Sandbox = resolveStepSandbox(*step, task.Sandbox, settings.Execution.DefaultSandbox, direct, workspace.RemoteFS != nil)
+		step.Sandbox = resolveStepSandbox(*step, task.Sandbox, direct, workspace.RemoteFS != nil)
 	}
 	if err := validateDefinitionSettings(definition, settings, workspace.RemoteFS != nil); err != nil {
 		return definition, workflowuc.RunResolution{}, err

@@ -20,6 +20,7 @@ import (
 	"github.com/dyike/keel/ui/locale"
 	"github.com/dyike/keel/ui/markdown"
 	"github.com/dyike/keel/ui/window"
+	accessui "github.com/openmodu/onecatch/internal/app/access"
 	"github.com/openmodu/onecatch/internal/domain/harnesses"
 	"github.com/openmodu/onecatch/internal/platform/landiscovery"
 	"github.com/openmodu/onecatch/internal/service/mobile"
@@ -480,6 +481,11 @@ func (a *client) syncInbox() {
 				return a.syncFailed(err)
 			}
 			a.host = host
+			if a.runMenu.open || a.composePicker == composePickerRunAccess {
+				for i := range host.Runs {
+					a.syncRunActions(&host.Runs[i])
+				}
+			}
 			a.syncRecovered()
 			a.rememberProjectNames()
 			a.ensureDefaultCompose()
@@ -605,9 +611,7 @@ func (a *client) show(view mobile.RunView) {
 	a.stale = false
 	a.pollFailures = 0
 	a.run = view
-	if a.composePicker == composePickerRunAccess && a.accessRun.ID == view.ID {
-		a.accessRun = view
-	}
+	a.syncRunActions(&view)
 	a.loadReplyProfile()
 	a.setMessages()
 	if a.opening {
@@ -795,8 +799,8 @@ func describeActionError(err error, fallback string) (string, bool) {
 		detail = strings.TrimSpace(detail)
 		if ok {
 			switch code {
-			case "remote_fs_full_sandbox_unsupported":
-				return "远端目录暂不支持完全访问", false
+			case "remote_fs_full_sandbox_unsupported", "worker_full_sandbox_unsupported":
+				return accessui.RemoteFullUnavailable, false
 			case "run_invalid_state":
 				return cmp.Or(detail, "请先等待当前轮次结束或中断后再操作"), false
 			case "phone_read_only", "task_read_only":

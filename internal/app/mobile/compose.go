@@ -3,7 +3,6 @@ package mobile
 import (
 	"cmp"
 	"fmt"
-	"image/color"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -266,10 +265,6 @@ func composeGhostTrigger(cx *el.Context, name, value string, leading el.Element,
 	return btn
 }
 
-func (a *client) composeAccessIcon() (string, color.NRGBA, color.NRGBA) {
-	return sandboxVisual(a.effectiveComposeSandbox())
-}
-
 func (a *client) renderCompose(cx *el.Context, root *el.DivEl) {
 	vw, vh := a.usableSize(cx)
 	if a.usesWorkspaceShell(vw) {
@@ -298,7 +293,8 @@ func (a *client) renderCompose(cx *el.Context, root *el.DivEl) {
 	efforts := a.availableComposeEfforts()
 	hasEfforts := len(efforts) > 0
 
-	accessIcon, accessClr, _ := a.composeAccessIcon()
+	permission := a.effectiveComposeSandbox()
+	accessIcon, accessClr, _ := sandboxVisual(permission)
 	if accessClr == ui.muted {
 		accessClr = ui.accentInk
 	}
@@ -314,7 +310,7 @@ func (a *client) renderCompose(cx *el.Context, root *el.DivEl) {
 			},
 		),
 		rule(),
-		composeDropdownRow(cx, "选择会话权限", "会话权限", runSandboxLabel(a.effectiveComposeSandbox()),
+		composeDropdownRow(cx, "选择会话权限", "会话权限", runSandboxLabel(permission),
 			assets.Lucide(cx, accessIcon, 14, accessClr),
 			func() { a.openComposeAccess() }),
 		rule(),
@@ -438,7 +434,7 @@ func (a *client) renderTabletCompose(cx *el.Context, root *el.DivEl, vh float32,
 			}
 		})
 
-	accessIcon, accessClr, accessBg := a.composeAccessIcon()
+	accessIcon, accessClr, accessBg := sandboxVisual(a.effectiveComposeSandbox())
 	accessBtn := row().W(el.Dp(34)).H(el.Dp(34)).NoShrink().Rounded(9).Justify(el.Center).
 		Bg(accessBg).Name("会话权限").
 		Active(func(s *el.Style) { s.Bg(ui.subtle) }).
@@ -611,10 +607,11 @@ func (a *client) renderComposePickerSheet(cx *el.Context) el.Element {
 			scrollList.Child(note("当前轮次正在运行，请等待完成或中断后再切换。"))
 		}
 		for _, item := range accessui.Options() {
-			disabled := running || (remote && item.Value == "full")
+			blocked := !access.Allowed(item.Value, remote)
+			disabled := running || blocked
 			desc := item.Description
-			if !running && remote && item.Value == "full" {
-				desc = "远端执行暂不支持完全访问"
+			if blocked {
+				desc = accessui.RemoteFullUnavailable
 			}
 			iconColor := ui.muted
 			if item.Value == "full" && !disabled {
@@ -632,11 +629,7 @@ func (a *client) renderComposePickerSheet(cx *el.Context) el.Element {
 		renderSandboxOptions(a.effectiveComposeSandbox(), a.isRemoteProject(a.project), false, a.setComposeSandbox)
 	case composePickerRunAccess:
 		r := a.accessRun
-		current := r.Sandbox
-		if !access.Valid(current) {
-			current = "workspace-write"
-		}
-		renderSandboxOptions(current, r.RemoteWorker || a.isRemoteProject(r.WorkspaceID), r.Status == "running", a.setRunAccess)
+		renderSandboxOptions(accessui.For(r.Sandbox).Value, a.remoteRun(r), r.Status == "running", a.setRunAccess)
 	case composePickerProject:
 		sheet.Child(
 			row().Child(

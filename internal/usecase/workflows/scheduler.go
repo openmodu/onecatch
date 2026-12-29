@@ -424,7 +424,7 @@ func (s *Usecase) executeStep(ctx context.Context, task domaintasks.Task, worksp
 		}
 	} else {
 		remote := workspace.RemoteFS != nil || (step.WorkerID != "" && step.WorkerID != "local")
-		step.Sandbox = access.Limit(access.Resolve(step.Sandbox, task.Sandbox, remote), task.Sandbox)
+		step.Sandbox = access.ResolveStep(step.Sandbox, task.Sandbox, remote)
 	}
 	attempt := run.Nodes[step.ID].Attempt
 	resumeSessionID := run.Sessions[step.ID]

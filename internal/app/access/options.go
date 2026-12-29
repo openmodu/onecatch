@@ -1,6 +1,8 @@
 // Package access provides the same three session choices to all clients.
 package access
 
+const RemoteFullUnavailable = "远端执行暂不支持完全访问"
+
 type Option struct {
 	Value, Label, Description, Icon string
 }

@@ -41,7 +41,7 @@ func (a *app) applyLanguage() {
 	} else {
 		locale.Apply(locale.Chinese())
 	}
-	a.sandbox.Hint(uiText("会话权限")).SetEntries(accessEntries(false)...)
+	a.sandbox.Hint(uiText("会话权限")).SetEntries(accessEntries(a.sandboxRemote)...)
 	a.updateWorkerSandbox()
 	if p := a.settingsPanel; p != nil {
 		if selector := p.selects["default-sandbox"]; selector != nil {

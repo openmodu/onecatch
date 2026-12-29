@@ -6,7 +6,6 @@ import (
 	"github.com/dyike/keel/ui/core"
 	access "github.com/openmodu/onecatch/internal/domain/sandbox"
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
-	domainworkspaces "github.com/openmodu/onecatch/internal/domain/workspaces"
 	desktopservice "github.com/openmodu/onecatch/internal/service/desktop"
 	"github.com/openmodu/onecatch/internal/service/worker"
 )
@@ -94,16 +93,9 @@ func (a *app) selectLocalConversation(harness, workflow string) {
 	}
 }
 
-func (a *app) activeWorkspace() (domainworkspaces.Workspace, bool) {
-	for _, w := range a.workspaces {
-		if w.ID == a.workspaceID {
-			return w, true
-		}
-	}
-	if a.detail != nil && a.detail.Workspace.ID != "" {
-		return a.detail.Workspace, true
-	}
-	return domainworkspaces.Workspace{}, false
+func (a *app) conversationAccessLocked() bool {
+	return a.busy || a.loading || (a.detail != nil && (a.detail.Active ||
+		a.detail.Run.Status == domainworkflows.RunRunning || a.detail.Run.Status == domainworkflows.RunCancelled))
 }
 
 func (a *app) effectiveConversationSandbox() string {
@@ -127,8 +119,7 @@ func (a *app) syncConversationSandbox() {
 	if a.sandbox.Value() != current {
 		a.sandbox.SetValue(current)
 	}
-	disabled := a.busy || a.loading || (a.detail != nil && (a.detail.Active || a.detail.Run.Status == domainworkflows.RunRunning || a.detail.Run.Status == domainworkflows.RunCancelled))
-	a.sandbox.SetDisabled(disabled)
+	a.sandbox.SetDisabled(a.conversationAccessLocked())
 }
 
 func (a *app) changeConversationSandbox(next string) {
@@ -144,7 +135,7 @@ func (a *app) changeConversationSandbox(next string) {
 	if next == "" || next == prev {
 		return
 	}
-	if a.busy || a.loading || (a.detail != nil && (a.detail.Active || a.detail.Run.Status == domainworkflows.RunRunning)) {
+	if a.conversationAccessLocked() || !access.Allowed(next, a.sandboxRemote) {
 		a.sandbox.SetValue(prev)
 		return
 	}
@@ -181,11 +172,17 @@ func (a *app) changeConversationSandbox(next string) {
 }
 
 func (a *app) updateWorkerSandbox() {
-	ws, hasWS := a.activeWorkspace()
-	fullBlocked := a.remoteConversation() || (hasWS && ws.RemoteFS != nil)
-	a.sandbox.SetOptionDisabled("full", fullBlocked)
+	ws := a.workspaceForID(a.workspaceID)
+	if ws.ID == "" && a.detail != nil {
+		ws = a.detail.Workspace
+	}
+	remote := a.remoteConversation() || ws.RemoteFS != nil
+	if remote != a.sandboxRemote {
+		a.sandboxRemote = remote
+		a.sandbox.SetEntries(accessEntries(remote)...)
+	}
 	if a.task == nil {
-		value := access.Resolve(a.composeSandbox, a.settings.Execution.DefaultSandbox, fullBlocked)
+		value := access.Resolve(a.composeSandbox, a.settings.Execution.DefaultSandbox, remote)
 		if a.sandbox.Value() != value {
 			a.sandbox.SetValue(value)
 			a.syncDraftWorktree(value)

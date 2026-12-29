@@ -144,3 +144,33 @@ func TestCompactDefaultAccessMenu(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionAccessOptionsFollowTargetAndLanguage(t *testing.T) {
+	defer locale.Apply(locale.Chinese())
+	a := alignmentFixture(t)
+	check := func(remote bool) {
+		t.Helper()
+		entries := a.sandbox.Entries()
+		if len(entries) != 3 {
+			t.Fatalf("expected three access levels, got %+v", entries)
+		}
+		for i, opt := range accessui.Options() {
+			entry := entries[i]
+			if entry.Value != opt.Value || entry.Label != uiText(opt.Label) || entry.Disabled != (remote && opt.Value == "full") {
+				t.Fatalf("remote=%v: unexpected access option %+v", remote, entry)
+			}
+		}
+	}
+	a.resetTask("h5000")
+	check(true)
+	a.ui.Preferences.Language = "en"
+	a.applyLanguage()
+	check(true)
+	a.resetTask("modu")
+	check(false)
+	a.workerID = "remote-worker"
+	a.updateWorkerSandbox()
+	check(true)
+	a.selectLocalConversation("codex", "single_agent")
+	check(false)
+}

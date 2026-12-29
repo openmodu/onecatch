@@ -83,6 +83,7 @@ type app struct {
 	projectDialog, confirmation                                                             *kit.DialogView
 	runtime, sandbox, workflow                                                              *kit.SelectView
 	composeSandbox                                                                          string
+	sandboxRemote                                                                           bool
 	workflowEditor                                                                          *kit.CodeEditorView
 	editingWorkflow                                                                         string
 	captionGit                                                                              *domainworkspaces.GitSnapshot

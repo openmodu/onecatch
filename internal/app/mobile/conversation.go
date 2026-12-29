@@ -1699,14 +1699,13 @@ type replyGrowth struct {
 	id     string
 	target float32
 	height el.AnimatedFloat
+
+	open, ready, stop, images, typing el.AnimatedFloat
 }
 
 // Animate the viewport only. The editor keeps its natural AutoGrow height
 // so wrapping, caret placement and IME state stay independent of the tween.
-func (g *replyGrowth) wrap(cx *el.Context, id string, input *el.InputEl) *el.DivEl {
-	if g.id != id {
-		*g = replyGrowth{id: id}
-	}
+func (g *replyGrowth) wrap(cx *el.Context, input *el.InputEl) *el.DivEl {
 	box := el.Div().Grow().W(el.Dp(0)).Reveal(1).Child(input)
 	transition := el.Tween(130*time.Millisecond, el.EaseOut)
 	if g.target > 0 && !el.ReducedMotion() {
@@ -1932,12 +1931,13 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 	// Keep left padding >= 8dp so Keel's empty-field caret (drawn 2..3.5dp
 	// left of inner.Min.X beside placeholder text) is never clipped away.
 	replyID := "reply-" + a.run.ID
-	maxGrowLines := 3
-	if wide {
-		maxGrowLines = 5
+	if a.replyGrowth.id != replyID {
+		a.replyGrowth = replyGrowth{id: replyID}
 	}
+	maxGrowLines := 3
 	placeholder := a.replyHint()
 	if wide {
+		maxGrowLines = 5
 		placeholder = "继续追问、补充要求或粘贴代码…"
 	}
 	input := a.attachPasteReader(el.TextArea().
@@ -2004,7 +2004,7 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 		composerCard := el.Div().Rounded(18).Bg(ui.surface).Border(1, ui.seam).
 			Px(12).Pt(8).Pb(8).Gap(4).Child(
 			imgStripSlot,
-			el.Div().Row().WFull().Child(a.replyGrowth.wrap(cx, replyID, input)),
+			el.Div().Row().WFull().Child(a.replyGrowth.wrap(cx, input)),
 			row().Gap(4).Pt(2).Child(attachBtn, accessBtn, modelHint, el.Div().Grow(), action),
 		)
 		dock.Child(composerCard)
@@ -2012,58 +2012,5 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 		return
 	}
 
-	dock := el.Div().NoShrink().Bg(ui.canvas).Px(12).Pt(6).Pb(12).Gap(8)
-	// Permanent sibling slot above the input capsule so adding/removing image
-	// thumbnails never shifts Keel's state key on the focused reply TextArea.
-	imgStripSlot := el.Div().Px(4).Pt(2).Hidden(len(a.pendingImages) == 0)
-	if strip := a.renderPendingImagesStrip(cx); strip != nil {
-		imgStripSlot.Child(strip)
-	}
-	dock.Child(imgStripSlot)
-
-	capsule := row().Grow().W(el.Dp(0)).Gap(4).Pl(6).Pr(6).Py(5).Rounded(24).
-		Bg(ui.surface).Border(1, ui.border).Shadow(theme.ElevationSm).Items(el.End)
-
-	attachIconColor := ui.muted
-	attachBg := transparent()
-	if len(a.pendingImages) > 0 {
-		attachIconColor = ui.accentInk
-		attachBg = ui.accentSoft
-	}
-	attachBtn := el.Div().W(el.Dp(36)).H(el.Dp(36)).NoShrink().Rounded(18).Center().
-		Bg(attachBg).Name("添加图片").
-		Active(func(s *el.Style) { s.Bg(ui.subtle) }).
-		Child(assets.Lucide(cx, "paperclip", 18, attachIconColor))
-	a.attachReliableTap(cx, "attach-"+a.run.ID, attachBtn, a.busy, a.pickImages)
-
-	accessIcon, accessColor, accessBg := sandboxVisual(a.run.Sandbox)
-	accessBtn := el.Div().W(el.Dp(36)).H(el.Dp(36)).NoShrink().Rounded(18).Center().
-		Bg(accessBg).Name("会话权限").
-		Active(func(s *el.Style) { s.Bg(ui.subtle) }).
-		Child(assets.Lucide(cx, accessIcon, 17, accessColor))
-	a.attachReliableTap(cx, "access-"+a.run.ID, accessBtn, a.busy, func() { a.openRunAccess(a.run) })
-
-	capsule.Child(a.replyGrowth.wrap(cx, replyID, input))
-
-	action := el.Div().W(el.Dp(36)).H(el.Dp(36)).NoShrink().Rounded(18).Center()
-	if a.run.Status == "running" && !hasDraft {
-		action.Name("中断").Bg(ui.dangerSoft).
-			Active(func(s *el.Style) { s.Bg(ui.dangerBorder) }).
-			Child(el.Div().W(el.Dp(12)).H(el.Dp(12)).Rounded(3).Bg(ui.danger))
-		a.attachReliableTap(cx, "stop-"+a.run.ID, action, a.busy, func() { a.confirmStop = true })
-	} else {
-		enabled := hasDraft && !a.busy
-		sendBg, sendFg := ui.accent, ui.onAccent
-		if !enabled {
-			sendBg, sendFg = ui.subtle, ui.faint
-		}
-		action.Name(sendLabel).Bg(sendBg).
-			Active(func(s *el.Style) { s.Bg(ui.accentHover) }).
-			Child(assets.Lucide(cx, "arrow-up", 18, sendFg))
-		a.attachTap(cx, "send-"+a.run.ID, action, !enabled, a.send, replyID)
-	}
-	capsule.Child(action)
-
-	dock.Child(row().Gap(4).Items(el.End).Child(attachBtn.Mb(6), accessBtn.Mb(6), capsule))
-	root.Child(dock)
+	root.Child(a.phoneReplyDock(cx, replyID, input, hasDraft, sendLabel))
 }
