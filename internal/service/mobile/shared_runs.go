@@ -85,7 +85,7 @@ func (s *Service) RenameConversation(ctx context.Context, conversationID, title 
 
 func (s *Service) SetConversationSandbox(ctx context.Context, conversationID, sandbox string) error {
 	sandbox = strings.TrimSpace(sandbox)
-	if sandbox != "read-only" && sandbox != "workspace-write" {
+	if sandbox != "read-only" && sandbox != "workspace-write" && sandbox != "full" {
 		return worker.RemoteError{Code: "phone_sandbox_invalid", Message: "invalid permission for this task"}
 	}
 	config, runs, shared := s.conversationRuns(conversationID)

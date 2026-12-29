@@ -618,16 +618,23 @@ func (a *client) renderComposePickerSheet(cx *el.Context) el.Element {
 			scrollList.Child(note("暂时无法读取权限上限。请检查连接并更新电脑端，再刷新项目列表。"))
 		} else {
 			scrollList.Child(note("电脑允许的最高权限 · " + accessLabel(limit)))
-			for _, item := range []struct{ value, title, desc string }{
-				{"", "跟随电脑", "使用电脑允许的最高权限"},
-				{"read-only", "只读", "可以查看项目，不能修改文件或切换分支"},
-				{"workspace-write", "项目内可写", "允许在项目目录内修改文件"},
+			for _, item := range []struct{ value, title, desc, icon string }{
+				{"", "跟随电脑", "使用电脑允许的最高权限", "settings-2"},
+				{"read-only", "只读", "仅查看文件，不允许修改", "lock"},
+				{"workspace-write", "项目内可写", "允许修改当前工作区内的文件", "shield-check"},
+				{"full", "完全访问", "可访问互联网和电脑上的工作区外文件", "shield-alert"},
 			} {
-				disabled := item.value == "workspace-write" && limit == "read-only"
+				disabled := item.value != "" && sandboxExceedsLimit(item.value, limit)
+				desc := item.desc
 				if disabled {
-					item.desc = "电脑端限制为只读"
+					desc = "电脑端限制最高权限为" + accessLabel(limit)
 				}
-				scrollList.Child(optionRow(item.title, item.title, item.desc, nil, choice == item.value, disabled, func() { a.setProjectAccess(id, item.value) }))
+				iconColor := ui.muted
+				if item.value == "full" && !disabled {
+					iconColor = ui.warning
+				}
+				val := item.value
+				scrollList.Child(optionRow(item.title, item.title, desc, assets.Lucide(cx, item.icon, 14, iconColor), choice == val, disabled, func() { a.setProjectAccess(id, val) }))
 			}
 		}
 		sheet.Child(scrollList)
@@ -645,22 +652,27 @@ func (a *client) renderComposePickerSheet(cx *el.Context) el.Element {
 			note("仅影响当前会话，切换后保留上下文，下一轮立即生效。"))
 		if running {
 			scrollList.Child(note("当前轮次正在运行，请等待完成或中断后再切换权限。"))
-		} else if current == "full" {
-			scrollList.Child(note("当前会话为完全访问（仅电脑端可用），切换为下方权限后即可在手机继续对话。"))
+		} else if limit != "" && sandboxExceedsLimit(current, limit) {
+			scrollList.Child(note("当前会话权限高于手机上限（" + accessLabel(limit) + "），请在电脑端放开手机权限或切换为下方权限。"))
 		} else if limit != "" {
 			scrollList.Child(note("当前权限 · " + runSandboxLabel(current) + "（手机上限：" + accessLabel(limit) + "）"))
 		}
 		for _, item := range []struct{ value, title, desc, icon string }{
-			{"read-only", "只读", "可以查看项目，不能修改文件或执行写入命令", "lock"},
-			{"workspace-write", "项目内可写", "允许在项目目录内修改文件", "shield-check"},
+			{"read-only", "只读", "仅查看文件，不允许修改", "lock"},
+			{"workspace-write", "项目内可写", "允许修改当前工作区内的文件", "shield-check"},
+			{"full", "完全访问", "可访问互联网和电脑上的工作区外文件", "shield-alert"},
 		} {
-			disabled := running || (item.value == "workspace-write" && limit == "read-only")
+			disabled := running || (limit != "" && sandboxExceedsLimit(item.value, limit))
 			desc := item.desc
-			if item.value == "workspace-write" && limit == "read-only" {
-				desc = "电脑端限制为只读"
+			if !running && limit != "" && sandboxExceedsLimit(item.value, limit) {
+				desc = "电脑端限制最高权限为" + accessLabel(limit)
+			}
+			iconColor := ui.muted
+			if item.value == "full" && !disabled {
+				iconColor = ui.warning
 			}
 			val := item.value
-			scrollList.Child(optionRow(item.title, item.title, desc, assets.Lucide(cx, item.icon, 14, ui.muted), current == val, disabled, func() {
+			scrollList.Child(optionRow(item.title, item.title, desc, assets.Lucide(cx, item.icon, 14, iconColor), current == val, disabled, func() {
 				a.setRunAccess(val)
 			}))
 		}

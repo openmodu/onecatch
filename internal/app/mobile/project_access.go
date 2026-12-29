@@ -57,6 +57,24 @@ func runSandboxLabel(value string) string {
 	}
 }
 
+func sandboxRank(value string) int {
+	switch value {
+	case "read-only":
+		return 0
+	case "workspace-write":
+		return 1
+	case "full":
+		return 2
+	default:
+		return -1
+	}
+}
+
+func sandboxExceedsLimit(value, limit string) bool {
+	vr, lr := sandboxRank(value), sandboxRank(limit)
+	return vr >= 0 && lr >= 0 && vr > lr
+}
+
 func (a *client) accessDisplay(id string) string {
 	limit, choice := a.projectLimit(id), a.projectAccess(id)
 	if limit == "" {
@@ -65,8 +83,8 @@ func (a *client) accessDisplay(id string) string {
 	if choice == "" {
 		return "跟随电脑 · " + accessLabel(limit)
 	}
-	if choice == "workspace-write" && limit == "read-only" {
-		return "只读 · 电脑限制"
+	if sandboxExceedsLimit(choice, limit) {
+		return accessLabel(limit) + " · 电脑限制"
 	}
 	return accessLabel(choice)
 }
@@ -100,8 +118,8 @@ func (a *client) setRunAccess(sandbox string) {
 		return
 	}
 	limit := a.projectLimit(target.WorkspaceID)
-	if limit == "read-only" && sandbox != "read-only" {
-		a.showToast("电脑端限制该项目为只读")
+	if limit != "" && sandboxExceedsLimit(sandbox, limit) {
+		a.showToast("电脑端限制最高权限为" + accessLabel(limit))
 		return
 	}
 	convID := conversationKey(target)
@@ -132,7 +150,7 @@ func (a *client) setRunAccess(sandbox string) {
 
 func (a *client) setProjectAccess(id, value string) {
 	limit := a.projectLimit(id)
-	if limit == "" || (value != "" && value != "read-only" && value != limit) {
+	if limit == "" || (value != "" && (sandboxRank(value) < 0 || sandboxExceedsLimit(value, limit))) {
 		return
 	}
 	if a.prefs.ProjectAccess == nil {

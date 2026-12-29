@@ -98,7 +98,7 @@ func (d dialog) configure(ctx context.Context, s *desktop.Service) error {
 	if err != nil {
 		return err
 	}
-	sec.PhoneSandbox, err = d.access("手机最高权限", sec.PhoneSandbox, false, "")
+	sec.PhoneSandbox, err = d.access("手机最高权限", sec.PhoneSandbox, sec.AllowFullSandbox, "")
 	if err != nil {
 		return err
 	}

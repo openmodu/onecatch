@@ -189,7 +189,7 @@ func (p *settingsPage) settingsGroups(id string) []kit.SettingGroup {
 		}}}
 	case "security":
 		return []kit.SettingGroup{{Title: "授权", Items: []kit.SettingItem{
-			p.settingsChoice("phone-sandbox", "手机最高权限", func() string { return p.draft.Security.PhoneSandbox }, []string{"read-only", "workspace-write"}),
+			p.settingsChoice("phone-sandbox", "手机最高权限", func() string { return p.draft.Security.PhoneSandbox }, []string{"read-only", "workspace-write", "full"}),
 			p.settingsToggle("allow-full", "允许完全访问", func() bool { return p.draft.Security.AllowFullSandbox }),
 			p.settingsToggle("confirm-full", "每次完全访问运行都需确认", func() bool { return p.draft.Security.ConfirmFullSandboxEveryRun }),
 		}}, {Title: "诊断", Items: []kit.SettingItem{

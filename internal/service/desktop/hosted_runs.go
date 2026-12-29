@@ -12,8 +12,10 @@ import (
 	"time"
 
 	domainharnesses "github.com/openmodu/onecatch/internal/domain/harnesses"
+	domainsettings "github.com/openmodu/onecatch/internal/domain/settings"
 	domaintasks "github.com/openmodu/onecatch/internal/domain/tasks"
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
+	domainworkspaces "github.com/openmodu/onecatch/internal/domain/workspaces"
 	"github.com/openmodu/onecatch/internal/service/desktop/runstream"
 	"github.com/openmodu/onecatch/internal/service/worker"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
@@ -335,7 +337,7 @@ func (h *hostedRuns) DefaultRuntime(ctx context.Context) string {
 	return cfg.Execution.DefaultRuntime
 }
 
-// A phone may use a more restrictive project default, never full access.
+// ProjectSandbox resolves the highest sandbox a phone may use in this project.
 func (h *hostedRuns) ProjectSandbox(ctx context.Context, id string) (string, error) {
 	workspace, err := h.app.GetWorkspace(ctx, id)
 	if err != nil {
@@ -348,14 +350,33 @@ func (h *hostedRuns) ProjectSandbox(ctx context.Context, id string) (string, err
 	if err != nil {
 		return "", err
 	}
-	return phoneSandboxLimit(cfg.Security.PhoneSandbox, workspace.DefaultSandbox), nil
+	return workspacePhoneSandboxLimit(cfg, workspace), nil
 }
 
-func phoneSandboxLimit(phone, project string) string {
-	if phone == "read-only" || project == string(agentrun.SandboxReadOnly) {
-		return string(agentrun.SandboxReadOnly)
+func workspacePhoneSandboxLimit(cfg domainsettings.Settings, workspace domainworkspaces.Workspace) string {
+	phone := strings.TrimSpace(cfg.Security.PhoneSandbox)
+	if phone == "" {
+		if cfg.Security.AllowFullSandbox && cfg.Execution.DefaultSandbox == "full" {
+			phone = string(agentrun.SandboxFull)
+		} else {
+			phone = string(agentrun.SandboxWorkspaceWrite)
+		}
 	}
-	return string(agentrun.SandboxWorkspaceWrite)
+	if phone == string(agentrun.SandboxFull) && (!cfg.Security.AllowFullSandbox || workspace.RemoteFS != nil) {
+		phone = string(agentrun.SandboxWorkspaceWrite)
+	}
+	project := strings.TrimSpace(workspace.DefaultSandbox)
+	if workspace.InheritSandbox {
+		if cfg.Security.AllowFullSandbox && workspace.RemoteFS == nil {
+			project = string(agentrun.SandboxFull)
+		} else if project == "" {
+			project = string(agentrun.SandboxWorkspaceWrite)
+		}
+	}
+	if project == "" {
+		project = string(agentrun.SandboxWorkspaceWrite)
+	}
+	return capSandbox(phone, project)
 }
 
 func (h *hostedRuns) Start(ctx context.Context, input worker.SharedRunInput) (worker.SharedRun, error) {
@@ -371,7 +392,7 @@ func (h *hostedRuns) Start(ctx context.Context, input worker.SharedRunInput) (wo
 	if err := h.workspace(ctx, input.WorkspaceID); err != nil {
 		return worker.SharedRun{}, err
 	}
-	if input.Sandbox != "" && input.Sandbox != "read-only" && input.Sandbox != "workspace-write" {
+	if input.Sandbox != "" && input.Sandbox != "read-only" && input.Sandbox != "workspace-write" && input.Sandbox != "full" {
 		return worker.SharedRun{}, coded("phone_sandbox_invalid", "invalid permission for this task")
 	}
 	attachmentPaths, cleanup, err := h.stageUploadedImages(input.Images)
@@ -411,13 +432,16 @@ func (h *hostedRuns) Start(ctx context.Context, input worker.SharedRunInput) (wo
 		}
 		return h.Get(ctx, runID, worker.TranscriptWindow{})
 	}
-	sandbox, err := h.ProjectSandbox(ctx, input.WorkspaceID)
+	maximum, err := h.ProjectSandbox(ctx, input.WorkspaceID)
 	if err != nil {
 		return worker.SharedRun{}, err
 	}
-	// A phone may narrow the live host limit, never raise it.
-	if input.Sandbox == "read-only" {
-		sandbox = "read-only"
+	if input.Sandbox == "full" && maximum != "full" {
+		return worker.SharedRun{}, coded("phone_sandbox_exceeded", "所选权限高于电脑或项目上限")
+	}
+	sandbox := maximum
+	if input.Sandbox != "" {
+		sandbox = capSandbox(input.Sandbox, maximum)
 	}
 	input.WorktreeMode = strings.TrimSpace(input.WorktreeMode)
 	input.WorktreeID = strings.TrimSpace(input.WorktreeID)
@@ -447,7 +471,12 @@ func (h *hostedRuns) Start(ctx context.Context, input worker.SharedRunInput) (wo
 	if err != nil {
 		return worker.SharedRun{}, err
 	}
-	run, err := h.app.StartRun(ctx, task.ID)
+	var run domainworkflows.Run
+	if sandbox == "full" {
+		run, err = h.app.startRunAuthorized(ctx, task.ID)
+	} else {
+		run, err = h.app.StartRun(ctx, task.ID)
+	}
 	if err != nil {
 		return worker.SharedRun{}, err
 	}
@@ -571,7 +600,7 @@ func (h *hostedRuns) Rename(ctx context.Context, conversationID, title string) e
 
 func (h *hostedRuns) SetSandbox(ctx context.Context, conversationID, sandbox string) error {
 	sandbox = strings.TrimSpace(sandbox)
-	if sandbox != "read-only" && sandbox != "workspace-write" {
+	if sandbox != "read-only" && sandbox != "workspace-write" && sandbox != "full" {
 		return coded("phone_sandbox_invalid", "invalid permission for this task")
 	}
 	task, err := h.app.store.Repos.Tasks.GetTask(ctx, strings.TrimSpace(conversationID))
@@ -585,8 +614,8 @@ func (h *hostedRuns) SetSandbox(ctx context.Context, conversationID, sandbox str
 	if err != nil {
 		return err
 	}
-	if maximum == "read-only" && sandbox != "read-only" {
-		return coded("phone_sandbox_exceeded", "此项目在手机端限制为只读权限")
+	if capSandbox(sandbox, maximum) != sandbox {
+		return coded("phone_sandbox_exceeded", "所选权限高于电脑或项目上限")
 	}
 	_, err = h.app.UpdateTaskSandbox(ctx, task.ID, sandbox)
 	return err
@@ -762,8 +791,14 @@ func (h *hostedRuns) checkRunAccess(ctx context.Context, runID string, approving
 		return err
 	}
 	for _, step := range definition.Steps {
-		if step.Sandbox == "full" || maximum == "read-only" && (step.Sandbox != "read-only" || step.Kind == domainworkflows.StepCommand) {
-			return coded("phone_sandbox_exceeded", "此对话的权限高于手机或项目上限，请新建任务")
+		if step.Kind == domainworkflows.StepCommand {
+			if maximum == "read-only" {
+				return coded("phone_sandbox_exceeded", "此对话的权限高于手机或项目上限，请切换权限或新建任务")
+			}
+			continue
+		}
+		if step.Sandbox != "" && capSandbox(step.Sandbox, maximum) != step.Sandbox {
+			return coded("phone_sandbox_exceeded", "此对话的权限高于手机或项目上限，请切换权限或新建任务")
 		}
 	}
 	return nil

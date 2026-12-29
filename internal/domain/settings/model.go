@@ -193,7 +193,11 @@ func Normalize(input Settings) (Settings, error) {
 		input.Execution.InterruptGraceSeconds = defaults.Execution.InterruptGraceSeconds
 	}
 	if input.Security.PhoneSandbox == "" {
-		input.Security.PhoneSandbox = defaults.Security.PhoneSandbox
+		if input.Security.AllowFullSandbox && input.Execution.DefaultSandbox == "full" {
+			input.Security.PhoneSandbox = "full"
+		} else {
+			input.Security.PhoneSandbox = defaults.Security.PhoneSandbox
+		}
 	}
 	if input.Execution.DefaultRuntime == "" {
 		input.Execution.DefaultRuntime = defaults.Execution.DefaultRuntime
@@ -332,8 +336,8 @@ func Validate(input Settings) error {
 			return errors.New("unknown default runtime")
 		}
 	}
-	if input.Security.PhoneSandbox != "" && input.Security.PhoneSandbox != "read-only" && input.Security.PhoneSandbox != "workspace-write" {
-		return errors.New("phoneSandbox must be read-only or workspace-write")
+	if input.Security.PhoneSandbox != "" && input.Security.PhoneSandbox != "read-only" && input.Security.PhoneSandbox != "workspace-write" && input.Security.PhoneSandbox != "full" {
+		return errors.New("phoneSandbox must be read-only, workspace-write or full")
 	}
 	if e.DefaultSandbox != "read-only" && e.DefaultSandbox != "workspace-write" && e.DefaultSandbox != "full" {
 		return errors.New("defaultSandbox must be read-only, workspace-write or full")

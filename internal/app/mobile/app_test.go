@@ -633,7 +633,7 @@ func TestConversationAccessPickerShowsCurrentAndLimits(t *testing.T) {
 		page:     conversation,
 		expanded: map[string]bool{},
 		host: mobile.HostSnapshot{
-			Projects: []worker.WorkspaceMapping{{ID: "p1", Name: "OneCatch", PhoneSandbox: "workspace-write"}},
+			Projects: []worker.WorkspaceMapping{{ID: "p1", Name: "OneCatch", PhoneSandbox: "full"}},
 		},
 		run: mobile.RunView{
 			ID: "r1", ConversationID: "c1", WorkspaceID: "p1", Title: "iPad UI",
@@ -644,7 +644,7 @@ func TestConversationAccessPickerShowsCurrentAndLimits(t *testing.T) {
 	a.setMessages()
 	ui := windowtest.New(t, window.Options{Width: 390, Height: 820, Content: el.Root(a)})
 	ui.Click("会话权限")
-	ui.Want("当前会话为完全访问（仅电脑端可用），切换为下方权限后即可在手机继续对话。")
-	ui.Want("项目内可写")
 	ui.Want("只读")
+	ui.Want("项目内可写")
+	ui.Want("完全访问")
 }

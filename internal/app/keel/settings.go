@@ -274,7 +274,7 @@ func (p *settingsPage) choice(cx *el.Context, id, value string, values []string)
 		options = append(options, kit.SelectOption{Value: value, Label: label})
 	}
 	s.SetEntries(options...)
-	if id == "default-sandbox" {
+	if id == "default-sandbox" || id == "phone-sandbox" {
 		s.SetOptionDisabled("full", !p.draft.Security.AllowFullSandbox)
 	}
 	return s.Render(cx).(*el.DivEl).Bg(theme.Subtle).Rounded(8)

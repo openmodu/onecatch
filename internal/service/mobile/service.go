@@ -34,22 +34,22 @@ type WorkerStatus struct {
 }
 
 type StartRunInput struct {
-	Sandbox         string `json:"sandbox,omitempty"`
-	WorkerID        string `json:"workerId"`
-	WorkspaceID     string `json:"workspaceId"`
-	ConversationID  string `json:"conversationId,omitempty"`
+	Sandbox         string                 `json:"sandbox,omitempty"`
+	WorkerID        string                 `json:"workerId"`
+	WorkspaceID     string                 `json:"workspaceId"`
+	ConversationID  string                 `json:"conversationId,omitempty"`
 	Runtime         string                 `json:"runtime"`
 	Prompt          string                 `json:"prompt"`
 	Images          []worker.UploadedImage `json:"images,omitempty"`
 	Model           string                 `json:"model,omitempty"`
-	ReasoningEffort string `json:"reasoningEffort,omitempty"`
-	ServiceTier     string `json:"serviceTier,omitempty"`
-	WorktreeMode    string `json:"worktreeMode,omitempty"`
-	WorktreeID      string `json:"worktreeId,omitempty"`
-	Branch          string `json:"branch,omitempty"`
-	Provider        string `json:"provider,omitempty"`
-	ResumeSessionID string `json:"resumeSessionId,omitempty"`
-	TimeoutSeconds  int    `json:"timeoutSeconds,omitempty"`
+	ReasoningEffort string                 `json:"reasoningEffort,omitempty"`
+	ServiceTier     string                 `json:"serviceTier,omitempty"`
+	WorktreeMode    string                 `json:"worktreeMode,omitempty"`
+	WorktreeID      string                 `json:"worktreeId,omitempty"`
+	Branch          string                 `json:"branch,omitempty"`
+	Provider        string                 `json:"provider,omitempty"`
+	ResumeSessionID string                 `json:"resumeSessionId,omitempty"`
+	TimeoutSeconds  int                    `json:"timeoutSeconds,omitempty"`
 }
 
 type PermissionDecisionInput struct {
@@ -320,7 +320,7 @@ func (s *Service) StartRun(ctx context.Context, input StartRunInput) (RunView, e
 	}
 	// Older servers ignore unknown JSON fields. Never silently start a
 	// writable task when the phone explicitly requested read-only access.
-	if input.Sandbox != "" && (!sharedWorkspace || (ceiling != "read-only" && ceiling != "workspace-write")) {
+	if input.Sandbox != "" && (!sharedWorkspace || (ceiling != "read-only" && ceiling != "workspace-write" && ceiling != "full")) {
 		return RunView{}, worker.RemoteError{Code: "phone_sandbox_unsupported", Message: "host does not support project permissions"}
 	}
 	if sharedWorkspace {

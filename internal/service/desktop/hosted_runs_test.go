@@ -906,8 +906,10 @@ func TestConversationSandboxSwitchingAcrossDesktopAndPhone(t *testing.T) {
 	}
 	cfg.Security.AllowFullSandbox = true
 	cfg.Security.ConfirmFullSandboxEveryRun = false
+	cfg.Security.PhoneSandbox = "workspace-write"
 	cfg.Execution.DefaultSandbox = "full"
-	if _, err := app.UpdateAccessSettings(ctx, cfg.Execution, cfg.Security, cfg.Revision); err != nil {
+	cfg, err = app.UpdateAccessSettings(ctx, cfg.Execution, cfg.Security, cfg.Revision)
+	if err != nil {
 		t.Fatal(err)
 	}
 	workspace, err := app.AddWorkspace(ctx, AddWorkspaceInput{Path: t.TempDir()})
@@ -1010,5 +1012,28 @@ func TestConversationSandboxSwitchingAcrossDesktopAndPhone(t *testing.T) {
 	if _, err := phone.RefreshHost(ctx, "test-host"); err != nil {
 		t.Fatal(err)
 	}
+	awaitHostedStatus(t, phone, run.ID, "succeeded")
+
+	// When PhoneSandbox is raised to full, phone can switch directly to full and run full turns too.
+	cfg.Security.PhoneSandbox = "full"
+	if _, err := app.UpdateAccessSettings(ctx, cfg.Execution, cfg.Security, cfg.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if err := phone.SetConversationSandbox(ctx, task.ID, "read-only"); err != nil {
+		t.Fatalf("phone switch to read-only: %v", err)
+	}
+	if err := phone.SetConversationSandbox(ctx, task.ID, "full"); err != nil {
+		t.Fatalf("phone switch to full: %v", err)
+	}
+	if _, err := phone.StartRun(ctx, mobile.StartRunInput{
+		WorkerID: "test-host", WorkspaceID: workspace.ID, ConversationID: task.ID, Runtime: "modu", Prompt: "turn 4 phone full",
+	}); err != nil {
+		t.Fatalf("phone continuation under full sandbox: %v", err)
+	}
+	req4 := awaitHostedRequest(t, engine)
+	if req4.Sandbox != agentrun.SandboxFull || req4.ResumeSessionID != "session_fifo" {
+		t.Fatalf("turn 4 request = sandbox:%q session:%q, want full + session_fifo", req4.Sandbox, req4.ResumeSessionID)
+	}
+	engine.release <- struct{}{}
 	awaitHostedStatus(t, phone, run.ID, "succeeded")
 }

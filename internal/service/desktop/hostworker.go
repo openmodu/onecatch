@@ -240,7 +240,7 @@ func (a *Service) hostedWorkspaces(ctx context.Context) ([]worker.SharedWorkspac
 		}
 		mapping := worker.WorkspaceMapping{
 			ID: item.ID, Name: item.Name, Path: item.Path, Shared: true,
-			PhoneSandbox: phoneSandboxLimit(cfg.Security.PhoneSandbox, item.DefaultSandbox),
+			PhoneSandbox: workspacePhoneSandboxLimit(cfg, item),
 			CreatedAt:    item.CreatedAt, UpdatedAt: item.LastOpenedAt,
 		}
 		// A Remote FS project's files live on a third machine. The worker can

@@ -34,4 +34,14 @@ func TestProjectAccessPreferences(t *testing.T) {
 	if loadMobilePrefs(root).ProjectAccess["pc"]["p"] != "" || !a.projectReadOnly() {
 		t.Fatal("follow host failed")
 	}
+	a.host.Projects[0].PhoneSandbox = "workspace-write"
+	a.setProjectAccess("p", "full")
+	if a.projectAccess("p") != "" {
+		t.Fatal("full accepted above workspace-write ceiling")
+	}
+	a.host.Projects[0].PhoneSandbox = "full"
+	a.setProjectAccess("p", "full")
+	if a.projectAccess("p") != "full" {
+		t.Fatal("full selection failed when host allows full")
+	}
 }
