@@ -4,36 +4,37 @@ import (
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/theme"
+	accessui "github.com/openmodu/onecatch/internal/app/access"
 	uiassets "github.com/openmodu/onecatch/internal/app/keel/assets"
 )
 
-// newAccessSelect shares permission presentation while keeping each control's state independent.
+func accessEntries(remote bool) []kit.SelectOption {
+	var entries []kit.SelectOption
+	for _, opt := range accessui.Options() {
+		entries = append(entries, kit.SelectOption{
+			Value: opt.Value, Label: uiText(opt.Label), Disabled: remote && opt.Value == "full",
+		})
+	}
+	return entries
+}
+
 func newAccessSelect() *kit.SelectView {
-	selector := kit.Select("").Hint("工作区访问").Appearance(false).Size(32).MenuWidth(320).RowHeight(52)
-	selector.SetEntries(kit.SelectOption{Value: "read-only", Label: "只读访问"}, kit.SelectOption{Value: "workspace-write", Label: "工作区访问"}, kit.SelectOption{Value: "full", Label: "完全访问"})
+	selector := kit.Select("").Hint(uiText("会话权限")).Appearance(false).Size(32).MenuWidth(212).RowHeight(40)
+	selector.SetEntries(accessEntries(false)...)
 	selector.RenderItem(func(cx *el.Context, item kit.SelectItemContext) el.Element {
-		tint, secondary := theme.Text, theme.Muted
-		icon, description := "lock", "仅查看文件，不允许修改"
-		switch item.Option.Value {
-		case "inherit":
-			icon, description = "shield-check", uiText("随全局默认权限变化")
-		case "workspace-write":
-			icon, description = "shield-check", "允许修改当前工作区内的文件"
-		case "full":
-			icon, description = "shield-alert", "可访问互联网和电脑上的工作区外文件"
-			tint, secondary = accessWarningColor(), accessWarningColor()
+		opt := accessui.For(item.Option.Value)
+		tint := theme.Text
+		if item.Option.Disabled {
+			tint = theme.Muted
+			opt.Description = "远端执行暂不支持完全访问"
+		} else if opt.Value == "full" {
+			tint = accessWarningColor()
 		}
-		row := el.Div().Row().Items(el.Center).Gap(9)
-		if item.Option.Value == "full" {
-			background := tint
-			background.A = 24
-			row.Bg(background).Rounded(6).Px(6)
-		}
-		return row.Child(
-			uiassets.Lucide(cx, icon, 17, tint),
-			el.Div().Grow().W(el.Dp(0)).Gap(2).Child(
-				el.Text(item.Option.Label).TextColor(tint).MaxLines(1),
-				el.Text(description).TextSize(11).TextColor(secondary).MaxLines(1),
+		return el.Div().Row().Items(el.Center).Gap(6).Child(
+			uiassets.Lucide(cx, opt.Icon, 15, tint),
+			el.Div().Grow().W(el.Dp(0)).Gap(1).Child(
+				el.Text(item.Option.Label).TextSize(12.5).TextColor(tint).MaxLines(1),
+				el.Text(uiText(opt.Description)).TextSize(11).TextColor(theme.Muted).MaxLines(1),
 			),
 		)
 	}).RenderValue(func(cx *el.Context, entries []kit.SelectOption) el.Element {
@@ -43,16 +44,13 @@ func newAccessSelect() *kit.SelectView {
 }
 
 func accessValue(cx *el.Context, value, label string) el.Element {
-	tint, icon := theme.Text, "shield-check"
+	tint, opt := theme.Text, accessui.For(value)
 	row := el.Div().Row().Items(el.Center).Gap(5).H(el.Dp(24))
-	if value == "read-only" {
-		icon = "lock"
-	}
 	if value == "full" {
-		tint, icon = accessWarningColor(), "shield-alert"
+		tint = accessWarningColor()
 		background := tint
 		background.A = 24
 		row.Bg(background).Rounded(14).Px(8)
 	}
-	return row.Child(uiassets.Lucide(cx, icon, 16, tint), el.Text(label).TextColor(tint).MaxLines(1))
+	return row.Child(uiassets.Lucide(cx, opt.Icon, 16, tint), el.Text(label).TextColor(tint).MaxLines(1))
 }

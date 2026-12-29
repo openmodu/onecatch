@@ -145,7 +145,12 @@ func (p *settingsPage) resetSettings() {
 		ctx := p.workerContext()
 		p.settingsAction("reset", func() (func(), error) {
 			value, err := p.app.backend.service.ResetSettingsSection(ctx, section, revision)
-			return func() { p.app.settings = value; p.discardSettings(); p.status = "已恢复默认值"; p.app.refresh() }, err
+			return func() {
+				p.app.applySessionDefaults(value)
+				p.discardSettings()
+				p.status = "已恢复默认值"
+				p.app.refresh()
+			}, err
 		})
 	})
 }

@@ -19,6 +19,7 @@ import (
 // SharedRun is a projection of the host's durable task record. Clients cache
 // it for offline viewing; only the host owns execution and history.
 type SharedRun struct {
+	RemoteWorker    bool                       `json:"remoteWorker,omitempty"`
 	CanSteer        bool                       `json:"canSteer,omitempty"`
 	Attachments     []domaintasks.Attachment   `json:"attachments,omitempty"`
 	ID              string                     `json:"id"`
@@ -96,16 +97,17 @@ type SharedRunInput struct {
 // levels, worktrees, and git branches for a project + runtime pair so mobile
 // can offer the same composer pickers as desktop.
 type ComposeOptions struct {
-	Runtime       string                       `json:"runtime,omitempty"`
-	DefaultModel  string                       `json:"defaultModel,omitempty"`
-	DefaultEffort string                       `json:"defaultEffort,omitempty"`
-	Models        []agentrun.HarnessModel      `json:"models,omitempty"`
-	Efforts       []string                     `json:"efforts,omitempty"`
-	AutoWorktree  bool                         `json:"autoWorktree,omitempty"`
-	IsGitRepo     bool                         `json:"isGitRepo,omitempty"`
-	CurrentBranch string                       `json:"currentBranch,omitempty"`
-	Worktrees     []domainworkspaces.Worktree  `json:"worktrees,omitempty"`
-	Branches      []domainworkspaces.GitBranch `json:"branches,omitempty"`
+	DefaultSandbox string                       `json:"defaultSandbox,omitempty"`
+	Runtime        string                       `json:"runtime,omitempty"`
+	DefaultModel   string                       `json:"defaultModel,omitempty"`
+	DefaultEffort  string                       `json:"defaultEffort,omitempty"`
+	Models         []agentrun.HarnessModel      `json:"models,omitempty"`
+	Efforts        []string                     `json:"efforts,omitempty"`
+	AutoWorktree   bool                         `json:"autoWorktree,omitempty"`
+	IsGitRepo      bool                         `json:"isGitRepo,omitempty"`
+	CurrentBranch  string                       `json:"currentBranch,omitempty"`
+	Worktrees      []domainworkspaces.Worktree  `json:"worktrees,omitempty"`
+	Branches       []domainworkspaces.GitBranch `json:"branches,omitempty"`
 }
 
 // SharedComposeProvider is an optional extension implemented by hosts that can
@@ -215,7 +217,7 @@ type ConversationSandbox struct {
 }
 
 // SharedSandboxUpdater is an optional extension implemented by hosts that let
-// mobile clients change a stopped conversation's sandbox within phone limits.
+// mobile clients change a stopped conversation's sandbox.
 type SharedSandboxUpdater interface {
 	SetSandbox(ctx context.Context, conversationID, sandbox string) error
 }

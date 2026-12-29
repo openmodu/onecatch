@@ -10,6 +10,7 @@ import (
 	"time"
 
 	domainharnesses "github.com/openmodu/onecatch/internal/domain/harnesses"
+	access "github.com/openmodu/onecatch/internal/domain/sandbox"
 )
 
 const CurrentSchemaVersion = 2
@@ -71,11 +72,8 @@ type ExecutionSettings struct {
 }
 
 type SecuritySettings struct {
-	PhoneSandbox                string `json:"phoneSandbox"`
-	AllowFullSandbox            bool   `json:"allowFullSandbox"`
-	ConfirmFullSandboxEveryRun  bool   `json:"confirmFullSandboxEveryRun"`
-	DiagnosticsIncludePrompt    bool   `json:"diagnosticsIncludePrompt"`
-	DiagnosticsIncludeRawEvents bool   `json:"diagnosticsIncludeRawEvents"`
+	DiagnosticsIncludePrompt    bool `json:"diagnosticsIncludePrompt"`
+	DiagnosticsIncludeRawEvents bool `json:"diagnosticsIncludeRawEvents"`
 }
 
 type StorageSettings struct {
@@ -123,7 +121,7 @@ func Defaults() Settings {
 			MaxReworkRounds: 3, MaxConsecutiveFailures: 3, StepTimeoutSeconds: 1800,
 			MaxConcurrency: 4, InterruptGraceSeconds: 10, DefaultSandbox: "workspace-write", DefaultRuntime: "codex",
 		},
-		Security: SecuritySettings{ConfirmFullSandboxEveryRun: true, PhoneSandbox: "workspace-write"},
+		Security: SecuritySettings{},
 		Storage: StorageSettings{
 			CompletedRunRetentionDays: 0, LogLevel: "info", LogMaxSizeMB: 20, LogMaxBackups: 5, LogMaxAgeDays: 14,
 		},
@@ -191,13 +189,6 @@ func Normalize(input Settings) (Settings, error) {
 	}
 	if input.Execution.InterruptGraceSeconds == 0 {
 		input.Execution.InterruptGraceSeconds = defaults.Execution.InterruptGraceSeconds
-	}
-	if input.Security.PhoneSandbox == "" {
-		if input.Security.AllowFullSandbox && input.Execution.DefaultSandbox == "full" {
-			input.Security.PhoneSandbox = "full"
-		} else {
-			input.Security.PhoneSandbox = defaults.Security.PhoneSandbox
-		}
 	}
 	if input.Execution.DefaultRuntime == "" {
 		input.Execution.DefaultRuntime = defaults.Execution.DefaultRuntime
@@ -336,10 +327,7 @@ func Validate(input Settings) error {
 			return errors.New("unknown default runtime")
 		}
 	}
-	if input.Security.PhoneSandbox != "" && input.Security.PhoneSandbox != "read-only" && input.Security.PhoneSandbox != "workspace-write" && input.Security.PhoneSandbox != "full" {
-		return errors.New("phoneSandbox must be read-only, workspace-write or full")
-	}
-	if e.DefaultSandbox != "read-only" && e.DefaultSandbox != "workspace-write" && e.DefaultSandbox != "full" {
+	if !access.Valid(e.DefaultSandbox) {
 		return errors.New("defaultSandbox must be read-only, workspace-write or full")
 	}
 	if input.Storage.CompletedRunRetentionDays != 0 && input.Storage.CompletedRunRetentionDays != 30 && input.Storage.CompletedRunRetentionDays != 90 && input.Storage.CompletedRunRetentionDays != 180 {
@@ -358,16 +346,6 @@ func Validate(input Settings) error {
 		return errors.New("logMaxAgeDays must be between 1 and 365")
 	}
 	return nil
-}
-
-// ProjectSandbox resolves inheritance without granting full access when it
-// is disabled globally or unsupported by a remote filesystem.
-func (s Settings) ProjectSandbox(remote bool) string {
-	value := s.Execution.DefaultSandbox
-	if value == "" || value == "full" && (remote || !s.Security.AllowFullSandbox) {
-		return "workspace-write"
-	}
-	return value
 }
 
 // HarnessEnabled is the durable user choice for whether a harness may be used

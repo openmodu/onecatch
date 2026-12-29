@@ -35,7 +35,11 @@ func TestDirectConversationPersistsWorkerAndResumesRemoteSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	settings.Experimental.RemoteWorkersEnabled = true
-	if _, err := app.UpdateExperimentalSettings(ctx, settings.Experimental, settings.Revision); err != nil {
+	settings, err = app.UpdateExperimentalSettings(ctx, settings.Experimental, settings.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.UpdateAccessSettings(ctx, "full", settings.Security, settings.Revision); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := app.workers.Save(ctx, worker.Input{ID: "sandbox-test", Name: "Sandbox", Provider: worker.ProviderVolcengineSandbox, BaseURL: "https://example.volceapi.com/?faasInstanceName=test", Token: "test-token", Enabled: true}); err != nil {
@@ -57,6 +61,12 @@ func TestDirectConversationPersistsWorkerAndResumesRemoteSession(t *testing.T) {
 	resolved, resolution, err := app.resolveRunSettings(ctx, task.ID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if task.Sandbox != "workspace-write" || resolved.Steps[0].Sandbox != task.Sandbox {
+		t.Fatalf("remote default = %q, resolved %q", task.Sandbox, resolved.Steps[0].Sandbox)
+	}
+	if _, err := app.UpdateTaskSandbox(ctx, task.ID, "full"); errorCode(err) != "worker_full_sandbox_unsupported" {
+		t.Fatalf("switch to full access on worker = %v", err)
 	}
 	if resolved.Steps[0].WorkerID != input.WorkerID {
 		t.Fatalf("worker not resolved: %+v", resolved.Steps)
@@ -100,6 +110,7 @@ func TestDirectConversationPersistsWorkerAndResumesRemoteSession(t *testing.T) {
 		mutate func(*CreateTaskInput)
 		code   string
 	}{
+		{"full access", func(i *CreateTaskInput) { i.Sandbox = "full" }, "worker_full_sandbox_unsupported"},
 		{"missing", func(i *CreateTaskInput) { i.WorkerID = "missing" }, "worker_not_found"},
 		{"harness", func(i *CreateTaskInput) { i.Harness = "claude" }, "sandbox_codex_required"},
 		{"worktree", func(i *CreateTaskInput) { i.WorktreeMode = "new" }, "worktree_local_only"},
@@ -121,7 +132,7 @@ func TestDirectConversationPersistsWorkerAndResumesRemoteSession(t *testing.T) {
 	if _, err := app.CreateTask(ctx, input); errorCode(err) != "experimental_remote_workers_disabled" {
 		t.Fatalf("disabled error = %v", err)
 	}
-	if _, err := app.PreviewRun(ctx, task.ID); errorCode(err) != "experimental_remote_workers_disabled" {
-		t.Fatalf("disabled preview = %v", err)
+	if _, err := app.StartRun(ctx, task.ID); errorCode(err) != "experimental_remote_workers_disabled" {
+		t.Fatalf("disabled start = %v", err)
 	}
 }

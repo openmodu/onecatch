@@ -341,13 +341,8 @@ func (a *client) renderRunMenu(cx *el.Context) el.Element {
 			a.runMenu.mode = runMenuRename
 			a.runMenu.titleDraft = title(r)
 		}))
-		accessIcon, accessFg := "shield-check", ui.ink
-		if r.Sandbox == "read-only" {
-			accessIcon = "lock"
-		} else if r.Sandbox == "full" {
-			accessIcon, accessFg = "shield-alert", ui.warning
-		}
-		actions.Child(menuRow(accessIcon, "会话权限", accessFg, runSandboxLabel(r.Sandbox), a.busy || r.Status == "running", func() {
+		accessIcon, accessFg, _ := sandboxVisual(r.Sandbox)
+		actions.Child(menuRow(accessIcon, "会话权限", accessFg, runSandboxLabel(r.Sandbox), a.busy || r.Status == "running" || r.Status == "cancelled", func() {
 			a.closeRunMenu()
 			a.openRunAccess(r)
 		}))
@@ -1144,28 +1139,22 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 					assets.Lucide(cx, chevron, 15, ui.faint),
 				)
 		}
-		if a.hasProject(g.id) {
-			if wide {
-				compactBtn := func(iconName, btnLabel string, fn func()) el.Element {
-					return row().W(el.Dp(26)).H(el.Dp(26)).NoShrink().Rounded(7).Justify(el.Center).
-						Name(btnLabel).
-						Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
-						OnClick(fn).
-						Child(assets.Lucide(cx, iconName, 14, ui.muted))
-				}
-				section.Child(row().Gap(2).Child(
-					header.Grow().W(el.Dp(0)),
-					compactBtn("plus", "在 "+g.name+" 新建任务", func() {
-						if !a.busy {
-							a.openCompose(g.id)
-						}
-					}),
-					compactBtn("settings-2", "项目权限 "+g.name, func() { a.openProjectAccess(g.id) }),
-				))
-			} else {
-				section.Child(row().Gap(4).Child(header.Grow().W(el.Dp(0)),
-					subtleIconButton(cx, "settings-2", "项目权限 "+g.name, func() { a.openProjectAccess(g.id) })))
+		if a.hasProject(g.id) && wide {
+			compactBtn := func(iconName, btnLabel string, fn func()) el.Element {
+				return row().W(el.Dp(26)).H(el.Dp(26)).NoShrink().Rounded(7).Justify(el.Center).
+					Name(btnLabel).
+					Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
+					OnClick(fn).
+					Child(assets.Lucide(cx, iconName, 14, ui.faint))
 			}
+			section.Child(row().Gap(2).Child(
+				header.Grow().W(el.Dp(0)),
+				compactBtn("plus", "在 "+g.name+" 新建任务", func() {
+					if !a.busy {
+						a.openCompose(g.id)
+					}
+				}),
+			))
 		} else {
 			section.Child(header)
 		}

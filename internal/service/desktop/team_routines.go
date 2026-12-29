@@ -78,7 +78,7 @@ func (a *Service) generateRoutines(ctx context.Context) error {
 		if task.Proposed {
 			j.Status = "proposed"
 		}
-		if task.Readonly {
+		if task.Readonly || (task.WorkspaceID != "" && settings.Execution.DefaultSandbox == "read-only") {
 			j.Sandbox = "read-only"
 		}
 		j.RoutineAgent = task.Agent

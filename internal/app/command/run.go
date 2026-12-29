@@ -76,7 +76,7 @@ func Run() bool {
 		worker.Run()
 	case "--help", "-h":
 		attachConsole()
-		fmt.Fprintln(os.Stdout, "Usage: onecatch [config | project | serve | worker | team-daemon | team-doctor] [options]\n\nonecatch config          Configure permissions and default Agent\nonecatch project --help  Add, edit, list or remove projects\nonecatch serve --help    Phone access\nonecatch worker --help   Remote execution")
+		fmt.Fprintln(os.Stdout, "Usage: onecatch [config | project | serve | worker | team-daemon | team-doctor] [options]\n\nonecatch config          Configure permissions and default Agent\nonecatch project --help  Add, list or remove projects\nonecatch serve --help    Phone access\nonecatch worker --help   Remote execution")
 	default:
 		return false
 	}

@@ -45,7 +45,7 @@ func TestRenderPreview(t *testing.T) {
 	defer a.cancel()
 	defer b.close()
 	a.logo = kit.Image(icon, "OneCatch").Size(22, 22).Rounded(5)
-	a.workspaces = []domainworkspaces.Workspace{{ID: "project", Name: "Onecatch", Path: "~/Code/onecatch", DefaultSandbox: "workspace-write"}}
+	a.workspaces = []domainworkspaces.Workspace{{ID: "project", Name: "Onecatch", Path: "~/Code/onecatch"}}
 	a.workspaceID = "project"
 	a.captionGit = &domainworkspaces.GitSnapshot{IsRepo: true, Branch: "main", Head: "a81c79e"}
 	a.ui.Expanded["project"] = true

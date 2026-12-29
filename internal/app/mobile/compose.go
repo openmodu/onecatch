@@ -3,13 +3,16 @@ package mobile
 import (
 	"cmp"
 	"fmt"
+	"image/color"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/dyike/keel/ui/el"
+	accessui "github.com/openmodu/onecatch/internal/app/access"
 	"github.com/openmodu/onecatch/internal/app/keel/assets"
 	"github.com/openmodu/onecatch/internal/domain/harnesses"
+	access "github.com/openmodu/onecatch/internal/domain/sandbox"
 )
 
 func effortDisplayLabel(value string) string {
@@ -136,7 +139,7 @@ func (a *client) composeWorktreeDisplay() string {
 		if a.worktreeBranch != "" {
 			return "分支 · " + a.worktreeBranch
 		}
-		if a.composeOpts.AutoWorktree && !a.projectReadOnly() {
+		if a.composeOpts.AutoWorktree && !a.composeReadOnly() {
 			return "跟随项目（新建 Worktree）"
 		}
 		if a.composeOpts.CurrentBranch != "" {
@@ -208,6 +211,10 @@ func composeInlinePill(cx *el.Context, name, value string, leading el.Element, a
 	return pill
 }
 
+func (a *client) composeAccessIcon() (string, color.NRGBA, color.NRGBA) {
+	return sandboxVisual(a.effectiveComposeSandbox())
+}
+
 func (a *client) renderCompose(cx *el.Context, root *el.DivEl) {
 	vw, vh := a.usableSize(cx)
 	wide := a.usesWorkspaceShell(vw)
@@ -253,6 +260,10 @@ func (a *client) renderCompose(cx *el.Context, root *el.DivEl) {
 		el.Text(a.composeWorktreeDisplay()).TextSize(microSize).TextColor(ui.muted).MaxLines(1),
 	)
 
+	accessIcon, accessClr, _ := a.composeAccessIcon()
+	if accessClr == ui.muted {
+		accessClr = ui.accentInk
+	}
 	// Main structured dropdown configuration card.
 	configCard := el.Div().Rounded(16).Bg(ui.surface).Border(1, ui.seam).Hidden(compactIME)
 	configCard.Child(
@@ -265,9 +276,9 @@ func (a *client) renderCompose(cx *el.Context, root *el.DivEl) {
 			},
 		),
 		rule(),
-		composeDropdownRow(cx, "设置项目权限", "项目权限", a.accessDisplay(a.project),
-			assets.Lucide(cx, "settings-2", 14, ui.accentInk),
-			func() { a.openProjectAccess(a.project) }),
+		composeDropdownRow(cx, "选择会话权限", "会话权限", runSandboxLabel(a.effectiveComposeSandbox()),
+			assets.Lucide(cx, accessIcon, 14, accessClr),
+			func() { a.openComposeAccess() }),
 		rule(),
 		composeDropdownRow(cx, "选择 Agent", "Agent", cmp.Or(agentName(a.harness), "请选择"),
 			runtimeMark(cx, a.harness, 15),
@@ -394,13 +405,10 @@ func (a *client) renderTabletCompose(cx *el.Context, root *el.DivEl, vh float32,
 				a.composePicker = composePickerProject
 			}
 		}).Bg(ui.surface)
-	accessIconClr := ui.muted
-	if a.projectReadOnly() {
-		accessIconClr = ui.warning
-	}
-	accessBtn := composeInlinePill(cx, "设置项目权限", a.accessDisplay(a.project),
-		assets.Lucide(cx, "settings-2", 13, accessIconClr), a.projectReadOnly(),
-		func() { a.openProjectAccess(a.project) })
+	accessIcon, accessClr, _ := a.composeAccessIcon()
+	accessBtn := composeInlinePill(cx, "会话权限", runSandboxLabel(a.effectiveComposeSandbox()),
+		assets.Lucide(cx, accessIcon, 13, accessClr), a.effectiveComposeSandbox() == "full",
+		a.openComposeAccess)
 
 	headerCenter := row().Grow().W(el.Dp(0)).Gap(8).Child(projectBtn, accessBtn)
 	root.Child(tabletDetailHeader(a.sidebarToggleButton(cx), headerCenter, nil))
@@ -606,73 +614,39 @@ func (a *client) renderComposePickerSheet(cx *el.Context) el.Element {
 	}
 	scrollList := el.Div().ScrollY().MaxH(el.Dp(listMaxH)).Gap(4)
 
-	switch a.composePicker {
-	case composePickerAccess:
-		id := a.accessProject
-		limit, choice := a.projectLimit(id), a.projectAccess(id)
-		sheet.Child(row().Child(el.Text("项目权限").Bold().TextSize(navTitleSize).TextColor(ui.ink).Grow(),
-			subtleIconButton(cx, "x", "关闭", func() { a.composePicker = composePickerNone })))
-		scrollList.Child(el.Text(a.projectName(id)).Bold().TextSize(subSize).MaxLines(1),
-			note("仅影响本机在此项目中新建的任务。已有会话和电脑端设置不变。"))
-		if limit == "" {
-			scrollList.Child(note("暂时无法读取权限上限。请检查连接并更新电脑端，再刷新项目列表。"))
-		} else {
-			scrollList.Child(note("电脑允许的最高权限 · " + accessLabel(limit)))
-			for _, item := range []struct{ value, title, desc, icon string }{
-				{"", "跟随电脑", "使用电脑允许的最高权限", "settings-2"},
-				{"read-only", "只读", "仅查看文件，不允许修改", "lock"},
-				{"workspace-write", "项目内可写", "允许修改当前工作区内的文件", "shield-check"},
-				{"full", "完全访问", "可访问互联网和电脑上的工作区外文件", "shield-alert"},
-			} {
-				disabled := item.value != "" && sandboxExceedsLimit(item.value, limit)
-				desc := item.desc
-				if disabled {
-					desc = "电脑端限制最高权限为" + accessLabel(limit)
-				}
-				iconColor := ui.muted
-				if item.value == "full" && !disabled {
-					iconColor = ui.warning
-				}
-				val := item.value
-				scrollList.Child(optionRow(item.title, item.title, desc, assets.Lucide(cx, item.icon, 14, iconColor), choice == val, disabled, func() { a.setProjectAccess(id, val) }))
-			}
-		}
-		sheet.Child(scrollList)
-	case composePickerRunAccess:
-		r := a.accessRun
-		limit := a.projectLimit(r.WorkspaceID)
-		current := r.Sandbox
-		if current == "" {
-			current = "workspace-write"
-		}
-		running := r.Status == "running"
+	renderSandboxOptions := func(current string, remote, running bool, onSelect func(string)) {
 		sheet.Child(row().Child(el.Text("会话权限").Bold().TextSize(navTitleSize).TextColor(ui.ink).Grow(),
 			subtleIconButton(cx, "x", "关闭", func() { a.composePicker = composePickerNone })))
 		if running {
 			scrollList.Child(note("当前轮次正在运行，请等待完成或中断后再切换。"))
-		} else if limit != "" && sandboxExceedsLimit(current, limit) {
-			scrollList.Child(note("当前权限高于电脑端上限（" + accessLabel(limit) + "），请在电脑端放开或切换为下方权限。"))
 		}
-		for _, item := range []struct{ value, title, desc, icon string }{
-			{"read-only", "只读", "仅查看文件，不允许修改", "lock"},
-			{"workspace-write", "项目内可写", "允许修改当前工作区内的文件", "shield-check"},
-			{"full", "完全访问", "可访问互联网和电脑上的工作区外文件", "shield-alert"},
-		} {
-			disabled := running || (limit != "" && sandboxExceedsLimit(item.value, limit))
-			desc := item.desc
-			if !running && limit != "" && sandboxExceedsLimit(item.value, limit) {
-				desc = "电脑端限制最高权限为" + accessLabel(limit)
+		for _, item := range accessui.Options() {
+			disabled := running || (remote && item.Value == "full")
+			desc := item.Description
+			if !running && remote && item.Value == "full" {
+				desc = "远端执行暂不支持完全访问"
 			}
 			iconColor := ui.muted
-			if item.value == "full" && !disabled {
+			if item.Value == "full" && !disabled {
 				iconColor = ui.warning
 			}
-			val := item.value
-			scrollList.Child(optionRow(item.title, item.title, desc, assets.Lucide(cx, item.icon, 14, iconColor), current == val, disabled, func() {
-				a.setRunAccess(val)
+			scrollList.Child(optionRow(item.Label, item.Label, desc, assets.Lucide(cx, item.Icon, 14, iconColor), current == item.Value, disabled, func() {
+				onSelect(item.Value)
 			}))
 		}
 		sheet.Child(scrollList)
+	}
+
+	switch a.composePicker {
+	case composePickerAccess:
+		renderSandboxOptions(a.effectiveComposeSandbox(), a.isRemoteProject(a.project), false, a.setComposeSandbox)
+	case composePickerRunAccess:
+		r := a.accessRun
+		current := r.Sandbox
+		if !access.Valid(current) {
+			current = "workspace-write"
+		}
+		renderSandboxOptions(current, r.RemoteWorker || a.isRemoteProject(r.WorkspaceID), r.Status == "running", a.setRunAccess)
 	case composePickerProject:
 		sheet.Child(
 			row().Child(
@@ -806,7 +780,7 @@ func (a *client) renderComposePickerSheet(cx *el.Context) el.Element {
 			),
 		)
 		defDesc := "在项目的当前工作目录中执行"
-		if a.composeOpts.AutoWorktree && !a.projectReadOnly() {
+		if a.composeOpts.AutoWorktree && !a.composeReadOnly() {
 			defDesc = "每个新任务自动创建独立 Worktree"
 		}
 		scrollList.Child(
@@ -818,7 +792,7 @@ func (a *client) renderComposePickerSheet(cx *el.Context) el.Element {
 				}),
 			optionRow("新建 Worktree", "新建 Worktree", "从当前分支创建独立工作目录，互不干扰",
 				assets.Lucide(cx, "git-fork", 14, ui.accentInk),
-				a.worktreeMode == "new", a.projectReadOnly(), func() {
+				a.worktreeMode == "new", a.composeReadOnly(), func() {
 					a.worktreeMode, a.worktreeID, a.worktreeBranch = "new", "", ""
 					a.composePicker = composePickerNone
 				}),
@@ -850,7 +824,7 @@ func (a *client) renderComposePickerSheet(cx *el.Context) el.Element {
 					}))
 			}
 		}
-		if len(a.composeOpts.Branches) > 0 && !a.projectReadOnly() {
+		if len(a.composeOpts.Branches) > 0 && !a.composeReadOnly() {
 			scrollList.Child(el.Div().Pt(6).Pb(2).Px(4).Child(sectionLabel("Git 分支")))
 			for _, br := range a.composeOpts.Branches {
 				br := br

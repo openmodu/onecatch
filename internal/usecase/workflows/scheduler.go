@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	access "github.com/openmodu/onecatch/internal/domain/sandbox"
 	domaintasks "github.com/openmodu/onecatch/internal/domain/tasks"
 	domainteam "github.com/openmodu/onecatch/internal/domain/team"
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
@@ -415,6 +416,16 @@ const protocolFailure = "the reply did not end with a valid verdict JSON object"
 
 // executeStep runs one attempt of step and turns its result into a verdict.
 func (s *Usecase) executeStep(ctx context.Context, task domaintasks.Task, workspace domainworkspaces.Workspace, definition domainworkflows.Definition, run domainworkflows.Run, step domainworkflows.Step) stepResult {
+	// Shell commands run outside the Agent sandbox. Pause before launching
+	// one so a read-only session can be resumed with a different choice.
+	if step.Kind == domainworkflows.StepCommand {
+		if task.Sandbox == "read-only" {
+			return stepResult{step: step, pause: "task_read_only", err: errors.New("只读会话无法执行本地命令步骤，请切换会话权限后继续")}
+		}
+	} else {
+		remote := workspace.RemoteFS != nil || (step.WorkerID != "" && step.WorkerID != "local")
+		step.Sandbox = access.Limit(access.Resolve(step.Sandbox, task.Sandbox, remote), task.Sandbox)
+	}
 	attempt := run.Nodes[step.ID].Attempt
 	resumeSessionID := run.Sessions[step.ID]
 	previousContextTokens := 0
@@ -488,11 +499,7 @@ func (s *Usecase) executeStep(ctx context.Context, task domaintasks.Task, worksp
 			effort = resolvedReasoningEffort(run, step.Runtime)
 		}
 		isTeam := domainteam.IsTeamWorkflow(definition.ID)
-		maximum := workspace.DefaultSandbox
-		if workspace.InheritSandbox && step.Sandbox != "" {
-			maximum = step.Sandbox
-		}
-		sandbox := allowedSandbox(step.Sandbox, maximum)
+		sandbox := agentrun.Sandbox(step.Sandbox)
 		var disallowed []string
 		if isTeam && sandbox != agentrun.SandboxReadOnly {
 			disallowed = domainteam.DisallowedTools(run.GateOverride, run.ExtraGates)

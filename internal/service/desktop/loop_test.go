@@ -68,7 +68,7 @@ func TestComposerLoopChoiceAppliesBeforeDispatchWithoutChangingDefault(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
-			run, err := service.StartRunLoopConfirmed(ctx, task.ID, "", enabled)
+			run, err := service.StartRunLoop(ctx, task.ID, enabled)
 			if err != nil || run.LoopEnabled != enabled {
 				t.Fatalf("startup choice: %+v %v", run, err)
 			}

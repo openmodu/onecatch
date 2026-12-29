@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/openmodu/onecatch/internal/domain/githubwait"
+	access "github.com/openmodu/onecatch/internal/domain/sandbox"
 	domain "github.com/openmodu/onecatch/internal/domain/team"
 	repoteam "github.com/openmodu/onecatch/internal/repo/team"
 	"github.com/openmodu/onecatch/internal/service/nooproutines"
@@ -29,7 +30,6 @@ func (e teamExecutor) Run(ctx context.Context, req agentrun.Request, sink agentr
 	if err != nil {
 		return agentrun.Result{}, err
 	}
-	maximum := "workspace-write"
 	if s.WorkspaceID == routineWorkspace {
 		if s.Path != e.app.routines.Data() {
 			return agentrun.Result{}, errors.New("例行任务目录已变化")
@@ -39,7 +39,6 @@ func (e teamExecutor) Run(ctx context.Context, req agentrun.Request, sink agentr
 		if err != nil || w.RemoteFS != nil || w.Path != s.Path || !routineDirectoryExists(w.Path) {
 			return agentrun.Result{}, errors.New("团队项目不可用或路径已变化")
 		}
-		maximum = w.DefaultSandbox
 	}
 	settings, err := e.app.settings.Get(ctx)
 	if err != nil {
@@ -48,7 +47,7 @@ func (e teamExecutor) Run(ctx context.Context, req agentrun.Request, sink agentr
 	if !settings.HarnessEnabled(s.Harness) {
 		return agentrun.Result{}, fmt.Errorf("Agent %q 已停用", s.Harness)
 	}
-	req.Sandbox = agentrun.Sandbox(resolveSandbox(string(req.Sandbox), "", maximum))
+	req.Sandbox = agentrun.Sandbox(access.Limit(string(req.Sandbox), "workspace-write"))
 	if s.ConfigurationTask == "" {
 		return e.app.runtimes.Run(ctx, req, sink)
 	}
@@ -109,7 +108,6 @@ func (e teamExecutor) prepare(ctx context.Context, j domain.Job, repair bool) (s
 	if err != nil {
 		return "", err
 	}
-	j.Sandbox = resolveSandbox(j.Sandbox, "", w.DefaultSandbox)
 	return e.app.teamQueue.Prepare(j, w.Path, repair)
 }
 

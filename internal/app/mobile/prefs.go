@@ -11,7 +11,6 @@ import (
 const mobilePrefsFilename = "mobile-prefs.json"
 
 type mobilePrefs struct {
-	ProjectAccess     map[string]map[string]string `json:"projectAccess,omitempty"`
 	ProjectNames      map[string]map[string]string `json:"projectNames,omitempty"`
 	Theme             string                       `json:"theme,omitempty"` // "", "dark", "light"
 	LastDeviceID      string                       `json:"lastDeviceId,omitempty"`
@@ -61,11 +60,10 @@ func (a *client) savePrefs() error {
 		return nil
 	}
 	p := mobilePrefs{
-		ProjectAccess: a.prefs.ProjectAccess,
-		ProjectNames:  a.prefs.ProjectNames,
-		Theme:         a.prefs.Theme,
-		LastDeviceID:  a.prefs.LastDeviceID,
-		LastHarness:   a.prefs.LastHarness,
+		ProjectNames: a.prefs.ProjectNames,
+		Theme:        a.prefs.Theme,
+		LastDeviceID: a.prefs.LastDeviceID,
+		LastHarness:  a.prefs.LastHarness,
 	}
 	if len(a.collapsedProjects) > 0 {
 		collapsed := make(map[string]bool)

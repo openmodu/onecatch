@@ -39,6 +39,16 @@ func decodeCompatibleSettings(raw json.RawMessage) (domainsettings.Settings, err
 	}
 	var value domainsettings.Settings
 	err = json.Unmarshal(filtered, &value)
+	// An old, disabled full-access preference was effectively workspace-write.
+	// Do not grant broader access just because the old switch is gone.
+	if err == nil && value.Execution.DefaultSandbox == "full" {
+		var legacy struct {
+			AllowFull *bool `json:"allowFullSandbox"`
+		}
+		if json.Unmarshal(object["security"], &legacy) == nil && legacy.AllowFull != nil && !*legacy.AllowFull {
+			value.Execution.DefaultSandbox = "workspace-write"
+		}
+	}
 	return value, err
 }
 
@@ -60,6 +70,11 @@ func mergeKnownFields(original, fresh json.RawMessage, typ reflect.Type) (json.R
 	}
 	if json.Unmarshal(original, &oldObject) != nil || oldObject == nil {
 		oldObject = map[string]json.RawMessage{}
+	}
+	if typ == reflect.TypeOf(domainsettings.SecuritySettings{}) {
+		delete(oldObject, "phoneSandbox")
+		delete(oldObject, "allowFullSandbox")
+		delete(oldObject, "confirmFullSandboxEveryRun")
 	}
 	for i := 0; i < typ.NumField(); i++ {
 		field := typ.Field(i)

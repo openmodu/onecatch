@@ -23,12 +23,11 @@ func TestTasksRepoPersistsAcrossReopen(t *testing.T) {
 	}
 	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
 	workspace := domainworkspaces.Workspace{
-		ID:             "ws_1",
-		Name:           "OneCatch",
-		Path:           filepath.Join(t.TempDir(), "project"),
-		DefaultSandbox: "workspace-write",
-		CreatedAt:      now,
-		LastOpenedAt:   now.Add(time.Minute),
+		ID:           "ws_1",
+		Name:         "OneCatch",
+		Path:         filepath.Join(t.TempDir(), "project"),
+		CreatedAt:    now,
+		LastOpenedAt: now.Add(time.Minute),
 	}
 	if err := store.Repos.Tasks.SaveWorkspace(ctx, workspace); err != nil {
 		t.Fatal(err)

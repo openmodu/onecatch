@@ -33,15 +33,9 @@ func (a *Service) resolveExecutionSettings(ctx context.Context, task tasks.Task,
 		if step.Model == "" && !(direct && step.WorkerID != "" && step.WorkerID != "local") {
 			step.Model = settings.Runtimes[step.Runtime].DefaultModel
 		}
-		step.Sandbox = resolveSandbox(step.Sandbox, settings.Execution.DefaultSandbox, workspace.DefaultSandbox)
-		if !direct && task.Sandbox != "" {
-			step.Sandbox = capSandbox(step.Sandbox, task.Sandbox)
-		}
+		step.Sandbox = resolveStepSandbox(*step, task.Sandbox, settings.Execution.DefaultSandbox, direct, workspace.RemoteFS != nil)
 	}
-	if err := validateDefinitionSettings(definition, settings); err != nil {
-		return definition, workflowuc.RunResolution{}, err
-	}
-	if err := validateHarnessSettings(definition, settings, workspace.RemoteFS != nil); err != nil {
+	if err := validateDefinitionSettings(definition, settings, workspace.RemoteFS != nil); err != nil {
 		return definition, workflowuc.RunResolution{}, err
 	}
 	resolved := map[string]workflows.ResolvedRuntimeSettings{}

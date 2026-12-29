@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	accessui "github.com/openmodu/onecatch/internal/app/access"
 	"github.com/openmodu/onecatch/internal/domain/harnesses"
 	"github.com/openmodu/onecatch/internal/service/desktop"
 )
@@ -52,17 +53,13 @@ func (d dialog) confirm(label string, current bool) (bool, error) {
 	return v == "y" || v == "yes", err
 }
 
-func (d dialog) access(label, current string, full bool, inherit string) (string, error) {
-	values := []string{"inherit", "read-only", "workspace-write", "full"}
-	labels := []string{"继承全局设置 (" + inherit + ")", "只读", "工作区读写", "完全访问（可访问工作区外的文件）"}
+func (d dialog) access(label, current string) (string, error) {
+	choices := accessui.Options()
 	var options []string
 	fmt.Fprintln(d.out, label)
-	for i, value := range values {
-		if i == 0 && inherit == "" || i == 3 && !full {
-			continue
-		}
-		fmt.Fprintf(d.out, "  %d  %s (%s)\n", i, labels[i], value)
-		options = append(options, fmt.Sprint(i), value)
+	for i, opt := range choices {
+		fmt.Fprintf(d.out, "  %d  %s (%s)  %s\n", i+1, opt.Label, opt.Value, opt.Description)
+		options = append(options, fmt.Sprint(i+1), opt.Value)
 	}
 	if !slices.Contains(options, current) {
 		current = "workspace-write"
@@ -71,9 +68,9 @@ func (d dialog) access(label, current string, full bool, inherit string) (string
 	if err != nil {
 		return "", err
 	}
-	for i, value := range values {
-		if answer == fmt.Sprint(i) {
-			return value, nil
+	for i, opt := range choices {
+		if answer == fmt.Sprint(i+1) {
+			return opt.Value, nil
 		}
 	}
 	return answer, nil
@@ -84,21 +81,9 @@ func (d dialog) configure(ctx context.Context, s *desktop.Service) error {
 	if err != nil {
 		return err
 	}
-	sec, exec := cfg.Security, cfg.Execution
-	fmt.Fprintf(d.out, "全局配置 %s\n默认项目权限 %s\n允许完全访问 %s\n完全访问二次确认 %s\n手机最高权限 %s\n默认 Agent %s\n", s.DataRoot(), exec.DefaultSandbox, yesNo(sec.AllowFullSandbox), yesNo(sec.ConfirmFullSandboxEveryRun), sec.PhoneSandbox, exec.DefaultRuntime)
-	sec.AllowFullSandbox, err = d.confirm("允许完全访问", sec.AllowFullSandbox)
-	if err != nil {
-		return err
-	}
-	sec.ConfirmFullSandboxEveryRun, err = d.confirm("每次完全访问前确认", sec.ConfirmFullSandboxEveryRun)
-	if err != nil {
-		return err
-	}
-	exec.DefaultSandbox, err = d.access("默认项目权限（影响所有继承此设置的项目）", exec.DefaultSandbox, sec.AllowFullSandbox, "")
-	if err != nil {
-		return err
-	}
-	sec.PhoneSandbox, err = d.access("手机最高权限", sec.PhoneSandbox, sec.AllowFullSandbox, "")
+	exec := cfg.Execution
+	fmt.Fprintf(d.out, "全局配置 %s\n", s.DataRoot())
+	exec.DefaultSandbox, err = d.access("默认访问权限", exec.DefaultSandbox)
 	if err != nil {
 		return err
 	}
@@ -110,11 +95,11 @@ func (d dialog) configure(ctx context.Context, s *desktop.Service) error {
 	if !cfg.HarnessEnabled(exec.DefaultRuntime) {
 		fmt.Fprintln(d.out, "该 Agent 已停用，将回退到可用的 Agent。")
 	}
-	if sec == cfg.Security && exec == cfg.Execution {
+	if exec == cfg.Execution {
 		fmt.Fprintln(d.out, "配置未变化")
 		return nil
 	}
-	if _, err := s.UpdateAccessSettings(ctx, exec, sec, cfg.Revision); err != nil {
+	if _, err := s.UpdateExecutionSettings(ctx, exec, cfg.Revision); err != nil {
 		return err
 	}
 	fmt.Fprintln(d.out, "全局配置已保存。")

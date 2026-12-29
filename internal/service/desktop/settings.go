@@ -10,6 +10,7 @@ import (
 	"time"
 
 	domainharnesses "github.com/openmodu/onecatch/internal/domain/harnesses"
+	access "github.com/openmodu/onecatch/internal/domain/sandbox"
 	domainsettings "github.com/openmodu/onecatch/internal/domain/settings"
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
 	settingsrepo "github.com/openmodu/onecatch/internal/repo/settings"
@@ -20,17 +21,6 @@ import (
 type RuntimeDraftInput struct {
 	Runtime  string                         `json:"runtime"`
 	Settings domainsettings.RuntimeSettings `json:"settings"`
-}
-
-type RunStartPreview struct {
-	RequiresFullSandboxConfirmation bool      `json:"requiresFullSandboxConfirmation"`
-	ConfirmationToken               string    `json:"confirmationToken,omitempty"`
-	ExpiresAt                       time.Time `json:"expiresAt,omitempty"`
-}
-type runConfirmation struct {
-	TaskID, WorkspaceID, WorkflowID string
-	WorkflowUpdatedAt               time.Time
-	ExpiresAt                       time.Time
 }
 
 func (a *Service) InitializeSettings(ctx context.Context) error {
@@ -70,15 +60,12 @@ func (a *Service) UpdateTerminalSettings(ctx context.Context, value domainsettin
 }
 
 // UpdateAccessSettings saves both sections against one settings revision.
-func (a *Service) UpdateAccessSettings(ctx context.Context, execution domainsettings.ExecutionSettings, security domainsettings.SecuritySettings, expected int64) (domainsettings.Settings, error) {
-	return a.updateSettings(ctx, expected, func(s *domainsettings.Settings) { s.Execution = execution; s.Security = security })
+func (a *Service) UpdateAccessSettings(ctx context.Context, defaultSandbox string, security domainsettings.SecuritySettings, expected int64) (domainsettings.Settings, error) {
+	return a.updateSettings(ctx, expected, func(s *domainsettings.Settings) { s.Execution.DefaultSandbox = defaultSandbox; s.Security = security })
 }
 
 func (a *Service) UpdateExecutionSettings(ctx context.Context, value domainsettings.ExecutionSettings, expected int64) (domainsettings.Settings, error) {
 	return a.updateSettings(ctx, expected, func(current *domainsettings.Settings) { current.Execution = value })
-}
-func (a *Service) UpdateSecuritySettings(ctx context.Context, value domainsettings.SecuritySettings, expected int64) (domainsettings.Settings, error) {
-	return a.updateSettings(ctx, expected, func(current *domainsettings.Settings) { current.Security = value })
 }
 func (a *Service) UpdateStorageSettings(ctx context.Context, value domainsettings.StorageSettings, expected int64) (domainsettings.Settings, error) {
 	return a.updateSettings(ctx, expected, func(current *domainsettings.Settings) { current.Storage = value })
@@ -99,9 +86,11 @@ func (a *Service) ResetSettingsSection(ctx context.Context, section string, expe
 		case domainsettings.SectionTerminal:
 			current.Terminal = d.Terminal
 		case domainsettings.SectionExecution:
+			d.Execution.DefaultSandbox = current.Execution.DefaultSandbox
 			current.Execution = d.Execution
 		case domainsettings.SectionSecurity:
 			current.Security = d.Security
+			current.Execution.DefaultSandbox = d.Execution.DefaultSandbox
 		case domainsettings.SectionStorage:
 			current.Storage = d.Storage
 		case domainsettings.SectionExperimental:
@@ -257,77 +246,11 @@ func (a *Service) applySettings(value domainsettings.Settings) error {
 	return nil
 }
 
-func (a *Service) PreviewRun(ctx context.Context, taskID string) (RunStartPreview, error) {
-	task, err := a.store.Repos.Tasks.GetTask(ctx, taskID)
-	if err != nil {
-		return RunStartPreview{}, mapError(err)
-	}
-	definition, _, err := a.resolveRunSettings(ctx, task.ID)
-	if err != nil {
-		return RunStartPreview{}, err
-	}
-	settings, err := a.settings.Get(ctx)
-	if err != nil {
-		return RunStartPreview{}, mapSettingsError(err)
-	}
-	if err := validateDefinitionSettings(definition, settings); err != nil {
-		return RunStartPreview{}, err
-	}
-	usesFull := definitionUsesFullSandbox(definition, "")
-	if usesFull && !settings.Security.AllowFullSandbox {
-		return RunStartPreview{}, coded("security_full_sandbox_disabled", "Full access sandbox is disabled in Settings")
-	}
-	requires := settings.Security.ConfirmFullSandboxEveryRun && usesFull
-	preview := RunStartPreview{RequiresFullSandboxConfirmation: requires}
-	if requires {
-		preview.ConfirmationToken, preview.ExpiresAt = randomToken(), time.Now().UTC().Add(2*time.Minute)
-		a.cleanupMu.Lock()
-		a.confirmations[preview.ConfirmationToken] = runConfirmation{TaskID: task.ID, WorkspaceID: task.WorkspaceID, WorkflowID: definition.ID, WorkflowUpdatedAt: definition.UpdatedAt, ExpiresAt: preview.ExpiresAt}
-		a.cleanupMu.Unlock()
-	}
-	return preview, nil
-}
-
-func (a *Service) validateTaskSecurity(ctx context.Context, taskID, confirmationToken string) error {
-	task, err := a.store.Repos.Tasks.GetTask(ctx, taskID)
-	if err != nil {
-		return mapError(err)
-	}
-	definition, _, err := a.resolveRunSettings(ctx, task.ID)
-	if err != nil {
-		return err
-	}
-	settings, err := a.settings.Get(ctx)
-	if err != nil {
-		return mapSettingsError(err)
-	}
-	if err := validateDefinitionSettings(definition, settings); err != nil {
-		return err
-	}
-	usesFull := definitionUsesFullSandbox(definition, "")
-	if usesFull && !settings.Security.AllowFullSandbox {
-		return coded("security_full_sandbox_disabled", "Full access sandbox is disabled in Settings")
-	}
-	if settings.Security.ConfirmFullSandboxEveryRun && usesFull {
-		a.cleanupMu.Lock()
-		confirmation, ok := a.confirmations[confirmationToken]
-		delete(a.confirmations, confirmationToken)
-		a.cleanupMu.Unlock()
-		if !ok || time.Now().UTC().After(confirmation.ExpiresAt) || confirmation.TaskID != task.ID || confirmation.WorkspaceID != task.WorkspaceID || confirmation.WorkflowID != definition.ID || !confirmation.WorkflowUpdatedAt.Equal(definition.UpdatedAt) {
-			return coded("security_full_sandbox_confirmation_required", "Full access must be confirmed again before starting")
-		}
-	}
-	return nil
-}
-
-func validateDefinitionSettings(definition domainworkflows.Definition, settings domainsettings.Settings) error {
-	if err := validateHarnessSettings(definition, settings, false); err != nil {
+func validateDefinitionSettings(definition domainworkflows.Definition, settings domainsettings.Settings, remoteFS bool) error {
+	if err := validateHarnessSettings(definition, settings, remoteFS); err != nil {
 		return err
 	}
 	for _, step := range definition.Steps {
-		if step.Sandbox == "full" && !settings.Security.AllowFullSandbox {
-			return coded("security_full_sandbox_disabled", "Full access sandbox is disabled in Settings")
-		}
 		if step.WorkerID != "" && step.WorkerID != "local" && !settings.Experimental.RemoteWorkersEnabled {
 			return coded("experimental_remote_workers_disabled", "remote workers are disabled in Settings")
 		}
@@ -348,15 +271,6 @@ func validateHarnessSettings(definition domainworkflows.Definition, settings dom
 		}
 	}
 	return nil
-}
-
-func definitionUsesFullSandbox(definition domainworkflows.Definition, workspaceDefault string) bool {
-	for _, step := range definition.Steps {
-		if step.Sandbox == "full" || (step.Sandbox == "" && workspaceDefault == "full") {
-			return true
-		}
-	}
-	return false
 }
 
 func (a *Service) resolveRunSettings(ctx context.Context, taskID string) (domainworkflows.Definition, workflowuc.RunResolution, error) {
@@ -395,19 +309,11 @@ func (a *Service) resolveRunSettings(ctx context.Context, taskID string) (domain
 		} else if step.Model == "" {
 			step.Model = settings.Runtimes[step.Runtime].DefaultModel
 		}
-		if directAgent {
-			step.Sandbox = task.Sandbox
-		}
-		maximum := workspace.DefaultSandbox
-		if workspace.InheritSandbox && step.Sandbox != "" {
-			maximum = step.Sandbox
-		}
-		step.Sandbox = resolveSandbox(step.Sandbox, settings.Execution.DefaultSandbox, maximum)
-		if !directAgent && task.Sandbox != "" {
-			step.Sandbox = capSandbox(step.Sandbox, task.Sandbox)
+		if step.Kind != domainworkflows.StepCommand {
+			step.Sandbox = resolveStepSandbox(*step, task.Sandbox, settings.Execution.DefaultSandbox, definition.ID == directAgentWorkflowID, workspace.RemoteFS != nil)
 		}
 	}
-	if err := validateHarnessSettings(definition, settings, workspace.RemoteFS != nil); err != nil {
+	if err := validateDefinitionSettings(definition, settings, workspace.RemoteFS != nil); err != nil {
 		return domainworkflows.Definition{}, workflowuc.RunResolution{}, err
 	}
 	runtimeSettings := make(map[string]domainworkflows.ResolvedRuntimeSettings, len(settings.Runtimes))
@@ -445,31 +351,15 @@ func resolvedRuntimeSetting(id string, item domainsettings.RuntimeSettings) doma
 	}
 }
 
-func resolveSandbox(explicit, globalDefault, workspaceMaximum string) string {
-	value := explicit
-	if value == "" {
-		value = globalDefault
+func resolveStepSandbox(step domainworkflows.Step, session, fallback string, direct, remoteFS bool) string {
+	remote := remoteFS || (step.WorkerID != "" && step.WorkerID != "local")
+	if direct && session != "" {
+		return access.Resolve(session, fallback, remote)
 	}
-	if value == "" {
-		value = "workspace-write"
+	if session != "" {
+		fallback = session
 	}
-	maximum := workspaceMaximum
-	if maximum == "" {
-		maximum = "workspace-write"
-	}
-	rank := map[string]int{"read-only": 0, "workspace-write": 1, "full": 2}
-	if rank[value] > rank[maximum] {
-		return maximum
-	}
-	return value
-}
-
-func capSandbox(value, maximum string) string {
-	rank := map[string]int{"read-only": 0, "workspace-write": 1, "full": 2}
-	if rank[value] > rank[maximum] {
-		return maximum
-	}
-	return value
+	return access.Limit(access.Resolve(step.Sandbox, fallback, remote), session)
 }
 
 func mapSettingsError(err error) error {

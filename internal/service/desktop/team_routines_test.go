@@ -274,7 +274,12 @@ func TestProjectRoutineDispatch(t *testing.T) {
 		}
 	}
 	must(a.InitializeSettings(ctx))
-	w, err := a.AddWorkspace(ctx, AddWorkspaceInput{Path: t.TempDir(), DefaultSandbox: "read-only"})
+	cfg, err := a.GetSettings(ctx)
+	must(err)
+	cfg.Execution.DefaultSandbox = "read-only"
+	_, err = a.UpdateExecutionSettings(ctx, cfg.Execution, cfg.Revision)
+	must(err)
+	w, err := a.AddWorkspace(ctx, AddWorkspaceInput{Path: t.TempDir()})
 	must(err)
 	rows, err := a.TeamRoutines(ctx)
 	must(err)

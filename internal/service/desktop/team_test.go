@@ -199,7 +199,7 @@ func TestTeamSuspendedParentReleasesQueueOnlyWhenAppropriate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := a.EnqueueTask(ctx, child.ID, ""); err != nil {
+			if _, err := a.EnqueueTask(ctx, child.ID); err != nil {
 				t.Fatal(err)
 			}
 			a.reconcileWorkspaceQueue(parent.WorkspaceID)
@@ -242,7 +242,7 @@ func TestLegacyTeamDecisionDoesNotBlockWorkbenchQueue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = a.EnqueueTask(ctx, child.ID, ""); err != nil {
+	if _, err = a.EnqueueTask(ctx, child.ID); err != nil {
 		t.Fatal(err)
 	}
 	got, err := a.store.Repos.Tasks.GetTask(ctx, child.ID)
@@ -350,7 +350,7 @@ func TestTeamAndWorkbenchRunConcurrentlyInSameProject(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = a.EnqueueTask(ctx, task.ID, ""); err != nil {
+		if _, err = a.EnqueueTask(ctx, task.ID); err != nil {
 			t.Fatal(err)
 		}
 		return task
@@ -405,7 +405,7 @@ func TestTeamAndWorkbenchRunConcurrentlyInSameProject(t *testing.T) {
 	if err = a.SubmitTeamMessage(ctx, first.ID, "wrong target"); err == nil {
 		t.Fatal("workbench task accepted by team")
 	}
-	if _, err = a.EnqueueTask(ctx, id, ""); err == nil {
+	if _, err = a.EnqueueTask(ctx, id); err == nil {
 		t.Fatal("team session accepted by workbench")
 	}
 }

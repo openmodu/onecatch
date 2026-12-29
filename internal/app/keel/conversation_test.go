@@ -62,7 +62,7 @@ func conversationFixture(t *testing.T) *app {
 	a.page = ""
 	a.workflow.SetValue("single_agent")
 	a.runtime.SetValue("pi")
-	a.workspaces = []workspaces.Workspace{{ID: "modu", Name: "modu", Path: "~/Code/modu", DefaultSandbox: "full"}, {ID: "onecatch", Name: "Onecatch", Path: "~/Code/onecatch"}, {ID: "app", Name: "onecatch_app", Path: "~/Code/onecatch_app"}, {ID: "h5000", Name: "H5000M", Path: "~/Code/remote", RemoteFS: &workspaces.RemoteFS{}}}
+	a.workspaces = []workspaces.Workspace{{ID: "modu", Name: "modu", Path: "~/Code/modu"}, {ID: "onecatch", Name: "Onecatch", Path: "~/Code/onecatch"}, {ID: "app", Name: "onecatch_app", Path: "~/Code/onecatch_app"}, {ID: "h5000", Name: "H5000M", Path: "~/Code/remote", RemoteFS: &workspaces.RemoteFS{}}}
 	a.workspaceID = "modu"
 	a.captionGit = &workspaces.GitSnapshot{IsRepo: true, Branch: "main"}
 	a.runtimes = []desktop.RuntimeInfo{{ID: "pi", Name: "Pi", Available: true, Enabled: true}}

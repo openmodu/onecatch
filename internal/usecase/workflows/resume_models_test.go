@@ -106,7 +106,7 @@ func TestNextAttemptRefreshesAgentModelAndSandbox(t *testing.T) {
 				t.Fatal(err)
 			}
 			old, next := engine.calls[0], engine.calls[2]
-			if old.Model != "old" || old.Sandbox != "workspace-write" || next.Model != "new" || next.Sandbox != "read-only" || next.Runtime != runtime {
+			if old.Model != "old" || old.Sandbox != "full" || next.Model != "new" || next.Sandbox != "read-only" || next.Runtime != runtime {
 				t.Fatalf("configuration not refreshed: %+v", engine.calls)
 			}
 			if changeAgent && next.ResumeSessionID != "" {

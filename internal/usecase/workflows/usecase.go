@@ -704,28 +704,6 @@ func finishStepRun(stepRun *domainworkflows.StepRun, result agentrun.Result, fin
 	}
 }
 
-func allowedSandbox(requested, maximum string) agentrun.Sandbox {
-	if maximum == "" {
-		maximum = string(agentrun.SandboxWorkspaceWrite)
-	}
-	if requested == "" {
-		requested = maximum
-	}
-	rank := map[string]int{"read-only": 0, "workspace-write": 1, "full": 2}
-	requestedRank, ok := rank[requested]
-	if !ok {
-		requested, requestedRank = "workspace-write", 1
-	}
-	maximumRank, ok := rank[maximum]
-	if !ok {
-		maximum, maximumRank = "workspace-write", 1
-	}
-	if requestedRank > maximumRank {
-		return agentrun.Sandbox(maximum)
-	}
-	return agentrun.Sandbox(requested)
-}
-
 func failureMessage(err error, finalMessage string) string {
 	if err != nil {
 		return err.Error()

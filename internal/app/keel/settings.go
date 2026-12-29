@@ -231,7 +231,7 @@ var settingsSections = []struct {
 	{"", "外观", "语言、显示与主题", "通用", kit.IconSettings},
 	{"harness", "Harness", "配置各 Harness 的 Agent", "通用", kit.IconComputer},
 	{"skills", "Skills", "Skill 同步目标与目录", "通用", kit.IconSparkles},
-	{"security", "安全", "授权与诊断", "通用", kit.IconLock},
+	{"security", "安全", "默认权限与诊断", "通用", kit.IconLock},
 	{"storage", "存储与日志", "本机数据管理", "通用", kit.IconFolder},
 	{"mobile", "手机连接", "把这台电脑作为手机端的远程 Worker", "远程连接", kit.IconPhone},
 	{"experimental", "远端 Worker", "敬请期待", "远程连接", kit.IconExternalLink},
@@ -254,9 +254,6 @@ func (p *settingsPage) choice(cx *el.Context, id, value string, values []string)
 	s := p.selects[id]
 	if s == nil {
 		s = kit.Select("").Hint("默认").Appearance(false).Size(36)
-		if id == "default-sandbox" || id == "phone-sandbox" {
-			s = newAccessSelect().MenuAlign(el.End)
-		}
 
 		if value == "" {
 			value = "__default"
@@ -274,9 +271,6 @@ func (p *settingsPage) choice(cx *el.Context, id, value string, values []string)
 		options = append(options, kit.SelectOption{Value: value, Label: label})
 	}
 	s.SetEntries(options...)
-	if id == "default-sandbox" || id == "phone-sandbox" {
-		s.SetOptionDisabled("full", !p.draft.Security.AllowFullSandbox)
-	}
 	return s.Render(cx).(*el.DivEl).Bg(theme.Subtle).Rounded(8)
 }
 func (p *settingsPage) value(id string, fallback string) string {
@@ -334,11 +328,8 @@ func (p *settingsPage) draftForSave() (domainsettings.Settings, error) {
 			}
 		}
 		d.Execution.DefaultRuntime = p.selected("default-runtime", d.Execution.DefaultRuntime)
-		d.Execution.DefaultSandbox = p.selected("default-sandbox", d.Execution.DefaultSandbox)
 	case "security":
-		d.Security.PhoneSandbox = p.selected("phone-sandbox", d.Security.PhoneSandbox)
-		d.Security.AllowFullSandbox = p.on("allow-full", d.Security.AllowFullSandbox)
-		d.Security.ConfirmFullSandboxEveryRun = p.on("confirm-full", d.Security.ConfirmFullSandboxEveryRun)
+		d.Execution.DefaultSandbox = p.selected("default-sandbox", d.Execution.DefaultSandbox)
 		d.Security.DiagnosticsIncludePrompt = p.on("diagnostics-prompt", d.Security.DiagnosticsIncludePrompt)
 		d.Security.DiagnosticsIncludeRawEvents = p.on("diagnostics-events", d.Security.DiagnosticsIncludeRawEvents)
 	case "storage":
@@ -382,7 +373,7 @@ func (p *settingsPage) saveSection() {
 		case "execution":
 			result, err = s.UpdateExecutionSettings(p.app.ctx, d.Execution, d.Revision)
 		case "security":
-			result, err = s.UpdateSecuritySettings(p.app.ctx, d.Security, d.Revision)
+			result, err = s.UpdateAccessSettings(p.app.ctx, d.Execution.DefaultSandbox, d.Security, d.Revision)
 		case "storage":
 			result, err = s.UpdateStorageSettings(p.app.ctx, d.Storage, d.Revision)
 		case "experimental":
@@ -403,7 +394,7 @@ func (p *settingsPage) saveSection() {
 			}
 			p.draft = result
 			p.draft.Runtimes = maps.Clone(result.Runtimes)
-			p.app.settings = result
+			p.app.applySessionDefaults(result)
 			p.status = "已保存"
 			if probeErr != nil {
 				p.status = "已保存；检测失败：" + probeErr.Error()
@@ -428,7 +419,7 @@ func (p *settingsPage) reload() {
 				p.setStatusError(err)
 				return
 			}
-			p.app.settings = value
+			p.app.applySessionDefaults(value)
 			p.draft = value
 			p.draft.Runtimes = maps.Clone(value.Runtimes)
 			p.fields, p.selects, p.switches = nil, nil, nil
@@ -442,16 +433,6 @@ func (p *settingsPage) reload() {
 func settingsOptionLabel(id, value string) string {
 	if value == "" {
 		return uiText("默认")
-	}
-	if id == "default-sandbox" || id == "phone-sandbox" {
-		switch value {
-		case "read-only":
-			return uiText("只读")
-		case "workspace-write":
-			return uiText("工作区访问")
-		case "full":
-			return uiText("完全访问")
-		}
 	}
 	if id == "terminal-theme" {
 		switch value {

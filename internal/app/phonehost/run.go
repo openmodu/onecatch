@@ -85,7 +85,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
-// Re-adding a project on restart must preserve its name and sandbox settings.
+// Re-adding a project on restart must preserve its name and worktree settings.
 func addProjects(ctx context.Context, service *desktop.Service, paths []string) error {
 	existing, err := service.ListWorkspaces(ctx)
 	if err != nil {

@@ -82,6 +82,7 @@ type app struct {
 	selection, refreshVersion                                                               uint64
 	projectDialog, confirmation                                                             *kit.DialogView
 	runtime, sandbox, workflow                                                              *kit.SelectView
+	composeSandbox                                                                          string
 	workflowEditor                                                                          *kit.CodeEditorView
 	editingWorkflow                                                                         string
 	captionGit                                                                              *domainworkspaces.GitSnapshot
@@ -144,7 +145,7 @@ func newApp(b *backend) *app {
 		}, kit.ButtonGhost),
 		button("保存", a.addWorkspace, kit.ButtonPrimary),
 	)
-	a.confirmation = kit.Dialog("允许完全访问？").Width(420)
+	a.confirmation = kit.Dialog("").Width(420)
 	a.initNavigation()
 	a.initTeamUI()
 	a.initLibrary()
@@ -272,14 +273,16 @@ func (a *app) refresh() {
 				a.workers = workers
 			}
 			a.ui.SidebarCategories = categories
-			a.workspaces, a.tasks, a.runtimes, a.definitions, a.settings = workspaces, tasks, runtimes, definitions, settings
+			a.workspaces, a.tasks, a.runtimes, a.definitions = workspaces, tasks, runtimes, definitions
+			if settingsErr == nil {
+				a.applySessionDefaults(settings)
+			}
 			if a.page == "usage" {
 				a.loadUsage(false)
 			}
 			if a.workspaceID == "" && len(workspaces) > 0 {
 				a.workspaceID = workspaces[0].ID
 				a.ui.Expanded[a.workspaceID] = true
-				a.sandbox.SetValue(workspaces[0].DefaultSandbox)
 			}
 			a.updatePickers()
 			if a.captionContext != a.workspaceContext() {
@@ -294,6 +297,14 @@ func (a *app) refresh() {
 			a.refreshTrayMenu()
 		})
 	}()
+}
+
+func (a *app) applySessionDefaults(settings domainsettings.Settings) {
+	changed := a.settings.Execution.DefaultSandbox != settings.Execution.DefaultSandbox
+	a.settings = settings
+	if changed && a.task == nil && a.composeSandbox == "" {
+		a.updateWorkerSandbox()
+	}
 }
 
 func (a *app) updatePickers() {
@@ -360,18 +371,13 @@ func (a *app) resetTask(workspaceID string) {
 		a.workspaceID = workspaceID
 		a.ui.Expanded[workspaceID] = true
 	}
-	for _, w := range a.workspaces {
-		if w.ID == a.workspaceID && w.DefaultSandbox != "" {
-			a.sandbox.SetValue(w.DefaultSandbox)
-			break
-		}
-	}
+	a.composeSandbox = ""
 	a.taskID, a.runID, a.page, a.prompt, a.errorText = "", "", "", "", ""
 	a.composerLoop = composerLoopState{}
 	a.resetProfileSelection()
 	a.workerID = ""
-	a.updateWorkerSandbox()
 	a.task, a.detail, a.loading = nil, nil, false
+	a.updateWorkerSandbox()
 	a.clearAttachments()
 	a.workbench.WorktreeMode, a.workbench.Worktree = "", nil
 	a.workbench.Worktrees = nil
@@ -787,11 +793,11 @@ func (a *app) sendWithMode(steer bool) {
 			a.busy = false
 			return
 		}
-		input := desktopservice.ResumeRunInput{Instruction: prompt, Model: a.model, ReasoningEffort: a.profileRequestEffort(), ServiceTier: a.serviceTier, Harness: a.continuationHarness(), Sandbox: a.sandbox.Value()}
+		input := desktopservice.ResumeRunInput{Instruction: prompt, Model: a.model, ReasoningEffort: a.profileRequestEffort(), ServiceTier: a.serviceTier, Harness: a.continuationHarness()}
 		// A workflow's steps carry their own Agent and model; a follow-up is
 		// only text, so it never replaces a step's model or session.
 		if a.task != nil && a.task.WorkflowID != "single_agent" {
-			input = desktopservice.ResumeRunInput{Instruction: prompt, Sandbox: a.sandbox.Value()}
+			input = desktopservice.ResumeRunInput{Instruction: prompt}
 		}
 		definition, workflow := a.mentionWorkflow()
 		var steps []string
@@ -862,10 +868,6 @@ func (a *app) sendWithMode(steer bool) {
 		} else {
 			task.ID = existing
 		}
-		var preview desktopservice.RunStartPreview
-		if err == nil {
-			preview, err = a.backend.service.PreviewRun(a.ctx, task.ID)
-		}
 		core.Update(func() {
 			if a.closed {
 				return
@@ -887,42 +889,25 @@ func (a *app) sendWithMode(steer bool) {
 			if err != nil {
 				return
 			}
-			start := func(token string) {
-				if queued {
-					a.enqueueTask(task.ID, token)
-				} else {
-					a.startWithLoop(task.ID, token, loop)
-				}
-			}
-			// If the user already explicitly selected full access in the single-agent
-			// composer (with its red warning pill), honor that explicit choice without
-			// interrupting with a redundant confirmation dialog.
-			explicitComposerFull := existing == "" && input.WorkflowID == "single_agent" && input.Sandbox == "full"
-			if preview.RequiresFullSandboxConfirmation && !explicitComposerFull {
-				a.confirmation.Confirm("允许完全访问？", "此任务将允许 Agent 访问工作区以外的文件并执行命令。", func() { start(preview.ConfirmationToken) })
-			} else if preview.RequiresFullSandboxConfirmation {
-				start(preview.ConfirmationToken)
+			if queued {
+				a.enqueueTask(task.ID)
 			} else {
-				start("")
+				a.startWithLoop(task.ID, loop)
 			}
 		})
 	}()
 }
 
-func (a *app) start(taskID, token string) {
-	a.startWithLoop(taskID, token, nil)
-}
-
-func (a *app) startWithLoop(taskID, token string, loop *bool) {
+func (a *app) startWithLoop(taskID string, loop *bool) {
 	a.busy = true
 	version := a.selection
 	go func() {
 		var run domainworkflows.Run
 		var err error
 		if loop != nil {
-			run, err = a.backend.service.StartRunLoopConfirmed(a.ctx, taskID, token, *loop)
+			run, err = a.backend.service.StartRunLoop(a.ctx, taskID, *loop)
 		} else {
-			run, err = a.backend.service.StartRunConfirmed(a.ctx, taskID, token)
+			run, err = a.backend.service.StartRun(a.ctx, taskID)
 		}
 		core.Update(func() {
 			if a.closed {
@@ -1109,11 +1094,11 @@ func (a *app) saveWorkflow() {
 	}()
 }
 
-func (a *app) enqueueTask(id, token string) {
+func (a *app) enqueueTask(id string) {
 	a.busy = true
 	version := a.selection
 	go func() {
-		task, err := a.backend.service.EnqueueTask(a.ctx, id, token)
+		task, err := a.backend.service.EnqueueTask(a.ctx, id)
 		core.Update(func() {
 			if a.closed {
 				return

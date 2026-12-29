@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/openmodu/onecatch/internal/domain/harnesses"
+	access "github.com/openmodu/onecatch/internal/domain/sandbox"
 )
 
 const (
@@ -117,7 +118,7 @@ func Validate(input Definition) error {
 			if strings.TrimSpace(step.Runtime) == "" {
 				add(path+".runtime", "required", "is required")
 			}
-			if step.Sandbox != "" && step.Sandbox != "read-only" && step.Sandbox != "workspace-write" && step.Sandbox != "full" {
+			if step.Sandbox != "" && !access.Valid(step.Sandbox) {
 				add(path+".sandbox", "invalid_value", "must be read-only, workspace-write or full")
 			}
 			if step.WorkerID != "local" && step.Sandbox == "full" {

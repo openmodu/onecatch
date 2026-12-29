@@ -304,7 +304,6 @@ func (s *Service) StartRun(ctx context.Context, input StartRunInput) (RunView, e
 		return RunView{}, worker.RemoteError{Code: "worker_runtime_unavailable", Message: "runtime is unavailable on this worker"}
 	}
 	sharedWorkspace := false
-	var ceiling string
 	if health.Capabilities["sharedRuns"] {
 		mappings, err := s.client.ListWorkspaces(ctx, config)
 		if err != nil {
@@ -313,15 +312,14 @@ func (s *Service) StartRun(ctx context.Context, input StartRunInput) (RunView, e
 		for _, mapping := range mappings {
 			if mapping.ID == input.WorkspaceID {
 				sharedWorkspace = mapping.Shared
-				ceiling = mapping.PhoneSandbox
 				break
 			}
 		}
 	}
 	// Older servers ignore unknown JSON fields. Never silently start a
-	// writable task when the phone explicitly requested read-only access.
-	if input.Sandbox != "" && (!sharedWorkspace || (ceiling != "read-only" && ceiling != "workspace-write" && ceiling != "full")) {
-		return RunView{}, worker.RemoteError{Code: "phone_sandbox_unsupported", Message: "host does not support project permissions"}
+	// writable task when the phone explicitly requested a custom permission.
+	if input.Sandbox != "" && (!sharedWorkspace || health.DefaultSandbox == "") {
+		return RunView{}, worker.RemoteError{Code: "phone_sandbox_unsupported", Message: "host does not support per-session permissions"}
 	}
 	if sharedWorkspace {
 		// Starting a turn used to queue behind the background history sync,
@@ -364,7 +362,7 @@ func (s *Service) StartRun(ctx context.Context, input StartRunInput) (RunView, e
 		cancel: cancel,
 		view: RunView{
 			ID: runID, ConversationID: conversationID, WorkerID: input.WorkerID, WorkspaceID: input.WorkspaceID,
-			Runtime: runtimeName, Prompt: input.Prompt, Status: "running",
+			Runtime: runtimeName, Prompt: input.Prompt, Status: "running", Sandbox: string(agentrun.SandboxReadOnly),
 			Events: []agentrun.Event{}, StartedAt: time.Now().UTC(),
 		},
 	}

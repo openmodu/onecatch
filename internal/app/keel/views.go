@@ -523,20 +523,18 @@ func (a *app) composer(cx *el.Context) el.Element {
 	if a.task == nil || width >= 480 {
 		controls.Child(a.executorPicker(cx))
 	}
-	if a.task == nil || width >= 620 {
-		if a.task != nil {
-			a.syncConversationSandbox()
-		}
-		controls.Child(el.Div().W(el.Dp(126)).Child(a.sandbox.Render(cx)))
+	if a.task != nil {
+		a.syncConversationSandbox()
 	}
+	controls.Child(el.Div().W(el.Dp(148)).Child(a.sandbox.Render(cx)))
 	if gauge := a.contextGauge(cx); gauge != nil && width >= 660 {
 		controls.Child(gauge)
 	}
 	leftControls := controls
 	controls = el.Div().Row().Items(el.Center).Gap(8)
 	left := el.Div().Grow().W(el.Dp(0))
-	if a.task == nil {
-		// Draft selectors remain reachable even at the narrowest window size.
+	if a.task == nil || width < 620 {
+		// Keep the session permission reachable in narrow windows.
 		left.ScrollX().Scrollbars(el.ScrollbarHidden)
 	}
 	controls.Child(left.Child(leftControls))

@@ -20,11 +20,11 @@ import (
 
 func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprintln(stderr, "用法: onecatch project {add|edit|remove} [--data-dir DIR] PATH\n      onecatch project list [--data-dir DIR]")
+		fmt.Fprintln(stderr, "用法: onecatch project {add|remove} [--data-dir DIR] PATH\n      onecatch project list [--data-dir DIR]")
 		return flag.ErrHelp
 	}
 	switch args[0] {
-	case "add", "edit", "remove", "list":
+	case "add", "remove", "list":
 		return run(ctx, "project "+args[0], args[1:], in, out, stderr)
 	default:
 		return fmt.Errorf("未知项目命令 %q", args[0])
@@ -73,13 +73,13 @@ func run(ctx context.Context, cmd string, args []string, in io.Reader, out, stde
 	}
 	if cmd == "project list" {
 		w := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
-		fmt.Fprintln(w, "项目\t权限\t路径")
+		fmt.Fprintln(w, "项目\t路径")
 		for _, p := range projects {
 			path := p.Path
 			if p.RemoteFS != nil {
 				path = p.RemoteFS.Host + ":" + path
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\n", p.Name, accessLabel(p), path)
+			fmt.Fprintf(w, "%s\t%s\n", p.Name, path)
 		}
 		return w.Flush()
 	}
@@ -125,39 +125,20 @@ func run(ctx context.Context, cmd string, args []string, in io.Reader, out, stde
 	if !info.IsDir() || strings.TrimSpace(path) != path {
 		return fmt.Errorf("无效的项目目录 %q", path)
 	}
-	settings, err := service.GetSettings(ctx)
-	if err != nil {
-		return err
-	}
-	name, access := filepath.Base(path), "inherit"
+	name := filepath.Base(path)
 	if existing.ID != "" {
 		name = existing.Name
-		if !existing.InheritSandbox {
-			access = existing.DefaultSandbox
-		}
-		fmt.Fprintln(out, "项目已存在，本次更新权限。")
+		fmt.Fprintln(out, "项目已存在，本次更新项目信息。")
 	}
 	fmt.Fprintf(out, "项目 %s\n路径 %s\n数据目录 %s\n", name, path, service.DataRoot())
-	choice, err := prompt.access("项目权限", access, settings.Security.AllowFullSandbox, settings.ProjectSandbox(false))
-	if err != nil {
-		return err
-	}
-	var saved workspaces.Workspace
 	if existing.ID == "" {
-		saved, err = service.AddWorkspace(ctx, desktop.AddWorkspaceInput{Path: path, Name: name, DefaultSandbox: choice})
+		_, err = service.AddWorkspace(ctx, desktop.AddWorkspaceInput{Path: path, Name: name})
 	} else {
-		saved, err = service.UpdateWorkspace(ctx, desktop.UpdateWorkspaceInput{ID: existing.ID, Path: path, Name: name, DefaultSandbox: choice})
+		_, err = service.UpdateWorkspace(ctx, desktop.UpdateWorkspaceInput{ID: existing.ID, Path: path, Name: name})
 	}
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "已保存项目 %s，权限为 %s。\n", name, accessLabel(saved))
+	fmt.Fprintf(out, "已保存项目 %s。\n", name)
 	return nil
-}
-
-func accessLabel(p workspaces.Workspace) string {
-	if p.InheritSandbox {
-		return "继承全局 (" + p.DefaultSandbox + ")"
-	}
-	return p.DefaultSandbox
 }

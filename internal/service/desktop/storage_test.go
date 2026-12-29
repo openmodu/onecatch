@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	domainsettings "github.com/openmodu/onecatch/internal/domain/settings"
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
 	"github.com/openmodu/onecatch/internal/repo/git"
 	localstore "github.com/openmodu/onecatch/internal/repo/localstore"
@@ -288,7 +287,30 @@ func TestTaskSandboxCapsOrchestratedWorkflowPermissions(t *testing.T) {
 	}
 }
 
-func TestDirectAgentTaskFullSandboxRequiresConfirmation(t *testing.T) {
+func TestDirectAgentTaskFullSandboxStartsWithoutConfirmation(t *testing.T) {
+	app, _ := newStorageTestApp(t)
+	ctx := context.Background()
+	if err := app.InitializeSettings(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.EnsureBuiltinDefinitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := app.AddWorkspace(ctx, AddWorkspaceInput{Path: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := app.CreateTask(ctx, CreateTaskInput{WorkspaceID: workspace.ID, WorkflowID: "single_agent", Title: "full Agent", Prompt: "work outside the project", Harness: "codex", Sandbox: "full"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, _, err := app.resolveRunSettings(ctx, task.ID)
+	if err != nil || len(resolved.Steps) != 1 || resolved.Steps[0].Sandbox != "full" {
+		t.Fatalf("resolved = %+v, %v", resolved, err)
+	}
+}
+
+func TestGlobalDefaultFullSandboxAppliesToNewSessions(t *testing.T) {
 	app, _ := newStorageTestApp(t)
 	ctx := context.Background()
 	if err := app.InitializeSettings(ctx); err != nil {
@@ -301,87 +323,21 @@ func TestDirectAgentTaskFullSandboxRequiresConfirmation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings.Security.AllowFullSandbox = true
-	settings.Security.ConfirmFullSandboxEveryRun = true
-	if _, err := app.UpdateSecuritySettings(ctx, settings.Security, settings.Revision); err != nil {
+	settings.Execution.DefaultSandbox = "full"
+	if _, err := app.UpdateExecutionSettings(ctx, settings.Execution, settings.Revision); err != nil {
 		t.Fatal(err)
 	}
-	workspace, err := app.AddWorkspace(ctx, AddWorkspaceInput{Path: t.TempDir(), DefaultSandbox: "full"})
+	workspace, err := app.AddWorkspace(ctx, AddWorkspaceInput{Path: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, err := app.CreateTask(ctx, CreateTaskInput{WorkspaceID: workspace.ID, WorkflowID: "single_agent", Title: "full Agent", Prompt: "work outside the project", Harness: "codex", Sandbox: "full"})
+	task, err := app.CreateTask(ctx, CreateTaskInput{WorkspaceID: workspace.ID, WorkflowID: "single_agent", Title: "full Agent", Prompt: "work outside the project", Harness: "codex"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	preview, err := app.PreviewRun(ctx, task.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !preview.RequiresFullSandboxConfirmation || preview.ConfirmationToken == "" {
-		t.Fatalf("preview = %+v", preview)
-	}
-}
-
-func TestFullSandboxRequiresGrantConfirmationAndBlocksResumeAfterDowngrade(t *testing.T) {
-	app, orchestrator := newStorageTestApp(t)
-	ctx := context.Background()
-	if err := app.InitializeSettings(ctx); err != nil {
-		t.Fatal(err)
-	}
-	settings, err := app.GetSettings(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	settings.Security.AllowFullSandbox = true
-	settings.Security.ConfirmFullSandboxEveryRun = true
-	settings, err = app.UpdateSecuritySettings(ctx, settings.Security, settings.Revision)
-	if err != nil {
-		t.Fatal(err)
-	}
-	definition := domainworkflows.Definition{ID: "full_flow", Name: "Full", Steps: []domainworkflows.Step{{ID: "run", Name: "Run", Runtime: "codex", Sandbox: "full", WorkerID: "local", Prompt: "Run"}}}
-	if _, err := app.SaveDefinition(ctx, definition); err != nil {
-		t.Fatal(err)
-	}
-	workspace, err := app.AddWorkspace(ctx, AddWorkspaceInput{Path: t.TempDir(), DefaultSandbox: "full"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	task, err := app.CreateTask(ctx, CreateTaskInput{WorkspaceID: workspace.ID, WorkflowID: definition.ID, Title: "full", Prompt: "full"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := app.StartRun(ctx, task.ID); errorCode(err) != "security_full_sandbox_confirmation_required" {
-		t.Fatalf("start without confirmation = %v", err)
-	}
-	preview, err := app.PreviewRun(ctx, task.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !preview.RequiresFullSandboxConfirmation || preview.ConfirmationToken == "" {
-		t.Fatalf("preview = %+v", preview)
-	}
-	resolved, resolution, err := app.resolveRunSettings(ctx, task.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	run, err := orchestrator.StartTaskResolved(ctx, task.ID, resolved, resolution)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := app.RecoverInterruptedRuns(ctx); err != nil {
-		t.Fatal(err)
-	}
-	settings, err = app.GetSettings(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	settings.Security = domainsettings.Defaults().Security
-	if _, err := app.UpdateSecuritySettings(ctx, settings.Security, settings.Revision); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := app.ResumeRun(ctx, run.ID, ""); errorCode(err) != "security_full_sandbox_disabled" {
-		t.Fatalf("resume after downgrade = %v", err)
+	resolved, _, err := app.resolveRunSettings(ctx, task.ID)
+	if err != nil || len(resolved.Steps) != 1 || resolved.Steps[0].Sandbox != "full" {
+		t.Fatalf("resolved = %+v, %v", resolved, err)
 	}
 }
 
@@ -411,42 +367,43 @@ func errorCode(err error) string {
 	return ""
 }
 
-func TestGlobalDefaultFullSandboxRequiresConfirmation(t *testing.T) {
-	app, _ := newStorageTestApp(t)
-	ctx := context.Background()
-	if err := app.InitializeSettings(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := app.EnsureBuiltinDefinitions(ctx); err != nil {
-		t.Fatal(err)
-	}
-	settings, err := app.GetSettings(ctx)
+func TestSessionAccessSurvivesDefaultChanges(t *testing.T) {
+	ctx := t.Context()
+	app, _ := newLocalTestApp(t, completingEngine{})
+	w, err := app.AddWorkspace(ctx, AddWorkspaceInput{Path: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings.Security.AllowFullSandbox = true
-	settings.Security.ConfirmFullSandboxEveryRun = true
-	settings, err = app.UpdateSecuritySettings(ctx, settings.Security, settings.Revision)
+	cfg, err := app.GetSettings(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings.Execution.DefaultSandbox = "full"
-	if _, err := app.UpdateExecutionSettings(ctx, settings.Execution, settings.Revision); err != nil {
-		t.Fatal(err)
-	}
-	workspace, err := app.AddWorkspace(ctx, AddWorkspaceInput{Path: t.TempDir()})
+	cfg, err = app.UpdateAccessSettings(ctx, "read-only", cfg.Security, cfg.Revision)
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, err := app.CreateTask(ctx, CreateTaskInput{WorkspaceID: workspace.ID, WorkflowID: "single_agent", Title: "full Agent", Prompt: "work outside the project", Harness: "codex"})
-	if err != nil {
-		t.Fatal(err)
+	newTask := func(choice string) string {
+		t.Helper()
+		task, err := app.CreateTask(ctx, CreateTaskInput{WorkspaceID: w.ID, WorkflowID: directAgentWorkflowID, Harness: "codex", Title: "check", Prompt: "check", Sandbox: choice})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return task.ID
 	}
-	preview, err := app.PreviewRun(ctx, task.ID)
-	if err != nil {
-		t.Fatal(err)
+	first, second := newTask(""), newTask("full")
+	cfg, err = app.ResetSettingsSection(ctx, "execution", cfg.Revision)
+	if err != nil || cfg.Execution.DefaultSandbox != "read-only" {
+		t.Fatalf("execution reset changed access: %+v, %v", cfg.Execution, err)
 	}
-	if !preview.RequiresFullSandboxConfirmation || preview.ConfirmationToken == "" {
-		t.Fatalf("preview = %+v", preview)
+	cfg, err = app.ResetSettingsSection(ctx, "security", cfg.Revision)
+	if err != nil || cfg.Execution.DefaultSandbox != "workspace-write" {
+		t.Fatalf("access reset = %+v, %v", cfg.Execution, err)
+	}
+	third := newTask("")
+	for id, want := range map[string]string{first: "read-only", second: "full", third: "workspace-write"} {
+		def, _, err := app.resolveRunSettings(ctx, id)
+		if err != nil || len(def.Steps) != 1 || def.Steps[0].Sandbox != want {
+			t.Fatalf("resolved session %s = %+v, %v, want %s", id, def, err, want)
+		}
 	}
 }

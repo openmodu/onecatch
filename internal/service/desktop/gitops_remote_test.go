@@ -49,7 +49,7 @@ func TestRemoteFSGitControlsRunAgainstTargetWorkspace(t *testing.T) {
 			CredentialID: "sshcred_0123456789abcdef0123456789abcdef",
 			SSHOptions:   []string{"ProxyJump=bastion"},
 		},
-		DefaultSandbox: "workspace-write", CreatedAt: now, LastOpenedAt: now,
+		CreatedAt: now, LastOpenedAt: now,
 	}
 	if err := store.Repos.Tasks.SaveWorkspace(ctx, workspace); err != nil {
 		t.Fatal(err)

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	domainharnesses "github.com/openmodu/onecatch/internal/domain/harnesses"
+	access "github.com/openmodu/onecatch/internal/domain/sandbox"
 	domainworkspaces "github.com/openmodu/onecatch/internal/domain/workspaces"
 )
 
@@ -94,7 +95,7 @@ func Validate(task Task) error {
 	if task.ExecutionMode != "" && task.ExecutionMode != ExecutionImmediate && task.ExecutionMode != ExecutionQueued {
 		return ErrInvalid
 	}
-	if task.Sandbox != "" && task.Sandbox != "read-only" && task.Sandbox != "workspace-write" && task.Sandbox != "full" {
+	if task.Sandbox != "" && !access.Valid(task.Sandbox) {
 		return ErrInvalid
 	}
 	if task.Harness != "" && !domainharnesses.IsKnown(task.Harness) {

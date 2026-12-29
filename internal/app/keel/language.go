@@ -41,6 +41,13 @@ func (a *app) applyLanguage() {
 	} else {
 		locale.Apply(locale.Chinese())
 	}
+	a.sandbox.Hint(uiText("会话权限")).SetEntries(accessEntries(false)...)
+	a.updateWorkerSandbox()
+	if p := a.settingsPanel; p != nil {
+		if selector := p.selects["default-sandbox"]; selector != nil {
+			selector.Hint(uiText("默认访问权限")).SetEntries(accessEntries(false)...)
+		}
+	}
 }
 func (p *settingsPage) languageSetting() kit.SettingItem {
 	return kit.SettingItem{Label: "界面语言", Description: "导航、设置和系统提示使用的语言。任务内容保持原文。", Control: el.ViewFunc(func(cx *el.Context) el.Element {
@@ -56,16 +63,22 @@ func (p *settingsPage) languageSetting() kit.SettingItem {
 }
 
 var englishUI = map[string]string{
-	"默认 Agent":   "Default agent",
-	"手机最高权限":     "Phone access limit",
-	"继承全局设置":     "Use global default",
-	"随全局默认权限变化":  "Follow the global access setting",
-	"版本、更新说明与安装": "Version, release notes and installation",
-	"检查更新…":      "Check for updates…",
-	"发现新版本 %s":   "Version %s is available",
-	"查看更新":       "View update",
-	"暂不更新":       "Dismiss update",
-	"当前版本：%s":    "Current version: %s",
+	"默认 Agent":      "Default agent",
+	"只读访问":          "Read-only access",
+	"仅查看文件，不允许修改":   "View files only",
+	"允许修改当前工作区内的文件": "Edit files in this workspace",
+	"可联网并修改工作区外的文件": "Edit any file, use network",
+	"桌面和手机的新会话使用此权限。已有会话保留各自的选择。": "Applies to new desktop and mobile sessions. Existing sessions keep their own access.",
+	"远端执行暂不支持完全访问":                "Local execution only",
+	"新会话":                         "New sessions",
+	"会话权限":                        "Session access",
+	"默认权限与诊断":                     "Default access and diagnostics",
+	"版本、更新说明与安装":                  "Version, release notes and installation",
+	"检查更新…":                       "Check for updates…",
+	"发现新版本 %s":                    "Version %s is available",
+	"查看更新":                        "View update",
+	"暂不更新":                        "Dismiss update",
+	"当前版本：%s":                     "Current version: %s",
 	"启动后自动检查更新，也可以手动检查。": "Updates are checked after startup. You can also check manually.",
 	"已是最新版本": "You're up to date",
 	"此构建未启用自动更新，请从发布页下载正式版本。": "Automatic updates are disabled in this build. Download a release from the releases page.",
@@ -239,7 +252,6 @@ var englishUI = map[string]string{
 	"停止":     "Stop",
 	"停止当前轮次": "Stop current turn",
 	"允许一次":   "Allow once",
-	"允许完全访问": "Allow full access",
 	"允许手机连接": "Allow phones to connect",
 	"先实现，再由另一位 Agent 审查":                "Implement, then get an independent review",
 	"先预览将删除的历史运行，再确认清理。支持 30、90、180 天。": "Review old runs before deleting them. Choose a retention period of 30, 90, or 180 days.",
@@ -351,7 +363,7 @@ var englishUI = map[string]string{
 	"应用名称":        "App name",
 	"开发版本不提供自动更新": "Automatic updates are disabled in development builds",
 	"开启":          "On",
-	"开启后，同一局域网里的 OneCatch 手机端可以连上这台电脑，使用这里配置好的 Harness 跑任务。连接走 HTTPS，手机在配对时会记住这台电脑的证书指纹。": "Lets the OneCatch app on your phone reach this computer over the local network and run tasks with the harnesses you configured here. The connection uses HTTPS, and the phone pins this computer's certificate while pairing.",
+	"已配对的手机可在同一局域网内用这台电脑运行任务，也能为会话选择完全访问。连接走 HTTPS，手机在配对时会记住这台电脑的证书指纹。": "Paired phones on this network can run tasks on this computer and select full access for a session. The connection uses HTTPS, and the phone pins this computer's certificate while pairing.",
 	"当前分区有未保存的修改": "This section has unsaved changes",
 	"当前已是最新版本":    "You're running the latest version",
 	"当前版本仅展示功能入口，暂不支持启用、配置或管理。": "This entry is for preview only. Enabling, configuration, and management are not available yet.",
@@ -379,8 +391,6 @@ var englishUI = map[string]string{
 	"拖动节点调整布局 · 点击边上的 × 删除依赖": "Drag nodes to arrange them · select × on an edge to remove the dependency",
 	"按轮同步":   "Sync each turn",
 	"换一个配对码": "Create a new code",
-	"授权":     "Permissions",
-	"授权与诊断":  "Permissions and diagnostics",
 	"排队":     "Queued",
 	"推理":     "Reasoning",
 	"推理强度":   "Reasoning effort",
@@ -454,11 +464,10 @@ var englishUI = map[string]string{
 	"正在连接…":             "Connecting…",
 	"步骤名称":              "Step name",
 	"每个 Skill 通过 rsync 单独同步到目标目录；Skill 内已删除的资源会清理，但不会删除目标应用中非 OneCatch 管理的其他 Skill。": "Each skill is synced independently with rsync. Deleted resources inside managed skills are cleaned up without deleting unrelated skills in the target app.",
-	"每日用量":         "Daily usage",
-	"每次完全访问运行都需确认": "Confirm full access on every run",
-	"每行一个参数":       "One argument per line",
-	"永久保留":         "Keep forever",
-	"沙箱":           "Sandbox",
+	"每日用量":   "Daily usage",
+	"每行一个参数": "One argument per line",
+	"永久保留":   "Keep forever",
+	"沙箱":     "Sandbox",
 	"沙箱内已有目录；开启同步后，在此目录下创建项目副本。": "An existing sandbox directory. Synced project copies are created beneath it.",
 	"沙箱工作目录":      "Sandbox working directory",
 	"沙箱连接 URL":    "Sandbox connection URL",

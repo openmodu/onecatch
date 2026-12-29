@@ -2090,12 +2090,7 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 			)
 		a.attachReliableTap(cx, "attach-"+a.run.ID, attachBtn, a.busy, a.pickImages)
 
-		accessIcon, accessColor, accessBg := "shield-check", ui.muted, ui.subtle
-		if a.run.Sandbox == "read-only" {
-			accessIcon = "lock"
-		} else if a.run.Sandbox == "full" {
-			accessIcon, accessColor, accessBg = "shield-alert", ui.warning, ui.warningSoft
-		}
+		accessIcon, accessColor, accessBg := sandboxVisual(a.run.Sandbox)
 		accessBtn := row().Name("会话权限").Gap(5).H(el.Dp(32)).Px(10).Rounded(9).NoShrink().
 			Bg(accessBg).
 			Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
@@ -2171,12 +2166,7 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 		Child(assets.Lucide(cx, "paperclip", 18, attachIconColor))
 	a.attachReliableTap(cx, "attach-"+a.run.ID, attachBtn, a.busy, a.pickImages)
 
-	accessIcon, accessColor, accessBg := "shield-check", ui.muted, transparent()
-	if a.run.Sandbox == "read-only" {
-		accessIcon = "lock"
-	} else if a.run.Sandbox == "full" {
-		accessIcon, accessColor, accessBg = "shield-alert", ui.warning, ui.warningSoft
-	}
+	accessIcon, accessColor, accessBg := sandboxVisual(a.run.Sandbox)
 	accessBtn := el.Div().W(el.Dp(36)).H(el.Dp(36)).NoShrink().Rounded(18).Center().
 		Bg(accessBg).Name("会话权限").
 		Active(func(s *el.Style) { s.Bg(ui.subtle) }).

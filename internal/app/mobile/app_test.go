@@ -596,21 +596,21 @@ func TestDescribeActionErrorSurfacesPolicyRejectionsWithoutMarkingStale(t *testi
 		wantStale bool
 	}{
 		{
-			name:      "full sandbox conversation blocked",
-			err:       worker.RemoteError{Code: "shared_run_failed", Message: "phone_sandbox_exceeded: 此对话的权限高于手机或项目上限，请新建任务"},
-			wantMsg:   "此对话的权限高于手机或项目上限，请新建任务",
+			name:      "remote FS full sandbox blocked",
+			err:       worker.RemoteError{Code: "shared_run_failed", Message: "remote_fs_full_sandbox_unsupported: remote FS workspaces do not support full access"},
+			wantMsg:   "远端目录暂不支持完全访问",
 			wantStale: false,
 		},
 		{
 			name:      "read-only worktree blocked",
 			err:       worker.RemoteError{Code: "shared_run_failed", Message: "phone_read_only: read-only tasks cannot create a worktree"},
-			wantMsg:   "当前项目为只读权限，无法新建 Worktree",
+			wantMsg:   "只读访问无法新建 Worktree",
 			wantStale: false,
 		},
 		{
 			name:      "old host without sandbox support",
-			err:       worker.RemoteError{Code: "phone_sandbox_unsupported", Message: "host does not support project permissions"},
-			wantMsg:   "电脑端不支持项目权限，请更新电脑端后重试",
+			err:       worker.RemoteError{Code: "phone_sandbox_unsupported", Message: "host does not support per-session permissions"},
+			wantMsg:   "电脑端暂不支持自定义会话权限，请更新电脑端后重试",
 			wantStale: false,
 		},
 		{
@@ -628,12 +628,13 @@ func TestDescribeActionErrorSurfacesPolicyRejectionsWithoutMarkingStale(t *testi
 	}
 }
 
-func TestConversationAccessPickerShowsCurrentAndLimits(t *testing.T) {
+func TestConversationAccessPickerShowsThreeChoices(t *testing.T) {
 	a := &client{
 		page:     conversation,
 		expanded: map[string]bool{},
 		host: mobile.HostSnapshot{
-			Projects: []worker.WorkspaceMapping{{ID: "p1", Name: "OneCatch", PhoneSandbox: "full"}},
+			DefaultSandbox: "workspace-write",
+			Projects:       []worker.WorkspaceMapping{{ID: "p1", Name: "OneCatch"}},
 		},
 		run: mobile.RunView{
 			ID: "r1", ConversationID: "c1", WorkspaceID: "p1", Title: "iPad UI",
@@ -644,7 +645,7 @@ func TestConversationAccessPickerShowsCurrentAndLimits(t *testing.T) {
 	a.setMessages()
 	ui := windowtest.New(t, window.Options{Width: 390, Height: 820, Content: el.Root(a)})
 	ui.Click("会话权限")
-	ui.Want("只读")
-	ui.Want("项目内可写")
+	ui.Want("只读访问")
+	ui.Want("工作区访问")
 	ui.Want("完全访问")
 }

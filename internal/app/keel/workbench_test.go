@@ -190,11 +190,11 @@ func TestProjectEditingPreservesRemoteIdentityAndDefaults(t *testing.T) {
 	}
 	a := newApp(b)
 	defer a.close()
-	workspace := domainworkspaces.Workspace{ID: "remote", Name: "Remote", Path: "/srv/code", DefaultSandbox: "read-only", AutoWorktree: false, RemoteFS: &domainworkspaces.RemoteFS{Host: "server", Root: "/srv/code", Username: "user", SSHOptions: []string{"-p", "2222"}}}
+	workspace := domainworkspaces.Workspace{ID: "remote", Name: "Remote", Path: "/srv/code", AutoWorktree: false, RemoteFS: &domainworkspaces.RemoteFS{Host: "server", Root: "/srv/code", Username: "user", SSHOptions: []string{"-p", "2222"}}}
 	a.workspaces = []domainworkspaces.Workspace{workspace}
 	a.editProject(workspace.ID)
 	input, err := a.projectInput()
-	if err != nil || input.RemoteFS == nil || input.RemoteFS.Host != "server" || input.DefaultSandbox != "read-only" || len(input.RemoteFS.SSHOptions) != 2 || input.Path != "/srv/code" {
+	if err != nil || input.RemoteFS == nil || input.RemoteFS.Host != "server" || len(input.RemoteFS.SSHOptions) != 2 || input.Path != "/srv/code" {
 		t.Fatalf("remote defaults lost: %+v, %v", input, err)
 	}
 	a.newProject()

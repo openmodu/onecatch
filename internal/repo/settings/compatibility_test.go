@@ -134,3 +134,29 @@ func TestIncompatibleSchemaAndInvalidKnownSettingsStayProtected(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyAccessSettingsRetireOnSave(t *testing.T) {
+	raw := json.RawMessage(`{"execution":{"defaultSandbox":"full"},"security":{"allowFullSandbox":false,"confirmFullSandboxEveryRun":true,"phoneSandbox":"read-only","futureOption":true}}`)
+	cfg, err := decodeCompatibleSettings(raw)
+	if err != nil || cfg.Execution.DefaultSandbox != "workspace-write" {
+		t.Fatalf("disabled full access became %q, %v", cfg.Execution.DefaultSandbox, err)
+	}
+	cfg.Execution.DefaultSandbox = "full"
+	saved, err := mergeCompatibleSettings(raw, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct{ Security map[string]json.RawMessage }
+	if err := json.Unmarshal(saved, &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"allowFullSandbox", "confirmFullSandboxEveryRun", "phoneSandbox"} {
+		if _, ok := doc.Security[field]; ok {
+			t.Errorf("still storing %q", field)
+		}
+	}
+	cfg, err = decodeCompatibleSettings(saved)
+	if err != nil || cfg.Execution.DefaultSandbox != "full" || string(doc.Security["futureOption"]) != "true" {
+		t.Fatalf("saved access settings = %s, %v", saved, err)
+	}
+}

@@ -90,7 +90,7 @@ type client struct {
 	address, code, problem  string
 	busy, confirmStop       bool
 	stale, dark             bool
-	accessProject           string
+	composeSandbox          string
 	accessRun               mobile.RunView
 	project, harness, draft string
 	model, reasoningEffort  string
@@ -311,6 +311,8 @@ func (a *client) navigate(p screen) {
 		a.hideSidebar = false
 	}
 	a.page = p
+	a.composeSandbox = ""
+	a.accessRun = mobile.RunView{}
 	a.checkDevices()
 	a.inboxPull = inboxPullGesture{}
 	a.replyProfile = nil
@@ -494,6 +496,7 @@ func (a *client) syncInbox() {
 			a.syncRecovered()
 			a.rememberProjectNames()
 			a.ensureDefaultCompose()
+			a.syncComposeWorktree()
 			return true
 		})
 	}()
@@ -615,6 +618,9 @@ func (a *client) show(view mobile.RunView) {
 	a.stale = false
 	a.pollFailures = 0
 	a.run = view
+	if a.composePicker == composePickerRunAccess && a.accessRun.ID == view.ID {
+		a.accessRun = view
+	}
 	a.loadReplyProfile()
 	a.setMessages()
 	if a.opening {
@@ -781,7 +787,7 @@ func (a *client) pollRun() {
 
 // describeActionError turns a host response into a clear user message and
 // reports whether delivery was uncertain (network/timeout) and requires resync.
-// Explicit HTTP 4xx policy rejections (e.g. phone_sandbox_exceeded) must surface
+// Explicit HTTP 4xx policy rejections (e.g. phone_read_only) must surface
 // their reason without locking the composer behind stale reconnect UI.
 func describeActionError(err error, fallback string) (string, bool) {
 	var remote worker.RemoteError
@@ -790,7 +796,7 @@ func describeActionError(err error, fallback string) (string, bool) {
 	}
 	switch remote.Code {
 	case "phone_sandbox_unsupported":
-		return "电脑端不支持项目权限，请更新电脑端后重试", false
+		return "电脑端暂不支持自定义会话权限，请更新电脑端后重试", false
 	case "worker_unauthorized":
 		return accessDeniedNotice, false
 	case "worker_runtime_unavailable":
@@ -802,31 +808,27 @@ func describeActionError(err error, fallback string) (string, bool) {
 		detail = strings.TrimSpace(detail)
 		if ok {
 			switch code {
-			case "phone_sandbox_exceeded":
-				return cmp.Or(detail, "此对话的权限高于手机或项目上限，请切换会话权限或新建任务"), false
-			case "workspace_sandbox_exceeded":
-				return cmp.Or(detail, "当前项目限制了最高权限，无法切换到更高权限"), false
+			case "remote_fs_full_sandbox_unsupported":
+				return "远端目录暂不支持完全访问", false
 			case "run_invalid_state":
 				return cmp.Or(detail, "请先等待当前轮次结束或中断后再操作"), false
-			case "phone_read_only":
+			case "phone_read_only", "task_read_only":
 				lower := strings.ToLower(detail)
 				switch {
 				case strings.Contains(lower, "worktree"):
-					return "当前项目为只读权限，无法新建 Worktree", false
+					return "只读访问无法新建 Worktree", false
 				case strings.Contains(lower, "branch"):
-					return "当前项目为只读权限，无法切换分支", false
+					return "只读访问无法切换分支", false
 				}
-				return cmp.Or(detail, "当前项目为只读权限，无法执行此操作"), false
+				return cmp.Or(detail, "只读访问无法执行此操作"), false
 			case "phone_sandbox_invalid":
-				return "项目权限参数无效，请重新选择", false
+				return "会话权限参数无效，请重新选择", false
 			case "workspace_not_found":
 				return "该项目已不在电脑端共享列表中，请刷新项目列表", false
 			case "task_not_found", "run_not_found":
 				return "电脑端未找到此会话，请刷新会话列表", false
 			case "runtime_locked":
 				return "此会话已绑定原有 Agent，无法切换", false
-			case "security_full_sandbox_disabled", "security_full_sandbox_confirmation_required":
-				return "此对话需要电脑端完全访问确认，请先在电脑端操作或新建任务", false
 			}
 		}
 		return fallback, false
@@ -859,8 +861,10 @@ func (a *client) send() {
 		WorktreeID:      strings.TrimSpace(a.worktreeID),
 		Branch:          strings.TrimSpace(a.worktreeBranch),
 	}
-	if a.page == compose || a.page == inbox {
-		input.Sandbox = a.projectAccess(a.project)
+	// The desktop resolves its current default at creation. A cached default
+	// must never override it or change an existing conversation on follow-up.
+	if (a.page == compose || a.page == inbox) && a.composeSandbox != "" {
+		input.Sandbox = a.effectiveComposeSandbox()
 	}
 	if a.page == conversation {
 		run := a.run
@@ -938,6 +942,7 @@ func (a *client) ensureDefaultCompose() {
 
 func (a *client) initCompose(defaultProject string) {
 	a.project = defaultProject
+	a.composeSandbox = ""
 	a.harness = ""
 	if names := a.runtimes(); len(names) > 0 {
 		a.harness = names[0]
@@ -977,12 +982,13 @@ func (a *client) loadComposeOptions() {
 		defer cancel()
 		opts, err := a.service.ComposeOptions(ctx, workerID, projectID, runtimeID)
 		core.UpdateIf(func() bool {
-			if a.composeReqGen != gen || (a.page != compose && a.page != inbox) {
+			if a.composeReqGen != gen || a.device.ID != workerID || (a.page != compose && a.page != inbox) {
 				return false
 			}
 			a.composeLoading = false
 			if err == nil {
 				a.composeOpts = opts
+				a.applyComposeDefault(opts.DefaultSandbox)
 				if a.reasoningEffort != "" && !slices.Contains(a.availableComposeEfforts(), a.reasoningEffort) {
 					a.reasoningEffort = ""
 				}

@@ -13,7 +13,7 @@ OneCatch does not broker model accounts or require uploading your repository to 
 - **Runs agents directly:** Supports Codex, Claude Code, Modu Code, Pi, Grok Build, TRAE CLI, DeepSeek Harness, and Antigravity CLI. OneCatch discovers CLIs on `PATH`; Modu Code can also use its embedded SDK. Where supported, you can select the executable, model, reasoning effort, and inherited environment variables.
 - **Orchestrates workflows:** A workflow is a graph of steps. Dependency edges decide order, and independent steps run concurrently. A checking step can return `rework` along a rework edge: the feedback goes back to that earlier step in its own resumed session, and only the steps in between run again. Steps can be agents (each with its own harness and model) or shell commands such as an E2E suite. You can pause a run at any time, leave a step a message, or rerun from any step.
 - **Lets you intervene:** Inspect messages, tool calls, command output, and token usage. Queue instructions for the next turn, or interrupt the current turn and insert a high-priority instruction. Harnesses that support resume reuse their original sessions.
-- **Controls access boundaries:** Each task or node can be read-only, workspace-write, or full access. Full access is disabled by default. If enabled, OneCatch still asks for confirmation before each run by default.
+- **Session access** — Choose read-only, workspace access, or full access under **Settings → Security → Default permissions**. New desktop and phone sessions share this default. Existing sessions keep their own choice.
 - **Manages local workspaces:** Browse and edit files, use a multi-tab split terminal, inspect Git status and diffs, and ask an agent to review uncommitted changes without modifying them.
 - **Connects local agents to remote directories:** Remote FS operates on a remote workspace through SSH/SFTP while keeping the harness and model credentials local. It currently supports Codex, Claude Code, and Modu Code. This mode is not yet available from the Windows desktop app.
 
@@ -63,7 +63,7 @@ Build the ARM64 Android development APK with `sh build/keel/android.sh` (Android
 
 On a trusted LAN, enable **Settings → Connect from your phone** on the desktop and generate a pairing code. Find the computer on the phone or enter its HTTPS address, verify the address and enter the code. The phone stores credentials, a certificate fingerprint and cached history. The host must stay online to run tasks. While a running conversation is open, the desktop app or `onecatch serve` pushes updates over a secure WebSocket (WSS) on the same port. The phone falls back to HTTPS polling if the stream drops or the host is older. Messages, approvals and answers use HTTPS. Choose an option or type an answer for each question in the conversation card, then submit. Handle secret inputs on the computer.
 
-Tap the settings icon beside a project in the conversation list or open **Project permissions** under **New task**. Choose the host default, read-only, or workspace write. The phone saves this choice per host and project for new tasks only. Existing sessions and desktop defaults stay unchanged. The host enforces its permission limits. Update both the phone app and the host (desktop app or `onecatch serve`) to use this setting.
+Tap **Session access** when starting a task or in an existing conversation. The choice stays with that session across desktop and phone. Pause the current turn or wait for it to finish before switching. Remote filesystems and remote workers do not support full access.
 
 ### Phone access without a desktop window
 
@@ -76,18 +76,17 @@ go build -tags onecatch_headless,onecatch_worker -o bin/headless/onecatch ./cmd/
 ./bin/headless/onecatch serve --data-dir ~/.onecatch-phone --pair
 ```
 
-Run `onecatch config` to choose the default project access, full access switch, confirmation for each full-access run, phone limit and preferred agent. Fresh settings select Codex and workspace write, disable full access and enable confirmation. Existing projects retain their explicit settings. Use the same `--data-dir` on each command for a separate store.
+Run `onecatch config` to choose the default session access and preferred agent. New installations use workspace access and Codex. Use the same `--data-dir` on each command for a separate store.
 
 | Command | Effect |
 | --- | --- |
 | `onecatch project add .` | Resolve symlinks and register the absolute path |
-| `onecatch project list` | Show paths, permissions and inheritance |
-| `onecatch project edit .` | Change access for an existing local project |
+| `onecatch project list` | Show project names and paths |
 | `onecatch project remove .` | Confirm removal from the list, keeping files and history |
 
-Choose `0` to follow global settings (the default for new projects), `1` for read-only, `2` for workspace write or `3` for full access when enabled globally. Press Enter for the displayed choice or `q` to cancel. Manage projects in another terminal while serving and refresh the project list on the phone.
+Choose `1` for read-only, `2` for workspace access or `3` for full access. Press Enter for the displayed choice or `q` to cancel. Manage projects in another terminal while serving and refresh the project list on the phone.
 
-Phone agent tasks use the stricter of the phone and project limits, up to workspace write. Lowering a limit does not interrupt active tasks. If an existing session exceeds the new limit, view its history and start a new task to continue from the phone. Read-only applies to agent execution. OneCatch still stores tasks and attachments.
+**Full access lets the agent use the network and modify files outside the workspace.** Paired phones can select it too. Read-only applies to agent execution. OneCatch still stores tasks and attachments.
 
 Select the computer on the phone or enter the printed HTTPS address, verify it and enter the one-time code. Keep the command running. Press Ctrl+C to stop. Restart with `./bin/headless/onecatch serve --data-dir ~/.onecatch-phone`. Add `--pair` again for a new phone or an expired code. The server listens on all interfaces on port 9232 by default. Use `--port` to change it.
 

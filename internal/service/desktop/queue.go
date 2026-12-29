@@ -10,8 +10,8 @@ import (
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
 )
 
-func (a *Service) EnqueueTask(ctx context.Context, taskID, confirmationToken string) (domaintasks.Task, error) {
-	if err := a.validateTaskSecurity(ctx, taskID, confirmationToken); err != nil {
+func (a *Service) EnqueueTask(ctx context.Context, taskID string) (domaintasks.Task, error) {
+	if _, _, err := a.resolveRunSettings(ctx, taskID); err != nil {
 		return domaintasks.Task{}, err
 	}
 	task, err := a.store.Repos.Tasks.GetTask(ctx, strings.TrimSpace(taskID))
@@ -135,18 +135,14 @@ func (a *Service) reconcileWorkspaceQueue(workspaceID string) {
 	if err := a.store.Repos.Tasks.SaveTask(context.Background(), task); err != nil {
 		return
 	}
-	if _, err := a.startRunAuthorized(context.Background(), task.ID); err != nil {
+	if _, err := a.StartRun(context.Background(), task.ID); err != nil {
 		task.Status = domaintasks.StatusPaused
 		task.UpdatedAt = time.Now().UTC()
 		_ = a.store.Repos.Tasks.SaveTask(context.Background(), task)
 	}
 }
 
-func (a *Service) startRunAuthorized(ctx context.Context, taskID string) (domainworkflows.Run, error) {
-	return a.startRunAuthorizedMode(ctx, taskID, nil)
-}
-
-func (a *Service) startRunAuthorizedMode(ctx context.Context, taskID string, loop *bool) (domainworkflows.Run, error) {
+func (a *Service) startRun(ctx context.Context, taskID string, loop *bool) (domainworkflows.Run, error) {
 	definition, resolution, err := a.resolveRunSettings(ctx, taskID)
 	if err != nil {
 		return domainworkflows.Run{}, err

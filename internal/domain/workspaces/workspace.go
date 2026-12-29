@@ -16,18 +16,16 @@ var (
 )
 
 type Workspace struct {
-	InheritSandbox bool      `json:"inheritSandbox,omitempty"`
-	AutoWorktree   bool      `json:"autoWorktree"`
-	LockID         string    `json:"-"`
-	ID             string    `json:"id"`
-	Name           string    `json:"name"`
-	Path           string    `json:"path"`
-	RemoteFS       *RemoteFS `json:"remoteFs,omitempty"`
-	DefaultSandbox string    `json:"defaultSandbox"`
-	Pinned         bool      `json:"pinned,omitempty"`
-	Hidden         bool      `json:"hidden,omitempty"`
-	CreatedAt      time.Time `json:"createdAt"`
-	LastOpenedAt   time.Time `json:"lastOpenedAt"`
+	AutoWorktree bool      `json:"autoWorktree"`
+	LockID       string    `json:"-"`
+	ID           string    `json:"id"`
+	Name         string    `json:"name"`
+	Path         string    `json:"path"`
+	RemoteFS     *RemoteFS `json:"remoteFs,omitempty"`
+	Pinned       bool      `json:"pinned,omitempty"`
+	Hidden       bool      `json:"hidden,omitempty"`
+	CreatedAt    time.Time `json:"createdAt"`
+	LastOpenedAt time.Time `json:"lastOpenedAt"`
 }
 
 // RemoteFS identifies a directory reached through the user's OpenSSH
@@ -84,12 +82,7 @@ func Validate(workspace Workspace) error {
 			return ErrInvalid
 		}
 	}
-	switch workspace.DefaultSandbox {
-	case "", "read-only", "workspace-write", "full":
-		return nil
-	default:
-		return ErrInvalid
-	}
+	return nil
 }
 
 // Worktree is a discovered checkout. ContextID is scoped to its parent project;

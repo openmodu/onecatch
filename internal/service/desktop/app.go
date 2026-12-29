@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	access "github.com/openmodu/onecatch/internal/domain/sandbox"
 	domainsettings "github.com/openmodu/onecatch/internal/domain/settings"
 	domaintasks "github.com/openmodu/onecatch/internal/domain/tasks"
 	domainteam "github.com/openmodu/onecatch/internal/domain/team"
@@ -59,22 +60,20 @@ func (e Error) Error() string { return e.Code + ": " + e.Message }
 func coded(code, message string) error { return Error{Code: code, Message: message} }
 
 type AddWorkspaceInput struct {
-	AutoWorktree   *bool                      `json:"autoWorktree,omitempty"`
-	Path           string                     `json:"path"`
-	Name           string                     `json:"name,omitempty"`
-	DefaultSandbox string                     `json:"defaultSandbox,omitempty"`
-	RemoteFS       *domainworkspaces.RemoteFS `json:"remoteFs,omitempty"`
-	Password       string                     `json:"password,omitempty"`
+	AutoWorktree *bool                      `json:"autoWorktree,omitempty"`
+	Path         string                     `json:"path"`
+	Name         string                     `json:"name,omitempty"`
+	RemoteFS     *domainworkspaces.RemoteFS `json:"remoteFs,omitempty"`
+	Password     string                     `json:"password,omitempty"`
 }
 
 type UpdateWorkspaceInput struct {
-	AutoWorktree   *bool                      `json:"autoWorktree,omitempty"`
-	ID             string                     `json:"id"`
-	Path           string                     `json:"path"`
-	Name           string                     `json:"name,omitempty"`
-	DefaultSandbox string                     `json:"defaultSandbox,omitempty"`
-	RemoteFS       *domainworkspaces.RemoteFS `json:"remoteFs,omitempty"`
-	Password       string                     `json:"password,omitempty"`
+	AutoWorktree *bool                      `json:"autoWorktree,omitempty"`
+	ID           string                     `json:"id"`
+	Path         string                     `json:"path"`
+	Name         string                     `json:"name,omitempty"`
+	RemoteFS     *domainworkspaces.RemoteFS `json:"remoteFs,omitempty"`
+	Password     string                     `json:"password,omitempty"`
 }
 
 type WorkspaceStatus struct {
@@ -133,7 +132,6 @@ type ResumeRunInput struct {
 	Model           string `json:"model,omitempty"`
 	ReasoningEffort string `json:"reasoningEffort,omitempty"`
 	ServiceTier     string `json:"serviceTier,omitempty"`
-	Sandbox         string `json:"sandbox,omitempty"`
 }
 
 type PermissionDecisionInput struct {
@@ -248,7 +246,6 @@ type Service struct {
 	worktreeMu        sync.RWMutex
 	cleanupMu         sync.Mutex
 	cleanupPlans      map[string]cleanupPlan
-	confirmations     map[string]runConfirmation
 	settingsReload    func(domainsettings.Settings) error
 	queueMu           sync.Mutex
 	followUpMu        sync.Mutex
@@ -280,7 +277,6 @@ func NewService(store *localstore.Store, orchestrator *workflowuc.Usecase, runti
 		workers: worker.NewRegistry(filepath.Join(store.Data.Paths.Root, "workers.json")), workerClient: worker.NewClient(),
 		settings:          settingsrepo.NewSettingsRepo(store.Data.Paths.Root),
 		cleanupPlans:      make(map[string]cleanupPlan),
-		confirmations:     make(map[string]runConfirmation),
 		pendingTitles:     make(map[string]string),
 		remoteFSProbe:     canonicalRemoteFSRoot,
 		remoteCredentials: sshcredentials.KeyringStore{},
@@ -490,7 +486,7 @@ func (a *Service) UpdateWorkspace(ctx context.Context, input UpdateWorkspaceInpu
 		return domainworkspaces.Workspace{}, coded("workspace_invalid", "workspace id is required")
 	}
 	return a.saveWorkspace(ctx, AddWorkspaceInput{
-		Path: input.Path, Name: input.Name, DefaultSandbox: input.DefaultSandbox,
+		Path: input.Path, Name: input.Name,
 		RemoteFS: input.RemoteFS, Password: input.Password, AutoWorktree: input.AutoWorktree,
 	}, id)
 }
@@ -608,33 +604,12 @@ func (a *Service) saveWorkspace(ctx context.Context, input AddWorkspaceInput, up
 	if name == "" {
 		name = pathpkg.Base(filepath.ToSlash(workspacePath))
 	}
-	sandbox := strings.TrimSpace(input.DefaultSandbox)
-	inherit := sandbox == "" || sandbox == "inherit"
-	if inherit {
-		settings, settingsErr := a.settings.Get(ctx)
-		if settingsErr != nil {
-			return domainworkspaces.Workspace{}, mapSettingsError(settingsErr)
-		}
-		sandbox = settings.ProjectSandbox(remoteFS != nil)
-	}
-	if sandbox == string(agentrun.SandboxFull) {
-		if remoteFS != nil {
-			return domainworkspaces.Workspace{}, coded("remote_fs_full_sandbox_unsupported", "remote FS workspaces support read-only or workspace-write sandboxing")
-		}
-		settings, settingsErr := a.settings.Get(ctx)
-		if settingsErr != nil {
-			return domainworkspaces.Workspace{}, mapSettingsError(settingsErr)
-		}
-		if !settings.Security.AllowFullSandbox {
-			return domainworkspaces.Workspace{}, coded("security_full_sandbox_disabled", "Full access sandbox is disabled in Settings")
-		}
-	}
 	now := time.Now().UTC()
 	id := workspaceID(identity)
 	if updateID != "" {
 		id = updateID
 	}
-	workspace := domainworkspaces.Workspace{InheritSandbox: inherit, ID: id, Name: name, Path: workspacePath, RemoteFS: remoteFS, DefaultSandbox: sandbox, CreatedAt: now, LastOpenedAt: now}
+	workspace := domainworkspaces.Workspace{ID: id, Name: name, Path: workspacePath, RemoteFS: remoteFS, CreatedAt: now, LastOpenedAt: now}
 	oldCredentialID := ""
 	if current, getErr := a.store.Repos.Tasks.GetWorkspace(ctx, workspace.ID); getErr == nil {
 		workspace.CreatedAt = current.CreatedAt
@@ -686,25 +661,7 @@ func canonicalRemoteFSRoot(ctx context.Context, remote domainworkspaces.RemoteFS
 }
 
 func (a *Service) ListWorkspaces(ctx context.Context) ([]domainworkspaces.Workspace, error) {
-	items, err := a.store.Repos.Tasks.ListWorkspaces(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var settings *domainsettings.Settings
-	for i := range items {
-		if !items[i].InheritSandbox {
-			continue
-		}
-		if settings == nil {
-			current, err := a.GetSettings(ctx)
-			if err != nil {
-				return nil, err
-			}
-			settings = &current
-		}
-		items[i].DefaultSandbox = settings.ProjectSandbox(items[i].RemoteFS != nil)
-	}
-	return items, nil
+	return a.store.Repos.Tasks.ListWorkspaces(ctx)
 }
 
 func (a *Service) OpenWorkspace(ctx context.Context, id string) (domainworkspaces.Workspace, error) {
@@ -763,13 +720,6 @@ func (a *Service) storedWorkspace(ctx context.Context, id string) (domainworkspa
 	workspace, err := a.store.Repos.Tasks.GetWorkspace(ctx, id)
 	if err != nil {
 		return workspace, coded("workspace_not_found", "workspace was not found")
-	}
-	if workspace.InheritSandbox {
-		settings, err := a.GetSettings(ctx)
-		if err != nil {
-			return domainworkspaces.Workspace{}, err
-		}
-		workspace.DefaultSandbox = settings.ProjectSandbox(workspace.RemoteFS != nil)
 	}
 	return workspace, nil
 }
@@ -902,7 +852,7 @@ func (a *Service) prepareDefinition(ctx context.Context, input domainworkflows.D
 	if input.Policy.StepTimeoutSeconds == 0 {
 		input.Policy.StepTimeoutSeconds = settings.Execution.StepTimeoutSeconds
 	}
-	if err := validateDefinitionSettings(input, settings); err != nil {
+	if err := validateDefinitionSettings(input, settings, false); err != nil {
 		return domainworkflows.Definition{}, err
 	}
 	return input, nil
@@ -1094,9 +1044,20 @@ func (a *Service) CreateTask(ctx context.Context, input CreateTaskInput) (domain
 	}
 	now := time.Now().UTC()
 	task := domaintasks.Task{WorkerID: workerID, ID: randomID("task"), WorkspaceID: strings.TrimSpace(input.WorkspaceID), Title: title, Prompt: strings.TrimSpace(input.Prompt), WorkflowID: strings.TrimSpace(input.WorkflowID), Sandbox: strings.TrimSpace(input.Sandbox), Harness: strings.TrimSpace(input.Harness), Model: strings.TrimSpace(input.Model), ReasoningEffort: strings.TrimSpace(input.ReasoningEffort), ServiceTier: strings.TrimSpace(input.ServiceTier), Status: domaintasks.StatusReady, ExecutionMode: domaintasks.ExecutionImmediate, CreatedAt: now, UpdatedAt: now}
-	mode, err := resolveWorktreeMode(workspace.AutoWorktree, input.WorktreeMode, input.WorktreeID)
+	// Snapshot the default once. Queuing or resuming this task after a settings
+	// change must not silently change the session's access.
+	if task.Sandbox == "" {
+		task.Sandbox = access.Resolve("", settings.Execution.DefaultSandbox, workspace.RemoteFS != nil || workerID != "")
+	}
+	if err := validateSessionSandbox(task, workspace.RemoteFS != nil); err != nil {
+		return domaintasks.Task{}, err
+	}
+	mode, err := resolveWorktreeMode(workspace.AutoWorktree && task.Sandbox != "read-only", input.WorktreeMode, input.WorktreeID)
 	if err != nil {
 		return domaintasks.Task{}, err
+	}
+	if mode == "new" && task.Sandbox == "read-only" {
+		return domaintasks.Task{}, coded("task_read_only", "read-only tasks cannot create a worktree")
 	}
 	// Validate before allocating a checkout, including local-only execution.
 	if err := domaintasks.Validate(task); err != nil {
@@ -1220,18 +1181,7 @@ func (a *Service) SearchTasks(ctx context.Context, input SearchTasksInput) (Task
 }
 
 func (a *Service) StartRun(ctx context.Context, taskID string) (domainworkflows.Run, error) {
-	return a.startRun(ctx, taskID, "")
-}
-
-func (a *Service) StartRunConfirmed(ctx context.Context, taskID, confirmationToken string) (domainworkflows.Run, error) {
-	return a.startRun(ctx, taskID, confirmationToken)
-}
-
-func (a *Service) startRun(ctx context.Context, taskID, confirmationToken string) (domainworkflows.Run, error) {
-	if err := a.validateTaskSecurity(ctx, taskID, confirmationToken); err != nil {
-		return domainworkflows.Run{}, err
-	}
-	return a.startRunAuthorized(ctx, taskID)
+	return a.startRun(ctx, taskID, nil)
 }
 
 func (a *Service) ResumeRun(ctx context.Context, runID, instruction string) (domainworkflows.Run, error) {
@@ -1275,20 +1225,6 @@ func (a *Service) ResumeRunConfigured(ctx context.Context, runID string, input R
 	if a.archivedTask(task) {
 		return run, coded("task_archived", "旧版团队任务只供查阅")
 	}
-	if requestedSandbox := strings.TrimSpace(input.Sandbox); requestedSandbox != "" {
-		currentSandbox := effectiveRunSandbox(task, definition)
-		if requestedSandbox != currentSandbox || requestedSandbox != strings.TrimSpace(task.Sandbox) {
-			updatedTask, updateErr := a.UpdateTaskSandbox(ctx, task.ID, requestedSandbox)
-			if updateErr != nil {
-				return run, updateErr
-			}
-			task = updatedTask
-			definition, err = a.store.Repos.Workflows.GetRunDefinition(ctx, runID)
-			if err != nil {
-				return run, mapError(err)
-			}
-		}
-	}
 	// In a multi-step workflow every step's Agent comes from the definition.
 	// An override without a named step would silently replace the model of
 	// whichever step ran last and discard its session, so it is ignored.
@@ -1315,14 +1251,11 @@ func (a *Service) ResumeRunConfigured(ctx context.Context, runID string, input R
 			definition = workflowuc.RefreshRunDefinition(definition, latest)
 		}
 	}
-	if err := validateDefinitionSettings(definition, settings); err != nil {
-		return run, err
-	}
 	workspace, err := a.store.Repos.Tasks.GetWorkspace(ctx, task.WorkspaceID)
 	if err != nil {
 		return run, coded("workspace_not_found", "workspace was not found")
 	}
-	if err := validateHarnessSettings(definition, settings, workspace.RemoteFS != nil); err != nil {
+	if err := validateDefinitionSettings(definition, settings, workspace.RemoteFS != nil); err != nil {
 		return run, err
 	}
 	fromStepID := strings.TrimSpace(input.FromStepID)
@@ -1359,7 +1292,24 @@ func (a *Service) ResumeRunConfigured(ctx context.Context, runID string, input R
 	return run, nil
 }
 
-func effectiveRunSandbox(task domaintasks.Task, definition domainworkflows.Definition) string {
+func validateSessionSandbox(task domaintasks.Task, remoteFS bool) error {
+	if task.Sandbox == "full" {
+		if task.WorkerID != "" && task.WorkerID != "local" {
+			return coded("worker_full_sandbox_unsupported", "remote workers do not support full access")
+		}
+		if remoteFS {
+			return coded("remote_fs_full_sandbox_unsupported", "remote FS workspaces do not support full access")
+		}
+	}
+	return nil
+}
+
+// SessionSandbox reports the session choice. Older tasks may only have a
+// permission recorded in the run snapshot.
+func SessionSandbox(task domaintasks.Task, definition domainworkflows.Definition) string {
+	if access.Valid(task.Sandbox) {
+		return task.Sandbox
+	}
 	rank := map[string]int{"read-only": 0, "workspace-write": 1, "full": 2}
 	best := ""
 	for _, step := range definition.Steps {
@@ -1377,18 +1327,14 @@ func effectiveRunSandbox(task domaintasks.Task, definition domainworkflows.Defin
 	if best != "" {
 		return best
 	}
-	if sb := strings.TrimSpace(task.Sandbox); sb != "" {
-		return sb
-	}
 	return "workspace-write"
 }
 
-// UpdateTaskSandbox switches a stopped conversation's permission level and
-// updates its resumable run definitions without discarding existing agent
-// sessions.
+// UpdateTaskSandbox changes the next turn without rewriting previous runs
+// or granting broader access to deliberately restricted workflow steps.
 func (a *Service) UpdateTaskSandbox(ctx context.Context, taskID, sandbox string) (domaintasks.Task, error) {
 	sandbox = strings.TrimSpace(sandbox)
-	if sandbox != "read-only" && sandbox != "workspace-write" && sandbox != "full" {
+	if !access.Valid(sandbox) {
 		return domaintasks.Task{}, coded("task_invalid", "sandbox must be read-only, workspace-write or full")
 	}
 	task, err := a.store.Repos.Tasks.GetTask(ctx, strings.TrimSpace(taskID))
@@ -1398,29 +1344,14 @@ func (a *Service) UpdateTaskSandbox(ctx context.Context, taskID, sandbox string)
 	if a.archivedTask(task) {
 		return domaintasks.Task{}, coded("task_archived", "旧版团队任务只供查阅")
 	}
-	settings, err := a.settings.Get(ctx)
-	if err != nil {
-		return domaintasks.Task{}, mapSettingsError(err)
-	}
 	workspace, err := a.GetWorkspace(ctx, task.WorkspaceID)
 	if err != nil {
 		return domaintasks.Task{}, err
 	}
-	if sandbox == "full" {
-		if !settings.Security.AllowFullSandbox {
-			return domaintasks.Task{}, coded("security_full_sandbox_disabled", "Full access sandbox is disabled in Settings")
-		}
-		if task.WorkerID != "" && task.WorkerID != "local" {
-			return domaintasks.Task{}, coded("worker_full_sandbox_unsupported", "remote workers do not support full access")
-		}
-		if workspace.RemoteFS != nil {
-			return domaintasks.Task{}, coded("remote_fs_full_sandbox_unsupported", "remote FS workspaces do not support full access")
-		}
-	}
-	if !workspace.InheritSandbox && workspace.DefaultSandbox != "" {
-		if capSandbox(sandbox, workspace.DefaultSandbox) != sandbox {
-			return domaintasks.Task{}, coded("workspace_sandbox_exceeded", "当前项目限制了最高权限，无法切换到更高权限")
-		}
+	previous := task.Sandbox
+	task.Sandbox = sandbox
+	if err := validateSessionSandbox(task, workspace.RemoteFS != nil); err != nil {
+		return domaintasks.Task{}, err
 	}
 	runs, err := a.store.Repos.Workflows.ListRunsByTask(ctx, task.ID)
 	if err != nil {
@@ -1431,30 +1362,15 @@ func (a *Service) UpdateTaskSandbox(ctx context.Context, taskID, sandbox string)
 			return domaintasks.Task{}, coded("run_invalid_state", "请先暂停或等待当前轮次结束后再切换权限")
 		}
 	}
-	task.Sandbox = sandbox
+	if previous == sandbox {
+		return task, nil
+	}
 	task.UpdatedAt = time.Now().UTC()
 	if err := a.store.Repos.Tasks.SaveTask(ctx, task); err != nil {
 		return domaintasks.Task{}, mapError(err)
 	}
-	for _, run := range runs {
-		if run.Status == domainworkflows.RunCancelled {
-			continue
-		}
-		definition, defErr := a.store.Repos.Workflows.GetRunDefinition(ctx, run.ID)
-		if defErr != nil {
-			return domaintasks.Task{}, mapError(defErr)
-		}
-		definition.Steps = append([]domainworkflows.Step(nil), definition.Steps...)
-		for i := range definition.Steps {
-			if definition.Steps[i].Kind == domainworkflows.StepCommand {
-				continue
-			}
-			definition.Steps[i].Sandbox = sandbox
-		}
-		if err := a.store.Repos.Workflows.UpdateRunDefinition(ctx, run.ID, definition); err != nil {
-			return domaintasks.Task{}, mapError(err)
-		}
-		if a.runStates != nil {
+	if a.runStates != nil {
+		for _, run := range runs {
 			a.runStates.MarkDirty(run.ID)
 		}
 	}

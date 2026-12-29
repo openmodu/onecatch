@@ -76,16 +76,16 @@ func TestServePhone(t *testing.T) {
 				if _, err := phone.PairWorker(ctx, url, value); err == nil {
 					t.Fatal("pairing code accepted twice")
 				}
-				if err := project.Run(ctx, []string{"add", "--data-dir", root, second}, strings.NewReader("1\n"), io.Discard, io.Discard); err != nil {
+				if err := project.Run(ctx, []string{"add", "--data-dir", root, second}, strings.NewReader(""), io.Discard, io.Discard); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if err := project.Config(ctx, []string{"--data-dir", root}, strings.NewReader("\n\n\n1\nclaude\n"), io.Discard, io.Discard); err != nil {
+			if err := project.Config(ctx, []string{"--data-dir", root}, strings.NewReader("1\nclaude\n"), io.Discard, io.Discard); err != nil {
 				t.Fatal(err)
 			}
 			host, err := phone.RefreshHost(ctx, id)
-			if err != nil || host.DefaultRuntime != "claude" {
-				t.Fatalf("default agent = %q, %v", host.DefaultRuntime, err)
+			if err != nil || host.DefaultRuntime != "claude" || host.DefaultSandbox != "read-only" {
+				t.Fatalf("default host config = runtime:%q sandbox:%q, %v", host.DefaultRuntime, host.DefaultSandbox, err)
 			}
 			items, err := phone.ListWorkspaces(ctx, id)
 			if err != nil || len(items) != 2 {

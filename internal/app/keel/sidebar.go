@@ -237,8 +237,20 @@ func (a *app) sidebarSelect(id string) {
 			a.openTask(task)
 		}
 	case strings.HasPrefix(id, "project/"):
-		// An empty project is still navigable; its suffix creates the task.
-		a.workspaceID = strings.TrimPrefix(id, "project/")
+		// A draft can change projects. An existing session keeps its execution target.
+		project := strings.TrimPrefix(id, "project/")
+		if a.task != nil || project == a.workspaceID {
+			return
+		}
+		a.workspaceID = project
+		a.workbench.WorktreeMode, a.workbench.Worktree, a.workbench.Worktrees = "", nil, nil
+		a.workbench.WorktreeVersion++
+		if a.workspaceForID(project).RemoteFS != nil {
+			a.workerID = ""
+		}
+		a.updateWorkerSandbox()
+		a.loadContextGit()
+		a.buildWorktreeMenu()
 	default:
 		a.goPage(id)
 	}

@@ -26,7 +26,7 @@ func TestWorkflowRepoPersistsRunSnapshotAndEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 7, 10, 13, 0, 0, 0, time.UTC)
-	workspace := domainworkspaces.Workspace{ID: "ws_1", Name: "project", Path: filepath.Join(t.TempDir(), "project"), DefaultSandbox: "workspace-write", CreatedAt: now, LastOpenedAt: now}
+	workspace := domainworkspaces.Workspace{ID: "ws_1", Name: "project", Path: filepath.Join(t.TempDir(), "project"), CreatedAt: now, LastOpenedAt: now}
 	if err := store.Repos.Tasks.SaveWorkspace(ctx, workspace); err != nil {
 		t.Fatal(err)
 	}

@@ -44,7 +44,7 @@ func TestLiveTeamHarnesses(t *testing.T) {
 	if err = a.ConfigureTeam(ctx, "onboarding", len(agents)); err != nil {
 		t.Fatal(err)
 	}
-	w, err := a.AddWorkspace(ctx, AddWorkspaceInput{Path: t.TempDir(), Name: "Team isolation smoke", DefaultSandbox: "workspace-write"})
+	w, err := a.AddWorkspace(ctx, AddWorkspaceInput{Path: t.TempDir(), Name: "Team isolation smoke"})
 	if err != nil {
 		t.Fatal(err)
 	}

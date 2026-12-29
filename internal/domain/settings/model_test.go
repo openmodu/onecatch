@@ -10,11 +10,8 @@ func TestDefaultsAreSafeAndValid(t *testing.T) {
 	if err := Validate(got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Security.AllowFullSandbox {
-		t.Fatal("full sandbox must default to disabled")
-	}
-	if !got.Security.ConfirmFullSandboxEveryRun {
-		t.Fatal("full sandbox confirmation must default to enabled once full access is granted")
+	if got.Execution.DefaultSandbox != "workspace-write" {
+		t.Fatalf("defaultSandbox = %q, want workspace-write", got.Execution.DefaultSandbox)
 	}
 	if got.Experimental.RemoteWorkersEnabled {
 		t.Fatal("remote workers must default to disabled")
@@ -300,14 +297,14 @@ func TestValidateProviderAndServiceTierPerHarness(t *testing.T) {
 	}
 }
 
-func TestFullAccessDefaultDoesNotChangeSecurityGates(t *testing.T) {
+func TestDefaultSandboxValidation(t *testing.T) {
 	settings := Defaults()
 	settings.Execution.DefaultSandbox = "full"
 	got, err := Normalize(settings)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Execution.DefaultSandbox != "full" || got.Security.AllowFullSandbox || !got.Security.ConfirmFullSandboxEveryRun {
+	if got.Execution.DefaultSandbox != "full" {
 		t.Fatalf("unexpected settings: %+v", got)
 	}
 	settings.Execution.DefaultSandbox = "invalid"

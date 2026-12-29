@@ -54,8 +54,8 @@ func TestReviewChangesUsesSelectedAgentForRemoteGitDiffWithoutWorkspaceMutation(
 	now := time.Now().UTC()
 	workspace := domainworkspaces.Workspace{
 		ID: "remote-code-review", Name: "Remote Review", Path: repo,
-		RemoteFS:       &domainworkspaces.RemoteFS{Host: "devbox", Root: repo, Username: "deploy"},
-		DefaultSandbox: "workspace-write", CreatedAt: now, LastOpenedAt: now,
+		RemoteFS:  &domainworkspaces.RemoteFS{Host: "devbox", Root: repo, Username: "deploy"},
+		CreatedAt: now, LastOpenedAt: now,
 	}
 	if err := store.Repos.Tasks.SaveWorkspace(ctx, workspace); err != nil {
 		t.Fatal(err)

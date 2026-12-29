@@ -122,8 +122,8 @@ func TestExecuteTaskRunsReviewLoopAndResumesEachStepSession(t *testing.T) {
 	if engine.calls[2].ResumeSessionID != "impl-1" || engine.calls[3].ResumeSessionID != "review-1" {
 		t.Fatalf("resume sessions = %q, %q", engine.calls[2].ResumeSessionID, engine.calls[3].ResumeSessionID)
 	}
-	if engine.calls[0].Sandbox != agentrun.SandboxWorkspaceWrite {
-		t.Fatalf("sandbox = %s, want workspace-write clamp", engine.calls[0].Sandbox)
+	if engine.calls[0].Sandbox != agentrun.SandboxFull {
+		t.Fatalf("sandbox = %s, want full", engine.calls[0].Sandbox)
 	}
 	if !strings.Contains(engine.calls[1].Prompt, `"verdict":"rework"`) || !strings.Contains(engine.calls[1].Prompt, "implemented") {
 		t.Fatalf("prompts did not include outcome contract/handoff:\n%s\n---\n%s", engine.calls[0].Prompt, engine.calls[1].Prompt)
@@ -505,7 +505,7 @@ func setupUsecase(t *testing.T, definition domainworkflows.Definition, engine En
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	now := time.Date(2026, 7, 10, 15, 0, 0, 0, time.UTC)
-	workspace := domainworkspaces.Workspace{ID: "ws_1", Name: "Project", Path: t.TempDir(), DefaultSandbox: "workspace-write", CreatedAt: now, LastOpenedAt: now}
+	workspace := domainworkspaces.Workspace{ID: "ws_1", Name: "Project", Path: t.TempDir(), CreatedAt: now, LastOpenedAt: now}
 	if err := store.Repos.Tasks.SaveWorkspace(context.Background(), workspace); err != nil {
 		t.Fatal(err)
 	}
@@ -696,6 +696,44 @@ func TestRemoteFSWorkspaceRoutesLocalAgentToTarget(t *testing.T) {
 	want := &seam.Target{Host: "devbox", Root: "/srv/project", Username: "deploy", CredentialID: "sshcred_0123456789abcdef0123456789abcdef", SSHOptions: []string{"ProxyJump=bastion"}}
 	if !reflect.DeepEqual(engine.calls[0].Remote, want) {
 		t.Fatalf("remote target = %+v, want %+v", engine.calls[0].Remote, want)
+	}
+}
+
+func TestReadOnlySessionRestrictsWorkflowSteps(t *testing.T) {
+	ctx := t.Context()
+	def := domainworkflows.Definition{
+		ID: "permission_check", Name: "Permission check",
+		Steps: []domainworkflows.Step{
+			{ID: "inspect", Name: "Inspect", Runtime: "codex", Sandbox: "full"},
+			{ID: "write", Name: "Write", Kind: domainworkflows.StepCommand, Command: "echo changed > marker"},
+		},
+		Edges: []domainworkflows.Edge{{From: "inspect", To: "write"}},
+	}
+	engine := &scriptedEngine{
+		available: map[agentrun.Runtime]bool{agentrun.RuntimeCodex: true},
+		scripts:   []engineScript{{result: success("inspected", "session")}},
+	}
+	uc, store, task := setupUsecase(t, def, engine)
+	task.Sandbox = "read-only"
+	if err := store.Repos.Tasks.SaveTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := store.Repos.Tasks.GetWorkspace(ctx, task.WorkspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := uc.ExecuteTask(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(engine.calls) != 1 || engine.calls[0].Sandbox != agentrun.SandboxReadOnly {
+		t.Errorf("agent did not respect session access")
+	}
+	if _, err := os.Stat(filepath.Join(ws.Path, "marker")); !os.IsNotExist(err) {
+		t.Errorf("command ran in read-only session: %v", err)
+	}
+	if run.Status != domainworkflows.RunPaused || run.PauseReason != "task_read_only" {
+		t.Fatalf("status %s, reason %q", run.Status, run.PauseReason)
 	}
 }
 

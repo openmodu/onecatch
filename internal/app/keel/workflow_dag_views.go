@@ -435,7 +435,7 @@ func (a *app) dagAgentFields(cx *el.Context, fields *el.DivEl, i int) {
 	fields.Child(dagField("运行环境", a.workflowSelect(cx, "dag-runtime/"+s.ID, "运行环境", s.Runtime, runtimes, func(value string) { a.setDAGRuntime(i, value) })),
 		dagField("模型", a.workflowModelPicker(cx, i)),
 		dagField("推理强度", a.workflowEffortPicker(cx, i)),
-		dagField("沙箱", a.workflowSelect(cx, "dag-sandbox/"+s.ID, "沙箱", s.Sandbox, []kit.SelectOption{{Value: "read-only", Label: "只读"}, {Value: "workspace-write", Label: "工作区访问"}, {Value: "full", Label: "完全访问", Disabled: s.WorkerID != "local" || !a.settings.Security.AllowFullSandbox && s.Sandbox != "full"}}, func(value string) { s.Sandbox = value })),
+		dagField("沙箱", a.workflowSelect(cx, "dag-sandbox/"+s.ID, "沙箱", s.Sandbox, accessEntries(s.WorkerID != "" && s.WorkerID != "local"), func(value string) { s.Sandbox = value })),
 		dagField("Worker", a.workflowSelect(cx, "dag-worker/"+s.ID, "Worker", s.WorkerID, workers, func(value string) { a.setDAGWorker(i, value) })),
 		dagField("这一步要做什么", textArea("dag-prompt/"+s.ID, "步骤说明", &s.Prompt, 5, 12).Placeholder("留空则直接按任务目标执行").WFull().OnChange(func(string) { a.syncWorkflowDocument() })))
 }

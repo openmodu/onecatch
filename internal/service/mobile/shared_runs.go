@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	access "github.com/openmodu/onecatch/internal/domain/sandbox"
 	"github.com/openmodu/onecatch/internal/service/worker"
 )
 
@@ -85,7 +86,7 @@ func (s *Service) RenameConversation(ctx context.Context, conversationID, title 
 
 func (s *Service) SetConversationSandbox(ctx context.Context, conversationID, sandbox string) error {
 	sandbox = strings.TrimSpace(sandbox)
-	if sandbox != "read-only" && sandbox != "workspace-write" && sandbox != "full" {
+	if !access.Valid(sandbox) {
 		return worker.RemoteError{Code: "phone_sandbox_invalid", Message: "invalid permission for this task"}
 	}
 	config, runs, shared := s.conversationRuns(conversationID)
@@ -100,17 +101,15 @@ func (s *Service) SetConversationSandbox(ctx context.Context, conversationID, sa
 			return worker.RemoteError{Code: "mobile_run_active", Message: "stop the running turn before changing permissions"}
 		}
 	}
-	if shared {
-		if config.ID != "" {
-			var err error
-			config, err = s.enabledWorker(ctx, config.ID)
-			if err != nil {
-				return err
-			}
-		}
-		if err := s.client.SetSharedConversationSandbox(ctx, config, conversationID, sandbox); err != nil {
-			return err
-		}
+	if !shared {
+		return worker.RemoteError{Code: "phone_sandbox_unsupported", Message: "host does not support per-session permissions"}
+	}
+	config, err := s.enabledWorker(ctx, config.ID)
+	if err != nil {
+		return err
+	}
+	if err := s.client.SetSharedConversationSandbox(ctx, config, conversationID, sandbox); err != nil {
+		return err
 	}
 	s.mu.Lock()
 	now := time.Now().UTC()
@@ -207,6 +206,7 @@ func (s *Service) syncSharedRuns(ctx context.Context) {
 // HostSnapshot contains only projects and runs shared by the selected desktop.
 type HostSnapshot struct {
 	DefaultRuntime string
+	DefaultSandbox string
 	Projects       []worker.WorkspaceMapping
 	Runtimes       map[string]bool
 	Runs           []RunView
@@ -222,8 +222,8 @@ func (s *Service) RefreshHost(ctx context.Context, id string) (HostSnapshot, err
 	return host, err
 }
 
-// CachedHostRuns returns only shared summaries for this computer. Project
-// permissions must always come from a live sync.
+// CachedHostRuns returns only shared summaries for this computer. The project
+// list and default session access come from a live sync.
 func (s *Service) CachedHostRuns(id string) []RunView {
 	var runs []RunView
 	for _, run := range s.runSummaries() {
@@ -253,6 +253,7 @@ func (s *Service) syncHost(ctx context.Context, id string) (HostSnapshot, error)
 	}
 	host.Runtimes = health.Runtimes
 	host.DefaultRuntime = health.DefaultRuntime
+	host.DefaultSandbox = health.DefaultSandbox
 	sharedWorkspaces := map[string]bool{}
 	for _, mapping := range mappings {
 		if mapping.Shared {
@@ -355,7 +356,7 @@ func sameRunMetadata(left, right RunView) bool {
 		(left.Worktree != nil && right.Worktree != nil && *left.Worktree == *right.Worktree)
 	return left.ID == right.ID && left.ConversationID == right.ConversationID && left.WorkerID == right.WorkerID &&
 		slices.Equal(left.Attachments, right.Attachments) && left.WorkspaceID == right.WorkspaceID && left.Runtime == right.Runtime &&
-		left.Sandbox == right.Sandbox && left.Model == right.Model && left.ReasoningEffort == right.ReasoningEffort && left.Branch == right.Branch && sameWT &&
+		left.RemoteWorker == right.RemoteWorker && left.Sandbox == right.Sandbox && left.Model == right.Model && left.ReasoningEffort == right.ReasoningEffort && left.Branch == right.Branch && sameWT &&
 		left.Prompt == right.Prompt && left.Title == right.Title && left.Category == right.Category && left.TurnCount == right.TurnCount && left.Status == right.Status &&
 		left.Shared == right.Shared && left.Error == right.Error &&
 		left.UpdatedAt.Equal(right.UpdatedAt) && left.StartedAt.Equal(right.StartedAt) && sameOptionalTime(left.FinishedAt, right.FinishedAt)

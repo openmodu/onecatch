@@ -21,7 +21,7 @@ func (h *hostedRuns) ReadImage(ctx context.Context, runID, source string) ([]byt
 	if err != nil {
 		return nil, "", err
 	}
-	if err = h.workspace(ctx, detail.Task.WorkspaceID); err != nil {
+	if err = h.CheckWorkspace(ctx, detail.Task.WorkspaceID); err != nil {
 		return nil, "", err
 	}
 	invalid := func() ([]byte, string, error) {

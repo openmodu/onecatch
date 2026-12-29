@@ -4,8 +4,10 @@ import (
 	"strings"
 
 	"github.com/dyike/keel/ui/core"
+	access "github.com/openmodu/onecatch/internal/domain/sandbox"
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
 	domainworkspaces "github.com/openmodu/onecatch/internal/domain/workspaces"
+	desktopservice "github.com/openmodu/onecatch/internal/service/desktop"
 	"github.com/openmodu/onecatch/internal/service/worker"
 )
 
@@ -105,25 +107,14 @@ func (a *app) activeWorkspace() (domainworkspaces.Workspace, bool) {
 }
 
 func (a *app) effectiveConversationSandbox() string {
-	if a.detail != nil && len(a.detail.Workflow.Steps) > 0 {
-		rank := map[string]int{"read-only": 0, "workspace-write": 1, "full": 2}
-		best := ""
-		for _, step := range a.detail.Workflow.Steps {
-			if step.Kind == domainworkflows.StepCommand {
-				continue
-			}
-			if _, ok := rank[step.Sandbox]; ok && (best == "" || rank[step.Sandbox] > rank[best]) {
-				best = step.Sandbox
-			}
-		}
-		if best != "" {
-			return best
-		}
+	if a.task == nil {
+		return a.sandbox.Value()
 	}
-	if a.task != nil && a.task.Sandbox != "" {
-		return a.task.Sandbox
+	var definition domainworkflows.Definition
+	if a.detail != nil {
+		definition = a.detail.Workflow
 	}
-	return "workspace-write"
+	return desktopservice.SessionSandbox(*a.task, definition)
 }
 
 func (a *app) syncConversationSandbox() {
@@ -136,12 +127,17 @@ func (a *app) syncConversationSandbox() {
 	if a.sandbox.Value() != current {
 		a.sandbox.SetValue(current)
 	}
-	disabled := a.busy || (a.detail != nil && (a.detail.Active || a.detail.Run.Status == domainworkflows.RunRunning || a.detail.Run.Status == domainworkflows.RunCancelled))
+	disabled := a.busy || a.loading || (a.detail != nil && (a.detail.Active || a.detail.Run.Status == domainworkflows.RunRunning || a.detail.Run.Status == domainworkflows.RunCancelled))
 	a.sandbox.SetDisabled(disabled)
 }
 
 func (a *app) changeConversationSandbox(next string) {
-	if a.task == nil || a.backend == nil || a.backend.service == nil {
+	if a.task == nil {
+		a.composeSandbox = next
+		a.syncDraftWorktree(next)
+		return
+	}
+	if a.backend == nil || a.backend.service == nil {
 		return
 	}
 	prev := a.effectiveConversationSandbox()
@@ -177,11 +173,6 @@ func (a *app) changeConversationSandbox(next string) {
 			}
 			if a.detail != nil && a.detail.Task.ID == updated.ID {
 				a.detail.Task = updated
-				for i := range a.detail.Workflow.Steps {
-					if a.detail.Workflow.Steps[i].Kind != domainworkflows.StepCommand {
-						a.detail.Workflow.Steps[i].Sandbox = updated.Sandbox
-					}
-				}
 			}
 			a.syncConversationSandbox()
 			a.refresh()
@@ -191,26 +182,22 @@ func (a *app) changeConversationSandbox(next string) {
 
 func (a *app) updateWorkerSandbox() {
 	ws, hasWS := a.activeWorkspace()
-	fullBlocked := !a.settings.Security.AllowFullSandbox || a.remoteConversation() || (hasWS && ws.RemoteFS != nil)
-	writeBlocked := false
-	if hasWS && !ws.InheritSandbox && ws.DefaultSandbox != "" {
-		if ws.DefaultSandbox != "full" {
-			fullBlocked = true
-		}
-		if ws.DefaultSandbox == "read-only" {
-			writeBlocked = true
-		}
-	}
+	fullBlocked := a.remoteConversation() || (hasWS && ws.RemoteFS != nil)
 	a.sandbox.SetOptionDisabled("full", fullBlocked)
-	a.sandbox.SetOptionDisabled("workspace-write", writeBlocked)
 	if a.task == nil {
-		if fullBlocked && a.sandbox.Value() == "full" {
-			a.sandbox.SetValue("workspace-write")
-		}
-		if writeBlocked && a.sandbox.Value() != "read-only" {
-			a.sandbox.SetValue("read-only")
+		value := access.Resolve(a.composeSandbox, a.settings.Execution.DefaultSandbox, fullBlocked)
+		if a.sandbox.Value() != value {
+			a.sandbox.SetValue(value)
+			a.syncDraftWorktree(value)
 		}
 	}
+}
+
+func (a *app) syncDraftWorktree(sandbox string) {
+	if sandbox == "read-only" && a.workbench.WorktreeMode == "new" {
+		a.workbench.WorktreeMode = ""
+	}
+	a.buildWorktreeMenu()
 }
 
 func (a *app) conversationLabel(local string) string {

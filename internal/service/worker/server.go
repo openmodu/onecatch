@@ -17,6 +17,7 @@ import (
 	"time"
 
 	domainharnesses "github.com/openmodu/onecatch/internal/domain/harnesses"
+	access "github.com/openmodu/onecatch/internal/domain/sandbox"
 	domainworkspaces "github.com/openmodu/onecatch/internal/domain/workspaces"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
@@ -590,23 +591,21 @@ func (s *Server) authorize(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// Both the shared conversation and legacy execution endpoints must respect
-// the same limits for a hosted project. Standalone workers own their mappings.
-func (s *Server) permitsSharedAccess(ctx context.Context, id string, sandbox agentrun.Sandbox) bool {
+// Recheck visibility in case the host removed the project since the last sync.
+func (s *Server) stillShared(ctx context.Context, id string) bool {
 	host, ok := s.sharedRuns.(interface {
-		ProjectSandbox(context.Context, string) (string, error)
+		CheckWorkspace(context.Context, string) error
 	})
-	if !ok {
-		return true
-	}
-	maximum, err := host.ProjectSandbox(ctx, id)
-	return err == nil && (sandbox == agentrun.SandboxReadOnly || sandbox == agentrun.SandboxWorkspaceWrite && maximum == "workspace-write")
+	return !ok || host.CheckWorkspace(ctx, id) == nil
 }
 
 func (s *Server) health(writer http.ResponseWriter, request *http.Request) {
 	health := s.healthValue()
 	if host, ok := s.sharedRuns.(interface{ DefaultRuntime(context.Context) string }); ok {
 		health.DefaultRuntime = host.DefaultRuntime(request.Context())
+	}
+	if host, ok := s.sharedRuns.(interface{ DefaultSandbox(context.Context) string }); ok {
+		health.DefaultSandbox = host.DefaultSandbox(request.Context())
 	}
 	writeJSON(writer, http.StatusOK, health)
 }
@@ -641,8 +640,12 @@ func (s *Server) execute(writer http.ResponseWriter, request *http.Request) {
 		writeError(writer, http.StatusConflict, "worker_workspace_unmapped", "workspace is not mapped on this worker")
 		return
 	}
-	if _, shared := s.sharedWorkspace(input.WorkspaceID); shared && !s.permitsSharedAccess(request.Context(), input.WorkspaceID, input.Sandbox) {
-		writeError(writer, http.StatusForbidden, "shared_sandbox_exceeded", "request exceeds the shared project's access limit")
+	if !access.Valid(string(input.Sandbox)) {
+		writeError(writer, http.StatusBadRequest, "worker_invalid_request", "invalid sandbox")
+		return
+	}
+	if _, shared := s.sharedWorkspace(input.WorkspaceID); shared && !s.stillShared(request.Context(), input.WorkspaceID) {
+		writeError(writer, http.StatusForbidden, "workspace_not_found", "project is no longer shared")
 		return
 	}
 	if !s.engine.Available(input.Runtime) {
@@ -905,8 +908,8 @@ func (s *Server) respondPermission(writer http.ResponseWriter, request *http.Req
 		active := s.running[runID]
 		s.mu.Unlock()
 		if active != nil {
-			if _, shared := s.sharedWorkspace(active.workspaceID); shared && !s.permitsSharedAccess(request.Context(), active.workspaceID, agentrun.SandboxWorkspaceWrite) {
-				writeError(writer, http.StatusForbidden, "shared_sandbox_exceeded", "cannot approve operations on a read-only project")
+			if _, shared := s.sharedWorkspace(active.workspaceID); shared && !s.stillShared(request.Context(), active.workspaceID) {
+				writeError(writer, http.StatusForbidden, "workspace_not_found", "project is no longer shared")
 				return
 			}
 		}

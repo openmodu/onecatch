@@ -51,7 +51,7 @@ func TestPreview(t *testing.T) {
 	a.devices = a.devices[:1]
 	a.host = mobile.HostSnapshot{
 		Projects: []worker.WorkspaceMapping{
-			{ID: "onecatch", Name: "OneCatch", PhoneSandbox: "workspace-write"},
+			{ID: "onecatch", Name: "OneCatch"},
 			{ID: "keel", Name: "Keel"},
 		},
 		Runtimes: map[string]bool{"codex": true, "claude": true, "agy": true},
@@ -70,8 +70,8 @@ func TestPreview(t *testing.T) {
 	a.host.Runs[1].Worktree = &workspaces.Worktree{Branch: "test/markdown"}
 	a.host.Runs[1].Category = "test"
 	shot(inbox, "tasks")
-	a.openProjectAccess("onecatch")
-	wide("project_access", 320, 680)
+	a.openComposeAccess()
+	wide("session_access", 320, 680)
 	a.composePicker = composePickerNone
 	wide("pad_inbox", 1200, 800)
 	if err := window.Screenshot(el.Root(a), 320, 680, filepath.Join(dir, "tasks_narrow.png")); err != nil {
@@ -113,9 +113,9 @@ func TestPreview(t *testing.T) {
 	a.run = a.host.Runs[0]
 	a.run.Status = "running"
 	a.run.Events = []agentrun.Event{{Kind: agentrun.KindUserInputRequest, UserInput: &agentrun.UserInputRequest{
-		ID: "sample", Questions: []agentrun.UserInputQuestion{{ID: "scope", Question: "手机上的项目权限设置希望影响哪些任务？", Options: []agentrun.UserInputOption{
-			{Label: "只影响这台手机发起的新任务，保留电脑端权限上限"},
-			{Label: "修改电脑上的项目默认权限，同时影响桌面和手机"},
+		ID: "sample", Questions: []agentrun.UserInputQuestion{{ID: "scope", Question: "这次代码检查需要覆盖哪些文件？", Options: []agentrun.UserInputOption{
+			{Label: "只检查本次修改的文件"},
+			{Label: "检查整个工作区的文件"},
 		}}},
 	}}}
 	a.setMessages()

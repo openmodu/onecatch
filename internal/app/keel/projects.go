@@ -19,7 +19,7 @@ import (
 type projectState struct {
 	captionTip                               *kit.TooltipView
 	ID, Host, Username, SSHOptions, Password string
-	Kind, Access                             *kit.SelectView
+	Kind                                     *kit.SelectView
 	Auto                                     *filledToggle
 	Menus                                    map[string]*kit.MenuView
 	MenuPinned                               map[string]bool // pinned state each menu was built for
@@ -31,10 +31,7 @@ type projectState struct {
 func (a *app) initProjects() {
 	a.project.Kind = kit.Select("").Hint("项目位置").Appearance(false).Size(32)
 	a.project.Kind.SetEntries(kit.SelectOption{Value: "local", Label: "本地目录"}, kit.SelectOption{Value: "remote", Label: "远端文件系统"})
-	a.project.Access = newAccessSelect().MenuWidth(0)
-	a.project.Access.SetEntries(kit.SelectOption{Value: "inherit", Label: "继承全局设置"}, kit.SelectOption{Value: "read-only", Label: "只读访问"}, kit.SelectOption{Value: "workspace-write", Label: "工作区访问"}, kit.SelectOption{Value: "full", Label: "完全访问"})
 	a.project.Kind.SetValue("local")
-	a.project.Access.SetValue("inherit")
 	a.project.Auto = newFilledToggle("新任务默认创建 Worktree", false, true)
 	a.project.Menus = map[string]*kit.MenuView{}
 	a.project.MenuPinned = map[string]bool{}
@@ -59,7 +56,6 @@ func (a *app) newProject() {
 	a.projectPath, a.projectName = "", ""
 	a.project.Password = ""
 	a.project.Kind.SetValue("local")
-	a.project.Access.SetValue("inherit")
 	a.project.Auto.SetValue(false)
 	a.projectDialog.SetTitle("添加项目")
 	a.projectDialog.SetValue(true)
@@ -78,13 +74,6 @@ func (a *app) editProject(id string) {
 	a.project.Host, a.project.Username, a.project.SSHOptions = "", "", ""
 	a.project.Password = ""
 	a.project.Kind.SetValue("local")
-	access := w.DefaultSandbox
-	if w.InheritSandbox {
-		access = "inherit"
-	} else if access == "" {
-		access = "workspace-write"
-	}
-	a.project.Access.SetValue(access)
 	a.project.Auto.SetValue(w.AutoWorktree)
 	if w.RemoteFS != nil {
 		a.project.Kind.SetValue("remote")
@@ -98,16 +87,14 @@ func (a *app) editProject(id string) {
 func (a *app) projectForm(cx *el.Context) el.Element {
 	p := &a.project
 	p.Kind.SetDisabled(p.Saving || p.ID != "")
-	p.Access.SetDisabled(p.Saving)
-	p.Access.SetOptionDisabled("full", !a.settings.Security.AllowFullSandbox || p.Kind.Value() == "remote")
 	p.Auto.SetDisabled(p.Saving || p.Kind.Value() == "remote")
-	column := el.Div().Gap(12).Child(el.Text("设置工作目录和新任务的默认执行方式。").TextSize(13).TextColor(theme.Muted), el.Div().Bg(theme.Subtle).Rounded(8).Child(p.Kind.Render(cx)), field("project-name", "项目名称（可选）", &a.projectName).ReadOnly(p.Saving))
+	column := el.Div().Gap(12).Child(el.Div().Bg(theme.Subtle).Rounded(8).Child(p.Kind.Render(cx)), field("project-name", "项目名称（可选）", &a.projectName).ReadOnly(p.Saving))
 	if p.Kind.Value() == "remote" {
 		column.Child(field("project-host", "SSH Host，例如 my-server", &p.Host).ReadOnly(p.Saving), field("project-user", "SSH 用户名（可选）", &p.Username).ReadOnly(p.Saving), field("project-password", "SSH 密码（可选，保存在系统钥匙串）", &p.Password).Password().ReadOnly(p.Saving), field("project-path", "远端目录，例如 /srv/project", &a.projectPath).ReadOnly(p.Saving), textArea("project-ssh-options", "SSH 参数", &p.SSHOptions, 2, 3).Placeholder("SSH 配置参数，每行一个（可选）"))
 	} else {
 		column.Child(el.Div().Row().Items(el.Center).Gap(6).Child(field("project-path", "文件夹路径，例如 ~/Code/my-project", &a.projectPath).Grow().W(el.Dp(0)).ReadOnly(p.Saving), iconAction(cx, "project-browse", "选择工作目录", "folder", a.chooseProjectDirectory, false)))
 	}
-	column.Child(el.Div().Bg(theme.Subtle).Rounded(8).Child(p.Access.Render(cx)), p.Auto.Render(cx))
+	column.Child(p.Auto.Render(cx))
 	if p.Error != "" {
 		column.Child(el.Text(p.Error).TextSize(12).TextColor(theme.DangerText))
 	}
@@ -119,7 +106,7 @@ func (a *app) projectInput() (desktopservice.AddWorkspaceInput, error) {
 		return desktopservice.AddWorkspaceInput{}, fmt.Errorf("请选择工作目录")
 	}
 	auto := a.project.Auto.Value()
-	input := desktopservice.AddWorkspaceInput{Path: path, Name: strings.TrimSpace(a.projectName), DefaultSandbox: a.project.Access.Value(), AutoWorktree: &auto, Password: a.project.Password}
+	input := desktopservice.AddWorkspaceInput{Path: path, Name: strings.TrimSpace(a.projectName), AutoWorktree: &auto, Password: a.project.Password}
 	if a.project.Kind.Value() == "remote" {
 		input.RemoteFS = &domainworkspaces.RemoteFS{Host: strings.TrimSpace(a.project.Host), Root: path, Username: strings.TrimSpace(a.project.Username)}
 		for _, option := range strings.Split(a.project.SSHOptions, "\n") {
@@ -153,7 +140,7 @@ func (a *app) addWorkspace() {
 		if id == "" {
 			workspace, err = a.backend.service.AddWorkspace(a.ctx, input)
 		} else {
-			workspace, err = a.backend.service.UpdateWorkspace(a.ctx, desktopservice.UpdateWorkspaceInput{ID: id, Path: input.Path, Name: input.Name, DefaultSandbox: input.DefaultSandbox, AutoWorktree: input.AutoWorktree, RemoteFS: input.RemoteFS, Password: input.Password})
+			workspace, err = a.backend.service.UpdateWorkspace(a.ctx, desktopservice.UpdateWorkspaceInput{ID: id, Path: input.Path, Name: input.Name, AutoWorktree: input.AutoWorktree, RemoteFS: input.RemoteFS, Password: input.Password})
 		}
 		core.Update(func() {
 			if a.closed {
@@ -250,7 +237,7 @@ func (a *app) effectiveWorktreeMode() string {
 	if a.workbench.WorktreeMode != "" {
 		return a.workbench.WorktreeMode
 	}
-	if a.workspaceForID(a.workspaceID).AutoWorktree {
+	if a.workspaceForID(a.workspaceID).AutoWorktree && a.sandbox.Value() != "read-only" {
 		return "new"
 	}
 	return "project"
@@ -289,12 +276,12 @@ func (a *app) buildWorktreeMenu() {
 	}
 	workspace := a.workspaceForID(a.workspaceID)
 	defaultDescription := "使用项目目录"
-	if workspace.AutoWorktree {
+	if workspace.AutoWorktree && a.sandbox.Value() != "read-only" {
 		defaultDescription = "每个新任务创建一个 Worktree"
 	}
 	item("跟随项目设置", defaultDescription, "", nil, w.WorktreeMode == "")
 	item("新建 Worktree", "从当前分支创建独立工作目录", "new", nil, w.WorktreeMode == "new")
-	menu.SetItemDisabled("新建 Worktree", a.captionGit == nil || a.captionGit.Head == "")
+	menu.SetItemDisabled("新建 Worktree", a.sandbox.Value() == "read-only" || a.captionGit == nil || a.captionGit.Head == "")
 	item("项目目录", "在项目的当前工作目录中执行", "project", nil, w.WorktreeMode == "project")
 	menu.ContentItem("项目设置…", "", menuIcon("folder", "项目设置…"), func() { a.editProject(a.workspaceID) }).Separator().Label("已有 Worktree")
 	for _, entry := range w.Worktrees {
@@ -340,7 +327,12 @@ func (a *app) loadWorktrees() {
 	}()
 }
 func (a *app) createTaskInput(prompt string) desktopservice.CreateTaskInput {
-	input := desktopservice.CreateTaskInput{WorkspaceID: a.workspaceID, Prompt: prompt, WorkflowID: a.workflow.Value(), Harness: a.runtime.Value(), Model: strings.TrimSpace(a.model), ReasoningEffort: a.profileRequestEffort(), ServiceTier: strings.TrimSpace(a.serviceTier), Sandbox: a.sandbox.Value(), WorktreeMode: a.workbench.WorktreeMode, AttachmentPaths: a.attachmentPaths(), WorkerID: a.workerID}
+	input := desktopservice.CreateTaskInput{WorkspaceID: a.workspaceID, Prompt: prompt, WorkflowID: a.workflow.Value(), Harness: a.runtime.Value(), Model: strings.TrimSpace(a.model), ReasoningEffort: a.profileRequestEffort(), ServiceTier: strings.TrimSpace(a.serviceTier), WorktreeMode: a.workbench.WorktreeMode, AttachmentPaths: a.attachmentPaths(), WorkerID: a.workerID}
+	// Leave inheritance to CreateTask. Only send an explicit session choice,
+	// using its displayed value in case the target is now remote.
+	if a.composeSandbox != "" {
+		input.Sandbox = a.sandbox.Value()
+	}
 	if a.remoteConversation() {
 		input.WorktreeMode = "project"
 	}

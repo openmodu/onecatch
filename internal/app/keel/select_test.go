@@ -20,14 +20,13 @@ import (
 	"github.com/dyike/keel/ui/window"
 )
 
-func TestProjectAccessWholeRowAndKeyboard(t *testing.T) {
+func TestProjectKindWholeRowAndKeyboard(t *testing.T) {
 	if os.Getenv("ONECATCH_KEEL_SELECT_PATCH") != "1" {
 		t.Skip("run via go run ./build/keel/go test to test the Keel dependency fix")
 	}
 	a := conversationFixture(t)
 	a.newProject()
-	a.project.Access.SetValue("workspace-write")
-	a.settings.Security.AllowFullSandbox = true
+	a.project.Kind.SetValue("local")
 	root := el.Root(a)
 	var router input.Router
 	var ops op.Ops
@@ -38,12 +37,10 @@ func TestProjectAccessWholeRowAndKeyboard(t *testing.T) {
 	}
 	frame()
 	frame()
-	box, ok := findSkillControl(router.AppendSemantics(nil), "工作区访问")
+	box, ok := findSkillControl(router.AppendSemantics(nil), "本地目录")
 	if !ok || box.Dy() != 32 {
-		t.Fatalf("access trigger must span its 32dp row: %v, found=%v; run with go run ./build/keel/go test", box, ok)
+		t.Fatalf("kind trigger must span its 32dp row: %v, found=%v; run with go run ./build/keel/go test", box, ok)
 	}
-	// Click the blank top-left padding, where the former text-height trigger
-	// never received clicks. Keyboard selection must still update the model.
 	p := f32.Pt(float32(box.Min.X+1), float32(box.Min.Y+1))
 	router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: p}, pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: p}, pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, Position: p})
 	frame()
@@ -53,20 +50,19 @@ func TestProjectAccessWholeRowAndKeyboard(t *testing.T) {
 	router.Queue(key.Event{Name: key.NameReturn, State: key.Press}, key.Event{Name: key.NameReturn, State: key.Release})
 	frame()
 	frame()
-	if a.project.Access.Value() != "full" {
-		t.Fatalf("permission did not change through keyboard: %s", a.project.Access.Value())
+	if a.project.Kind.Value() != "remote" {
+		t.Fatalf("project kind did not change through keyboard: %s", a.project.Kind.Value())
 	}
-	// Closing the menu restores the trigger as a Tab stop, with Space reopening.
 	router.Queue(key.Event{Name: key.NameSpace, State: key.Press}, key.Event{Name: key.NameSpace, State: key.Release})
 	frame()
 	frame()
-	if _, ok := findSkillControl(router.AppendSemantics(nil), "只读访问"); !ok {
+	if _, ok := findSkillControl(router.AppendSemantics(nil), "本地目录"); !ok {
 		t.Fatal("menu did not reopen after returning focus")
 	}
 	router.Queue(key.Event{Name: key.NameEscape, State: key.Press}, key.Event{Name: key.NameEscape, State: key.Release})
 	frame()
 	frame()
-	if a.project.Access.Value() != "full" || !a.projectDialog.Value() {
+	if a.project.Kind.Value() != "remote" || !a.projectDialog.Value() {
 		t.Fatal("Escape changed selection or closed the parent dialog")
 	}
 }
@@ -109,15 +105,13 @@ func TestRenderProjectSelectFocus(t *testing.T) {
 	locale.Apply(locale.Chinese())
 	a := conversationFixture(t)
 	a.newProject()
-	a.project.Access.SetValue("full")
-	a.settings.Security.AllowFullSandbox = true
 	for _, state := range []struct {
 		name string
 		w, h int
 		dark bool
 	}{{"project-select-focus", 686, 548, false}, {"project-select-focus-narrow", 860, 600, false}, {"project-select-focus-dark", 860, 600, true}} {
 		applyPalette(state.dark)
-		focus := a.project.Access.FocusID()
+		focus := a.project.Kind.FocusID()
 		requested, focused := false, false
 		root := el.Root(el.ViewFunc(func(cx *el.Context) el.Element {
 			content := a.Render(cx)

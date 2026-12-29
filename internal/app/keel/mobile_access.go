@@ -207,7 +207,7 @@ func (p *settingsPage) mobileAccess(cx *el.Context) el.Element {
 	}
 	s.toggle.SetValue(s.status.Running)
 	s.toggle.SetDisabled(!s.loaded || s.busy != "")
-	heading := mobileSectionHeading("作为远程 Worker", "开启后，同一局域网里的 OneCatch 手机端可以连上这台电脑，使用这里配置好的 Harness 跑任务。连接走 HTTPS，手机在配对时会记住这台电脑的证书指纹。")
+	heading := mobileSectionHeading("作为远程 Worker", "已配对的手机可在同一局域网内用这台电脑运行任务，也能为会话选择完全访问。连接走 HTTPS，手机在配对时会记住这台电脑的证书指纹。")
 	header := el.Div().Row().Items(el.Start).Gap(24).Child(heading.Grow().W(el.Dp(0)))
 	if s.status.Running {
 		header.Child(el.Div().Row().Items(el.Center).Gap(6).Px(8).Py(3).Child(uiassets.Lucide(cx, "smartphone", 12, theme.Text), el.Text("已开启").TextSize(12)))

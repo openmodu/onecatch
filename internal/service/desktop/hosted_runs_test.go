@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	domaintasks "github.com/openmodu/onecatch/internal/domain/tasks"
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
 	"github.com/openmodu/onecatch/internal/service/desktop/runstate"
 	"github.com/openmodu/onecatch/internal/service/desktop/runstream"
@@ -113,7 +112,7 @@ func TestHostedRunsShareDesktopExecutionAndSurvivePhoneDisconnect(t *testing.T) 
 	}
 
 	// The workspace is not a clean Git clone. Shared tasks must use the desktop
-	// workspace policy, and Modu must receive the coding (bash-enabled) sandbox.
+	// default access, and Modu must receive the coding (bash-enabled) sandbox.
 	started, err := phone.StartRun(ctx, mobile.StartRunInput{WorkerID: "test-host", WorkspaceID: workspace.ID, Runtime: "modu", Prompt: "run pwd"})
 	if err != nil {
 		t.Fatal(err)
@@ -145,23 +144,6 @@ func TestHostedRunsShareDesktopExecutionAndSurvivePhoneDisconnect(t *testing.T) 
 	}
 	if err := phone.RespondUserInput(ctx, started.ID, question.ID, answer); err == nil {
 		t.Fatal("accepted duplicate answer")
-	}
-	// A newly lowered phone limit must also cover active, writable sessions.
-	cfg, err := app.GetSettings(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.Security.PhoneSandbox = "read-only"
-	cfg, err = app.UpdateSecuritySettings(ctx, cfg.Security, cfg.Revision)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := options.SharedRuns.Queue(ctx, started.ID, "continue"); err == nil || !strings.Contains(err.Error(), "phone_sandbox_exceeded") {
-		t.Fatalf("queue after lowering phone limit: %v", err)
-	}
-	cfg.Security.PhoneSandbox = "workspace-write"
-	if _, err = app.UpdateSecuritySettings(ctx, cfg.Security, cfg.Revision); err != nil {
-		t.Fatal(err)
 	}
 	phone.Close()
 	restarted, err := mobile.NewService(root)
@@ -286,12 +268,12 @@ func TestHostedRunsImportLegacyHistoryOnce(t *testing.T) {
 	host := &hostedRuns{app: app}
 	at := time.Now().UTC().Add(-time.Hour)
 	input := worker.SharedRun{ID: "mobile_old1", ConversationID: "mobile_old1", WorkspaceID: workspace.ID,
-		Runtime: agentrun.RuntimeModu, Prompt: "old phone prompt", Status: "succeeded", StartedAt: at, FinishedAt: &at,
+		Runtime: agentrun.RuntimeModu, Sandbox: "read-only", Prompt: "old phone prompt", Status: "succeeded", StartedAt: at, FinishedAt: &at,
 		Events: []agentrun.Event{{Kind: agentrun.KindToolUse, StreamID: "call", Text: "bash pwd", At: at}, {Kind: agentrun.KindToolResult, StreamID: "call", Phase: agentrun.StreamEnd, Text: "/workspace", At: at}},
 		Result: &agentrun.Result{FinalMessage: "old answer", SessionID: "old-session", Succeeded: true}}
 	for i := 0; i < 2; i++ {
 		imported, err := host.Import(ctx, input)
-		if err != nil || imported.ID != input.ID || len(imported.Events) != 2 || imported.Events[0].Phase != "" || imported.Events[0].Kind != agentrun.KindToolUse {
+		if err != nil || imported.ID != input.ID || imported.Sandbox != input.Sandbox || len(imported.Events) != 2 || imported.Events[0].Phase != "" || imported.Events[0].Kind != agentrun.KindToolUse {
 			t.Fatalf("import = %+v, %v", imported, err)
 		}
 	}
@@ -301,9 +283,10 @@ func TestHostedRunsImportLegacyHistoryOnce(t *testing.T) {
 	}
 	second := input
 	second.ID, second.Prompt = "mobile_old2", "second phone prompt"
+	second.Sandbox = "workspace-write"
 	second.StartedAt = at.Add(time.Minute)
 	imported, err := host.Import(ctx, second)
-	if err != nil || imported.ConversationID != input.ConversationID || imported.Prompt != second.Prompt {
+	if err != nil || imported.ConversationID != input.ConversationID || imported.Prompt != second.Prompt || imported.Sandbox != input.Sandbox {
 		t.Fatalf("follow-up import = %+v, %v", imported, err)
 	}
 	// Historical tasks outside the published workspace set must stay private.
@@ -361,7 +344,7 @@ func TestHostedRunsMigratePhoneCacheAndPaginate(t *testing.T) {
 		t.Fatalf("migrated cache = %+v", views)
 	}
 	detail, err := app.GetRunDetail(ctx, legacy.ID)
-	if err != nil || detail.Run.Status != "paused" || detail.Workflow.Steps[0].Sandbox != "workspace-write" {
+	if err != nil || detail.Run.Status != "paused" || detail.Workflow.Steps[0].Sandbox != "read-only" || detail.Task.Sandbox != "read-only" {
 		t.Fatalf("migrated desktop record = %+v, %v", detail, err)
 	}
 	// Reconnects do not create another copy, and subsequent pages are retained.
@@ -789,7 +772,7 @@ func TestHostedRunsImageUploadStartAndQueue(t *testing.T) {
 	awaitHostedStatus(t, phone, started.ID, "succeeded")
 }
 
-func TestHostedNewTaskUsesReadOnlyProject(t *testing.T) {
+func TestHostedNewTaskUsesReadOnlyDefault(t *testing.T) {
 	ctx := t.Context()
 	engine := &fifoEngine{started: make(chan agentrun.Request, 1), release: make(chan struct{})}
 	app, _ := newLocalTestApp(t, engine)
@@ -799,7 +782,15 @@ func TestHostedNewTaskUsesReadOnlyProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	app.runtimes.engine = agentrun.NewEngine(agentrun.Config{ModuIntegration: "cli", Binaries: map[string]string{"modu": binary}})
-	ws, err := app.AddWorkspace(ctx, AddWorkspaceInput{Path: t.TempDir(), DefaultSandbox: "read-only"})
+	cfg, err := app.GetSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Execution.DefaultSandbox = "read-only"
+	if _, err := app.UpdateExecutionSettings(ctx, cfg.Execution, cfg.Revision); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := app.AddWorkspace(ctx, AddWorkspaceInput{Path: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -813,15 +804,11 @@ func TestHostedNewTaskUsesReadOnlyProject(t *testing.T) {
 	}
 }
 
-func TestPhoneLimitAndProjectInheritance(t *testing.T) {
+func TestGlobalDefaultSandboxAndPerSessionChoice(t *testing.T) {
 	ctx := t.Context()
 	app, _ := newLocalTestApp(t, &fifoEngine{})
 	runs := &hostedRuns{app: app}
 	w, err := app.AddWorkspace(ctx, AddWorkspaceInput{Path: t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	fixed, err := app.AddWorkspace(ctx, AddWorkspaceInput{Path: t.TempDir(), DefaultSandbox: "workspace-write"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -830,31 +817,19 @@ func TestPhoneLimitAndProjectInheritance(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.Execution.DefaultSandbox = "read-only"
-	cfg, err = app.UpdateAccessSettings(ctx, cfg.Execution, cfg.Security, cfg.Revision)
+	cfg, err = app.UpdateExecutionSettings(ctx, cfg.Execution, cfg.Revision)
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolved, err := app.resolveTaskWorkspace(ctx, domaintasks.Task{WorkspaceID: w.ID})
-	if err != nil || resolved.DefaultSandbox != "read-only" {
-		t.Fatalf("workspace = %+v %v", resolved, err)
+	if got := runs.DefaultSandbox(ctx); got != "read-only" {
+		t.Fatalf("DefaultSandbox = %q, want read-only", got)
 	}
-	if got, err := runs.ProjectSandbox(ctx, fixed.ID); err != nil || got != "workspace-write" {
-		t.Fatalf("explicit workspace = %s %v", got, err)
+	opts, err := runs.ComposeOptions(ctx, w.ID, "modu")
+	if err != nil || opts.DefaultSandbox != "read-only" {
+		t.Fatalf("phone compose access = %q, %v", opts.DefaultSandbox, err)
 	}
-	for _, access := range []string{"read-only", "full"} {
-		if _, err := runs.Start(ctx, worker.SharedRunInput{WorkspaceID: fixed.ID, Runtime: "modu", Prompt: "test", WorktreeMode: "new", Sandbox: access}); err == nil || !strings.Contains(err.Error(), "phone_") {
-			t.Fatalf("%s sandbox: %v", access, err)
-		}
-	}
-	cfg.Security.PhoneSandbox = "read-only"
-	if _, err = app.UpdateAccessSettings(ctx, cfg.Execution, cfg.Security, cfg.Revision); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := runs.ProjectSandbox(ctx, fixed.ID); err != nil || got != "read-only" {
-		t.Fatalf("phone limit = %s %v", got, err)
-	}
-	if _, err := runs.Start(ctx, worker.SharedRunInput{WorkspaceID: fixed.ID, Runtime: "modu", Prompt: "test", WorktreeMode: "new", Sandbox: "workspace-write"}); err == nil || !strings.Contains(err.Error(), "phone_read_only") {
-		t.Fatalf("new worktree = %v", err)
+	if _, err := runs.Start(ctx, worker.SharedRunInput{WorkspaceID: w.ID, Runtime: "modu", Prompt: "test", WorktreeMode: "new", Sandbox: "read-only"}); err == nil || !strings.Contains(err.Error(), "task_read_only") {
+		t.Fatalf("read-only new worktree = %v", err)
 	}
 }
 
@@ -904,11 +879,8 @@ func TestConversationSandboxSwitchingAcrossDesktopAndPhone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Security.AllowFullSandbox = true
-	cfg.Security.ConfirmFullSandboxEveryRun = false
-	cfg.Security.PhoneSandbox = "workspace-write"
-	cfg.Execution.DefaultSandbox = "full"
-	cfg, err = app.UpdateAccessSettings(ctx, cfg.Execution, cfg.Security, cfg.Revision)
+	cfg.Execution.DefaultSandbox = "read-only"
+	cfg, err = app.UpdateExecutionSettings(ctx, cfg.Execution, cfg.Revision)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -937,7 +909,7 @@ func TestConversationSandboxSwitchingAcrossDesktopAndPhone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Desktop creates and finishes a full-access conversation.
+	// A read-only default must not cap a full-access desktop session.
 	task, err := app.CreateTask(ctx, CreateTaskInput{
 		WorkspaceID: workspace.ID, WorkflowID: directAgentWorkflowID,
 		Title: "desktop full", Prompt: "turn 1", Harness: "modu", Sandbox: "full",
@@ -954,8 +926,9 @@ func TestConversationSandboxSwitchingAcrossDesktopAndPhone(t *testing.T) {
 		t.Fatalf("turn 1 sandbox = %q, want full", req1.Sandbox)
 	}
 	engine.release <- struct{}{}
-	if _, err := phone.RefreshHost(ctx, "test-host"); err != nil {
-		t.Fatal(err)
+	hostSnap, err := phone.RefreshHost(ctx, "test-host")
+	if err != nil || hostSnap.DefaultSandbox != "read-only" {
+		t.Fatalf("refresh host = %+v, %v", hostSnap, err)
 	}
 	awaitHostedStatus(t, phone, run.ID, "succeeded")
 
@@ -963,19 +936,13 @@ func TestConversationSandboxSwitchingAcrossDesktopAndPhone(t *testing.T) {
 	if err != nil || view.Sandbox != "full" {
 		t.Fatalf("phone view sandbox = %q, err = %v", view.Sandbox, err)
 	}
-	// Phone cannot continue while the conversation is still full-access.
-	if _, err := phone.StartRun(ctx, mobile.StartRunInput{
-		WorkerID: "test-host", WorkspaceID: workspace.ID, ConversationID: task.ID, Runtime: "modu", Prompt: "blocked",
-	}); err == nil || !strings.Contains(err.Error(), "phone_sandbox_exceeded") {
-		t.Fatalf("expected phone_sandbox_exceeded, got %v", err)
-	}
-	// Phone cannot set full access, only read-only or workspace-write.
-	if err := phone.SetConversationSandbox(ctx, task.ID, "full"); err == nil {
-		t.Fatal("phone unexpectedly allowed setting full sandbox")
-	}
 	// Phone switches this conversation to workspace-write, then continues seamlessly.
 	if err := phone.SetConversationSandbox(ctx, task.ID, "workspace-write"); err != nil {
 		t.Fatalf("phone SetConversationSandbox: %v", err)
+	}
+	detail, err := app.GetRunDetail(ctx, run.ID)
+	if err != nil || SessionSandbox(detail.Task, detail.Workflow) != "workspace-write" {
+		t.Fatalf("desktop did not adopt phone permission: %+v, %v", detail.Task, err)
 	}
 	if _, err := phone.StartRun(ctx, mobile.StartRunInput{
 		WorkerID: "test-host", WorkspaceID: workspace.ID, ConversationID: task.ID, Runtime: "modu", Prompt: "turn 2 from phone",
@@ -1014,11 +981,7 @@ func TestConversationSandboxSwitchingAcrossDesktopAndPhone(t *testing.T) {
 	}
 	awaitHostedStatus(t, phone, run.ID, "succeeded")
 
-	// When PhoneSandbox is raised to full, phone can switch directly to full and run full turns too.
-	cfg.Security.PhoneSandbox = "full"
-	if _, err := app.UpdateAccessSettings(ctx, cfg.Execution, cfg.Security, cfg.Revision); err != nil {
-		t.Fatal(err)
-	}
+	// Phone can freely switch between read-only and full on the same session.
 	if err := phone.SetConversationSandbox(ctx, task.ID, "read-only"); err != nil {
 		t.Fatalf("phone switch to read-only: %v", err)
 	}
@@ -1036,4 +999,26 @@ func TestConversationSandboxSwitchingAcrossDesktopAndPhone(t *testing.T) {
 	}
 	engine.release <- struct{}{}
 	awaitHostedStatus(t, phone, run.ID, "succeeded")
+
+	// A new phone conversation can also override the default without changing
+	// the preceding conversation or the next session's starting permission.
+	next, err := phone.StartRun(ctx, mobile.StartRunInput{
+		WorkerID: "test-host", WorkspaceID: workspace.ID, Runtime: "modu", Prompt: "new phone session", Sandbox: "workspace-write",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req := awaitHostedRequest(t, engine); req.Sandbox != agentrun.SandboxWorkspaceWrite || req.ResumeSessionID != "" {
+		t.Fatalf("new phone session: access=%q resume=%q", req.Sandbox, req.ResumeSessionID)
+	}
+	engine.release <- struct{}{}
+	awaitHostedStatus(t, phone, next.ID, "succeeded")
+	hostSnap, err = phone.RefreshHost(ctx, "test-host")
+	if err != nil || hostSnap.DefaultSandbox != "read-only" {
+		t.Fatalf("phone changed the default to %q, %v", hostSnap.DefaultSandbox, err)
+	}
+	previous, err := phone.GetRun(run.ID)
+	if err != nil || previous.Sandbox != "full" {
+		t.Fatalf("previous session changed to %q, %v", previous.Sandbox, err)
+	}
 }

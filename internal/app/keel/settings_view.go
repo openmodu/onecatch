@@ -143,9 +143,6 @@ func (p *settingsPage) settingsChoice(id, label string, initial func() string, v
 			p.selects[id].Size(32)
 			return control.(*el.DivEl).W(el.Dp(96)).MaxW(el.Full)
 		}
-		if id == "default-sandbox" {
-			return control.(*el.DivEl).W(el.Dp(148)).MaxW(el.Full)
-		}
 		return control
 	})}
 }
@@ -185,13 +182,24 @@ func (p *settingsPage) settingsGroups(id string) []kit.SettingGroup {
 			p.settingsNumber("max-concurrency", "最多并行步骤数", func() int { return p.draft.Execution.MaxConcurrency }),
 			p.settingsNumber("interrupt-grace", "中断宽限期（秒）", func() int { return p.draft.Execution.InterruptGraceSeconds }),
 			p.settingsChoice("default-runtime", "默认 Agent", func() string { return p.draft.Execution.DefaultRuntime }, domainharnesses.IDs()),
-			p.settingsChoice("default-sandbox", "默认访问权限", func() string { return p.draft.Execution.DefaultSandbox }, []string{"read-only", "workspace-write", "full"}),
 		}}}
 	case "security":
-		return []kit.SettingGroup{{Title: "授权", Items: []kit.SettingItem{
-			p.settingsChoice("phone-sandbox", "手机最高权限", func() string { return p.draft.Security.PhoneSandbox }, []string{"read-only", "workspace-write", "full"}),
-			p.settingsToggle("allow-full", "允许完全访问", func() bool { return p.draft.Security.AllowFullSandbox }),
-			p.settingsToggle("confirm-full", "每次完全访问运行都需确认", func() bool { return p.draft.Security.ConfirmFullSandboxEveryRun }),
+		item := kit.SettingItem{
+			Label:       "默认访问权限",
+			Keywords:    []string{"会话权限", "只读访问", "工作区访问", "完全访问"},
+			Description: "桌面和手机的新会话使用此权限。已有会话保留各自的选择。",
+			Control: el.ViewFunc(func(cx *el.Context) el.Element {
+				selector := p.selects["default-sandbox"]
+				if selector == nil {
+					selector = newAccessSelect().Hint(uiText("默认访问权限")).MenuAlign(el.End)
+					selector.SetValue(p.draft.Execution.DefaultSandbox)
+					p.selects["default-sandbox"] = selector
+				}
+				return selector.Render(cx).(*el.DivEl).Bg(theme.Subtle).Rounded(8).W(el.Dp(148)).MaxW(el.Full)
+			}),
+		}
+		return []kit.SettingGroup{{Title: "新会话", Items: []kit.SettingItem{
+			item,
 		}}, {Title: "诊断", Items: []kit.SettingItem{
 			p.settingsToggle("diagnostics-prompt", "诊断包包含任务指令", func() bool { return p.draft.Security.DiagnosticsIncludePrompt }),
 			p.settingsToggle("diagnostics-events", "诊断包包含原始事件", func() bool { return p.draft.Security.DiagnosticsIncludeRawEvents }),

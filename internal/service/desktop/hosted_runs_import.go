@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	access "github.com/openmodu/onecatch/internal/domain/sandbox"
 	domaintasks "github.com/openmodu/onecatch/internal/domain/tasks"
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
 	repoworkflows "github.com/openmodu/onecatch/internal/repo/workflows"
@@ -22,7 +23,7 @@ func (h *hostedRuns) Import(ctx context.Context, input worker.SharedRun) (worker
 	if !strings.HasPrefix(input.ID, "mobile_") || !localfile.ValidID(input.ID) || !strings.HasPrefix(input.ConversationID, "mobile_") || !localfile.ValidID(input.ConversationID) || !input.Runtime.Valid() || strings.TrimSpace(input.Prompt) == "" || (input.Status != "succeeded" && input.Status != "failed") || input.StartedAt.IsZero() {
 		return worker.SharedRun{}, coded("import_invalid", "only finished legacy mobile runs can be imported")
 	}
-	if err := h.workspace(ctx, input.WorkspaceID); err != nil {
+	if err := h.CheckWorkspace(ctx, input.WorkspaceID); err != nil {
 		return worker.SharedRun{}, err
 	}
 	repo := h.app.store.Repos.Workflows
@@ -50,12 +51,14 @@ func (h *hostedRuns) Import(ctx context.Context, input worker.SharedRun) (worker
 	}
 	definition.Steps = append([]domainworkflows.Step(nil), definition.Steps...)
 	definition.Steps[0].Runtime = string(input.Runtime)
-	// Imported history now belongs to the regular coding workflow. Any next
-	// turn uses the same workspace policy as a newly created shared task.
-	sandbox, err := h.ProjectSandbox(ctx, input.WorkspaceID)
+	// Legacy standalone phone runs always used read-only access, even
+	// before their cache recorded a sandbox. Never apply today's default
+	// to an existing conversation.
+	workspace, err := h.app.GetWorkspace(ctx, input.WorkspaceID)
 	if err != nil {
 		return worker.SharedRun{}, err
 	}
+	sandbox := access.Resolve(input.Sandbox, "read-only", workspace.RemoteFS != nil)
 	definition.Steps[0].Sandbox = sandbox
 	finished := input.StartedAt
 	if input.FinishedAt != nil {
@@ -119,7 +122,7 @@ func (h *hostedRuns) Import(ctx context.Context, input worker.SharedRun) (worker
 			return worker.SharedRun{}, err
 		}
 	}
-	if _, err := repo.AppendEvent(ctx, domainworkflows.WorkflowEvent{RunID: input.ID, Type: "mobile.imported", Payload: localEventPayload(map[string]any{"prompt": input.Prompt, "originalSandbox": "read-only", "originalStatus": input.Status}), At: time.Now().UTC()}); err != nil {
+	if _, err := repo.AppendEvent(ctx, domainworkflows.WorkflowEvent{RunID: input.ID, Type: "mobile.imported", Payload: localEventPayload(map[string]any{"prompt": input.Prompt, "originalSandbox": sandbox, "originalStatus": input.Status}), At: time.Now().UTC()}); err != nil {
 		return worker.SharedRun{}, err
 	}
 	return h.Get(ctx, input.ID, worker.TranscriptWindow{})

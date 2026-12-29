@@ -187,7 +187,7 @@ func TestKeelSettingsNavigationSearchAndDraftRetention(t *testing.T) {
 		if !p.harnessExpanded["claude"] || p.view != view {
 			t.Fatal("Harness expansion lost Settings identity")
 		}
-		if _, ok := findSkillControl(router.AppendSemantics(nil), "允许完全访问"); ok {
+		if _, ok := findSkillControl(router.AppendSemantics(nil), "默认访问权限"); ok {
 			t.Fatal("previous section control leaked into Agent page")
 		}
 		p.fields = nil // Same reset used by repository reload.
@@ -327,9 +327,6 @@ func TestSettingsSaveActionsStayAtBottomRight(t *testing.T) {
 		if !ok || box.Min.Y != save.Min.Y {
 			t.Fatalf("action %q is not aligned with save: %v vs %v", label, box, save)
 		}
-	}
-	if got := settingsOptionLabel("default-sandbox", "workspace-write"); got != "工作区访问" {
-		t.Fatalf("internal permission value leaked: %q", got)
 	}
 }
 

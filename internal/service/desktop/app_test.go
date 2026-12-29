@@ -287,7 +287,7 @@ func TestSearchTasksReturnsMatchesAcrossVisibleWorkspaces(t *testing.T) {
 func TestUpdateWorkspaceKeepsIdentityAndHistory(t *testing.T) {
 	app, _ := newLocalTestApp(t, completingEngine{})
 	ctx := context.Background()
-	workspace, err := app.AddWorkspace(ctx, AddWorkspaceInput{Path: t.TempDir(), Name: "Before", DefaultSandbox: "read-only"})
+	workspace, err := app.AddWorkspace(ctx, AddWorkspaceInput{Path: t.TempDir(), Name: "Before"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,11 +301,11 @@ func TestUpdateWorkspaceKeepsIdentityAndHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	updated, err := app.UpdateWorkspace(ctx, UpdateWorkspaceInput{ID: workspace.ID, Path: nextPath, Name: "After", DefaultSandbox: "workspace-write"})
+	updated, err := app.UpdateWorkspace(ctx, UpdateWorkspaceInput{ID: workspace.ID, Path: nextPath, Name: "After"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.ID != workspace.ID || updated.Name != "After" || updated.Path != canonicalPath || updated.DefaultSandbox != "workspace-write" {
+	if updated.ID != workspace.ID || updated.Name != "After" || updated.Path != canonicalPath {
 		t.Fatalf("updated workspace = %+v", updated)
 	}
 	tasks, err := app.ListTasks(ctx, workspace.ID)
@@ -500,7 +500,7 @@ func TestWorkspaceQueueActivatesTasksInFIFOOrder(t *testing.T) {
 	}
 	first := create("first")
 	second := create("second")
-	if _, err := app.EnqueueTask(ctx, first.ID, ""); err != nil {
+	if _, err := app.EnqueueTask(ctx, first.ID); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -511,7 +511,7 @@ func TestWorkspaceQueueActivatesTasksInFIFOOrder(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("first queued task did not start")
 	}
-	if _, err := app.EnqueueTask(ctx, second.ID, ""); err != nil {
+	if _, err := app.EnqueueTask(ctx, second.ID); err != nil {
 		t.Fatal(err)
 	}
 	snapshot, err := app.QueueSnapshot(ctx, workspace.ID)
@@ -647,7 +647,7 @@ func TestAddRemoteFSWorkspacePersistsCanonicalSSHTarget(t *testing.T) {
 		return "/data/project", nil
 	}
 	workspace, err := app.AddWorkspace(ctx, AddWorkspaceInput{
-		Name: "Remote project", DefaultSandbox: "workspace-write",
+		Name:     "Remote project",
 		RemoteFS: &domainworkspaces.RemoteFS{Host: " devbox:2222 ", Root: "/srv/project", SSHOptions: []string{" ProxyJump=bastion "}},
 	})
 	if err != nil {
@@ -677,7 +677,7 @@ func TestAddRemoteFSWorkspaceStoresPasswordOutsideWorkspace(t *testing.T) {
 		return "/home/ityike/Work/code", nil
 	}
 	workspace, err := app.AddWorkspace(ctx, AddWorkspaceInput{
-		Name: "Password remote", DefaultSandbox: "workspace-write", Password: "correct horse battery staple",
+		Name: "Password remote", Password: "correct horse battery staple",
 		RemoteFS: &domainworkspaces.RemoteFS{Host: "192.168.5.98", Root: "/home/ityike/Work/code", Username: "ityike"},
 	})
 	if err != nil {
