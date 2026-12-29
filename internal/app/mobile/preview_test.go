@@ -166,6 +166,16 @@ func TestPreview(t *testing.T) {
 	wide("fold", 680, 820)
 	wide("portrait", 800, 1200)
 	wide("pad", 1200, 800)
+	savedDevices := a.devices
+	a.devices = []worker.Info{
+		a.device,
+		{ID: "pc", Name: "办公室电脑", BaseURL: "https://192.168.1.11:9232"},
+		{ID: "linux", Name: "Linux 构建机", BaseURL: "https://192.168.1.12:9232"},
+	}
+	a.hostMenuOpen = true
+	wide("pad_host_switcher", 1200, 800)
+	a.hostMenuOpen = false
+	a.devices = savedDevices
 	wide("mini", 1133, 699)
 	wide("mini_portrait", 744, 1080)
 	wide("cover", 320, 780)

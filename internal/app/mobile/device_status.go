@@ -43,7 +43,7 @@ func (a *client) stopDeviceChecks() {
 // Cancellation also discards results already queued for the next UI frame.
 func (a *client) checkDevices() {
 	a.stopDeviceChecks()
-	if a.page != pairing || a.unfocused || a.service == nil || len(a.devices) == 0 {
+	if (a.page != pairing && !a.hostMenuOpen) || a.unfocused || a.service == nil || len(a.devices) == 0 {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())

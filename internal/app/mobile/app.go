@@ -113,6 +113,7 @@ type client struct {
 	replyGrowth             replyGrowth
 	hideSidebar             bool
 	overlayDrawerOpen       bool
+	hostMenuOpen            bool
 	drawer                  sidebarMotion
 	sidebarSyncing          bool
 	sidebarProblem          string
@@ -231,6 +232,10 @@ func (m *mobileRoot) dismissTopmostOverlay() bool {
 		a.confirmStop = false
 		return true
 	}
+	if a.hostMenuOpen {
+		a.closeHostMenu()
+		return true
+	}
 	if a.dismissTeamOverlay() {
 		return true
 	}
@@ -250,6 +255,7 @@ func (a *client) hasSheetOrPreview() bool {
 		a.composePicker != composePickerNone ||
 		a.queuedEdit.open ||
 		a.runMenu.open ||
+		a.hostMenuOpen ||
 		a.team.hasOverlay()
 }
 
@@ -393,6 +399,7 @@ func (a *client) navigate(p screen) {
 		a.hideSidebar = false
 	}
 	a.overlayDrawerOpen = false
+	a.hostMenuOpen = false
 	a.page = p
 	a.composeSandbox = ""
 	a.accessRun = mobile.RunView{}
@@ -873,12 +880,40 @@ func (a *client) syncRecovered() {
 	}
 }
 
+func (a *client) toggleHostMenu() {
+	if a.busy {
+		return
+	}
+	if len(a.devices) == 0 {
+		a.navigate(pairing)
+		return
+	}
+	if a.hostMenuOpen {
+		a.closeHostMenu()
+		return
+	}
+	a.hostMenuOpen = true
+	a.checkDevices()
+}
+
+func (a *client) closeHostMenu() {
+	if !a.hostMenuOpen {
+		return
+	}
+	a.hostMenuOpen = false
+	if a.page != pairing {
+		a.stopDeviceChecks()
+	}
+}
+
 func (a *client) setForeground(focused bool) {
 	wasUnfocused := a.unfocused
 	a.unfocused = !focused
-	if a.page == pairing && wasUnfocused != a.unfocused {
+	if (a.page == pairing || a.hostMenuOpen) && wasUnfocused != a.unfocused {
 		a.checkDevices()
-		return
+		if a.page == pairing {
+			return
+		}
 	}
 	if !focused {
 		if a.stopStream != nil {

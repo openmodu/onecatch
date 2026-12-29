@@ -171,10 +171,17 @@ func TestTabletUnifiedWorkspaceNavigationAndModals(t *testing.T) {
 	w.Click("展开会话列表")
 	w.Want("Alpha session")
 
-	// Opening Connected Devices stays inside split-view when already connected.
+	// Clicking the host switcher on tablet opens a compact popover list instead
+	// of yanking the user away from their current screen, with an explicit
+	// "添加新电脑" action that jumps to the pairing page.
 	w.Click("切换电脑")
-	if a.page != pairing {
-		t.Fatalf("page = %v, want pairing", a.page)
+	if !a.hostMenuOpen || a.page != usage {
+		t.Fatalf("hostMenuOpen=%v page=%v, want open popover on usage", a.hostMenuOpen, a.page)
+	}
+	w.Want("添加新电脑")
+	w.Click("添加新电脑")
+	if a.hostMenuOpen || a.page != pairing {
+		t.Fatalf("hostMenuOpen=%v page=%v, want closed popover on pairing", a.hostMenuOpen, a.page)
 	}
 	w.Want("Alpha session")
 	w.Want("手动配对")
@@ -339,5 +346,54 @@ func TestTabletHardwareKeyboardShortcuts(t *testing.T) {
 	frame(1200, 800)
 	if a.hideSidebar {
 		t.Fatal("Cmd+\\ did not restore sidebar")
+	}
+}
+
+func TestTabletHostSwitcherPopover(t *testing.T) {
+	mac := worker.Info{ID: "mac", Name: "MacBook Pro", BaseURL: "https://192.168.1.10:9232"}
+	office := worker.Info{ID: "office", Name: "办公室电脑", BaseURL: "https://192.168.1.11:9232"}
+	a := &client{
+		page:   conversation,
+		device: mac,
+		devices: []worker.Info{mac, office},
+		deviceStatuses: map[string]deviceStatus{
+			"mac":    {label: "在线", latency: 12},
+			"office": {label: "不可达"},
+		},
+		host: mobile.HostSnapshot{
+			Projects: []worker.WorkspaceMapping{{ID: "p1", Name: "OneCatch"}},
+			Runs:     []mobile.RunView{{ID: "r1", ConversationID: "c1", WorkspaceID: "p1", Title: "Alpha session", Status: "succeeded", Runtime: "codex"}},
+		},
+		run: mobile.RunView{ID: "r1", ConversationID: "c1", WorkspaceID: "p1", Title: "Alpha session", Status: "succeeded", Runtime: "codex", Prompt: "hello"},
+	}
+	a.scroll = kit.MessageScroller(nil, 92, a.row)
+	a.setMessages()
+
+	w := windowtest.New(t, window.Options{Width: 1200, Height: 800, Content: &mobileRoot{a, el.Root(a)}})
+	w.Click("切换电脑")
+	if !a.hostMenuOpen || a.page != conversation {
+		t.Fatalf("expected popover open without leaving conversation: open=%v page=%v", a.hostMenuOpen, a.page)
+	}
+	w.Want("办公室电脑")
+	w.Want("添加新电脑")
+	// Tapping the current computer keeps the user in the active conversation and closes the popover.
+	w.Click("MacBook Pro")
+	if a.hostMenuOpen || a.page != conversation || a.device.ID != "mac" {
+		t.Fatalf("tapping active host should only dismiss popover: open=%v page=%v dev=%q", a.hostMenuOpen, a.page, a.device.ID)
+	}
+	// Re-open and dismiss by tapping outside.
+	w.Click("切换电脑")
+	if !a.hostMenuOpen {
+		t.Fatal("popover did not reopen")
+	}
+	w.Click("关闭切换电脑菜单")
+	if a.hostMenuOpen {
+		t.Fatal("backdrop tap did not dismiss popover")
+	}
+	// Re-open and jump to add new computer.
+	w.Click("切换电脑")
+	w.Click("添加新电脑")
+	if a.hostMenuOpen || a.page != pairing {
+		t.Fatalf("add computer did not navigate to pairing: open=%v page=%v", a.hostMenuOpen, a.page)
 	}
 }

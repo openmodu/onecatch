@@ -231,35 +231,7 @@ func (a *client) sharedTabletSidebarFooter(cx *el.Context) el.Element {
 	} else if a.team.syncing {
 		dot = ui.accent
 	}
-	switcherBg := transparent()
-	if a.page == pairing {
-		switcherBg = ui.surface
-	}
-	switcher := row().Grow().W(el.Dp(0)).Gap(7).MinH(el.Dp(44)).Px(10).Rounded(14).Bg(switcherBg).Name("切换电脑").
-		Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).OnClick(func() {
-		if !a.busy {
-			a.navigate(pairing)
-		}
-	}).Child(
-		el.Div().Size(el.Dp(8)).NoShrink().Rounded(4).Bg(dot),
-		el.Text(cmp.Or(a.device.Name, "电脑连接")).MaxLines(1).Medium().TextSize(bodySize-1).TextColor(ui.ink).Grow().W(el.Dp(0)),
-		assets.Lucide(cx, "chevron-down", 13, ui.faint),
-	)
-	if a.page == pairing {
-		switcher.Border(1, ui.seam)
-	}
-	return el.Div().NoShrink().Child(
-		rule(),
-		row().NoShrink().Px(10).Py(8).Gap(4).Bg(ui.subtle).Child(
-			switcher,
-			toolbarIconButton(cx, "chart-no-axes-column", "用量", a.page == usage, func() {
-				if !a.busy {
-					a.openUsage()
-				}
-			}),
-			toolbarIconButton(cx, "sun-moon", "切换深浅外观", false, a.toggleTheme),
-		),
-	)
+	return a.tabletSidebarFooter(cx, dot)
 }
 
 func (a *client) renderTeamPhone(cx *el.Context, stage *el.DivEl) {

@@ -240,6 +240,11 @@ func (a *client) Render(cx *el.Context) el.Element {
 	if teamOverlay := a.renderTeamOverlay(cx); teamOverlay != nil {
 		root.Child(teamOverlay)
 	}
+	if a.hostMenuOpen {
+		if pop := a.renderHostSwitcherPopover(cx); pop != nil {
+			root.Child(pop)
+		}
+	}
 	if a.imagePreview.open {
 		if ov := a.renderImagePreviewOverlay(cx); ov != nil {
 			root.Child(ov)
@@ -1264,24 +1269,32 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 		} else if busy {
 			dot = ui.accent
 		}
-		switcherBg := transparent()
-		if a.page == pairing {
-			switcherBg = ui.surface
-		}
-		switcher := row().Grow().W(el.Dp(0)).Gap(7).MinH(el.Dp(44)).Px(10).Rounded(14).Bg(switcherBg).Name("切换电脑").
-			Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).OnClick(func() {
-			if !a.busy {
-				a.navigate(pairing)
-			}
-		}).Child(
-			el.Div().Size(el.Dp(8)).NoShrink().Rounded(4).Bg(dot),
-			el.Text(cmp.Or(a.device.Name, "电脑连接")).MaxLines(1).Medium().TextSize(bodySize-1).TextColor(ui.ink).Grow().W(el.Dp(0)),
-			assets.Lucide(cx, "chevron-down", 13, ui.faint),
-		)
-		if a.page == pairing {
-			switcher.Border(1, ui.seam)
-		}
-		root.Child(rule(), row().NoShrink().Px(10).Py(8).Gap(4).Bg(ui.subtle).Child(
+		root.Child(a.tabletSidebarFooter(cx, dot))
+	}
+}
+
+func (a *client) tabletSidebarFooter(cx *el.Context, dot color.NRGBA) el.Element {
+	active := a.hostMenuOpen || a.page == pairing
+	switcherBg := transparent()
+	if active {
+		switcherBg = ui.surface
+	}
+	chevron := "chevron-up"
+	if a.hostMenuOpen {
+		chevron = "chevron-down"
+	}
+	switcher := row().Grow().W(el.Dp(0)).Gap(7).MinH(el.Dp(44)).Px(10).Rounded(14).Bg(switcherBg).Name("切换电脑").
+		Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).OnClick(a.toggleHostMenu).Child(
+		el.Div().Size(el.Dp(8)).NoShrink().Rounded(4).Bg(dot),
+		el.Text(cmp.Or(a.device.Name, "电脑连接")).MaxLines(1).Medium().TextSize(bodySize-1).TextColor(ui.ink).Grow().W(el.Dp(0)),
+		assets.Lucide(cx, chevron, 13, ui.faint),
+	)
+	if active {
+		switcher.Border(1, ui.seam)
+	}
+	return el.Div().NoShrink().Child(
+		rule(),
+		row().NoShrink().Px(10).Py(8).Gap(4).Bg(ui.subtle).Child(
 			switcher,
 			toolbarIconButton(cx, "chart-no-axes-column", "用量", a.page == usage, func() {
 				if !a.busy {
@@ -1289,8 +1302,113 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 				}
 			}),
 			toolbarIconButton(cx, "sun-moon", "切换深浅外观", false, a.toggleTheme),
-		))
+		),
+	)
+}
+
+func (a *client) renderHostSwitcherPopover(cx *el.Context) el.Element {
+	safe := a.safeInsets()
+	width, height := a.usableSize(cx)
+	if !a.usesWorkspaceShell(width) {
+		a.closeHostMenu()
+		return nil
 	}
+
+	scrim := color.NRGBA{A: 28}
+	if ui.dark {
+		scrim.A = 64
+	}
+	side := sidebarWidth(width)
+	popW := min(float32(328), max(float32(276), side-20))
+	listMaxH := min(float32(300), max(float32(140), height-220))
+
+	header := row().Gap(8).Pl(14).Pr(8).Py(8).Child(
+		el.Text("切换电脑").Bold().TextSize(subSize+1).TextColor(ui.ink).Grow(),
+		row().W(el.Dp(34)).H(el.Dp(34)).NoShrink().Rounded(17).Justify(el.Center).
+			Name("刷新连接状态").
+			Active(func(s *el.Style) { s.Bg(ui.subtle) }).
+			OnClick(a.checkDevices).
+			Child(assets.Lucide(cx, "refresh-cw", 15, ui.muted)),
+	)
+
+	list := el.Div().ScrollY().MaxH(el.Dp(listMaxH)).Px(6).Py(6).Gap(2)
+	for _, d := range a.devices {
+		d := d
+		current := d.ID == a.device.ID
+		rowBg := transparent()
+		iconBg, iconFg := ui.subtle, ui.muted
+		if current {
+			rowBg = ui.accentSoft
+			iconBg, iconFg = ui.surface, ui.accentInk
+		}
+		nameRow := row().Gap(6).Child(
+			el.Text(d.Name).Medium().TextSize(subSize+1).MaxLines(1).TextColor(ui.ink).Grow().W(el.Dp(0)),
+		)
+		if st, ok := a.deviceStatuses[d.ID]; ok || a.service != nil {
+			nameRow.Child(st.badge())
+		}
+		item := row().Name(d.Name).Gap(10).MinH(el.Dp(52)).Px(10).Py(8).Rounded(12).Bg(rowBg).
+			Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
+			OnClick(func() {
+				if a.busy {
+					return
+				}
+				a.closeHostMenu()
+				if d.ID != a.device.ID || a.page == pairing {
+					a.selectHost(d)
+				}
+			}).
+			Child(
+				el.Div().Size(el.Dp(34)).NoShrink().Rounded(10).Center().Bg(iconBg).Child(
+					assets.Lucide(cx, "monitor", 17, iconFg),
+				),
+				el.Div().Grow().W(el.Dp(0)).Gap(2).Child(
+					nameRow,
+					el.Text(strings.TrimPrefix(d.BaseURL, "https://")).Mono().TextSize(microSize).MaxLines(1).TextColor(ui.muted),
+				),
+			)
+		if current {
+			item.Child(assets.Lucide(cx, "check", 16, ui.accentInk))
+		}
+		list.Child(item)
+	}
+
+	addRow := row().Name("添加新电脑").Gap(10).MinH(el.Dp(46)).Px(10).Py(8).Rounded(12).
+		Active(func(s *el.Style) { s.Bg(ui.subtle) }).
+		OnClick(func() {
+			if a.busy {
+				return
+			}
+			a.closeHostMenu()
+			a.navigate(pairing)
+		}).
+		Child(
+			el.Div().Size(el.Dp(30)).NoShrink().Rounded(9).Center().Bg(ui.accentSoft).Child(
+				assets.Lucide(cx, "plus", 16, ui.accentInk),
+			),
+			el.Text("添加新电脑").Medium().TextSize(subSize+1).TextColor(ui.accentInk).Grow(),
+			assets.Lucide(cx, "chevron-right", 15, ui.faint),
+		)
+
+	popover := el.Div().W(el.Dp(popW)).Rounded(18).Bg(ui.surface).Border(1, ui.seam).Shadow(theme.ElevationLg).Child(
+		header,
+		rule(),
+		list,
+		rule(),
+		el.Div().P(6).Child(addRow),
+	)
+
+	// Anchor right above the sidebar's bottom host switcher pill using
+	// non-overlapping click-to-dismiss gutters so tapping non-interactive labels
+	// inside the popover never falls through to the backdrop.
+	topGutter := el.Div().Grow().WFull().Name("关闭切换电脑菜单").OnClick(a.closeHostMenu)
+	leftGutter := el.Div().W(el.Dp(10)).NoShrink().OnClick(a.closeHostMenu)
+	rightGutter := el.Div().Grow().W(el.Dp(0)).OnClick(a.closeHostMenu)
+	midRow := el.Div().Row().WFull().Items(el.Stretch).Child(leftGutter, popover, rightGutter)
+	botGutter := el.Div().H(el.Dp(66)).WFull().NoShrink().OnClick(a.closeHostMenu)
+	stage := el.Div().Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(safe.Left).Right(safe.Right).
+		Child(topGutter, midRow, botGutter)
+	return el.Div().Absolute().Top(0).Bottom(0).Left(0).Right(0).Bg(scrim).Child(stage)
 }
 
 func (a *client) runtimes() []string {
