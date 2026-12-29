@@ -488,7 +488,11 @@ func (s *Usecase) executeStep(ctx context.Context, task domaintasks.Task, worksp
 			effort = resolvedReasoningEffort(run, step.Runtime)
 		}
 		isTeam := domainteam.IsTeamWorkflow(definition.ID)
-		sandbox := allowedSandbox(step.Sandbox, workspace.DefaultSandbox)
+		maximum := workspace.DefaultSandbox
+		if workspace.InheritSandbox && step.Sandbox != "" {
+			maximum = step.Sandbox
+		}
+		sandbox := allowedSandbox(step.Sandbox, maximum)
 		var disallowed []string
 		if isTeam && sandbox != agentrun.SandboxReadOnly {
 			disallowed = domainteam.DisallowedTools(run.GateOverride, run.ExtraGates)

@@ -235,7 +235,7 @@ func (s *Server) Handler() http.Handler {
 		"POST /v1/shared-runs/{runID}/user-input/{requestID}",
 		"POST /v1/shared-runs/{runID}/steer", "POST /v1/shared-runs/{runID}/queue/{instructionID}/steer",
 		"POST /v1/shared-runs/{runID}/queue", "PATCH /v1/shared-runs/{runID}/queue/{instructionID}", "DELETE /v1/shared-runs/{runID}/queue/{instructionID}",
-		"POST /v1/shared-conversations/{conversationID}/rename", "DELETE /v1/shared-conversations/{conversationID}"} {
+		"POST /v1/shared-conversations/{conversationID}/rename", "POST /v1/shared-conversations/{conversationID}/sandbox", "DELETE /v1/shared-conversations/{conversationID}"} {
 		mux.HandleFunc(route, s.authorize(s.sharedRunsHandler))
 	}
 	mux.HandleFunc("POST /v1/runs/{runID}/interrupt", s.authorize(s.interrupt))

@@ -398,7 +398,11 @@ func (a *Service) resolveRunSettings(ctx context.Context, taskID string) (domain
 		if directAgent {
 			step.Sandbox = task.Sandbox
 		}
-		step.Sandbox = resolveSandbox(step.Sandbox, settings.Execution.DefaultSandbox, workspace.DefaultSandbox)
+		maximum := workspace.DefaultSandbox
+		if workspace.InheritSandbox && step.Sandbox != "" {
+			maximum = step.Sandbox
+		}
+		step.Sandbox = resolveSandbox(step.Sandbox, settings.Execution.DefaultSandbox, maximum)
 		if !directAgent && task.Sandbox != "" {
 			step.Sandbox = capSandbox(step.Sandbox, task.Sandbox)
 		}

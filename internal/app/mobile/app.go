@@ -66,6 +66,7 @@ const (
 	composePickerNone composePickerKind = iota
 	composePickerProject
 	composePickerAccess
+	composePickerRunAccess
 	composePickerAgent
 	composePickerModel
 	composePickerEffort
@@ -90,6 +91,7 @@ type client struct {
 	busy, confirmStop       bool
 	stale, dark             bool
 	accessProject           string
+	accessRun               mobile.RunView
 	project, harness, draft string
 	model, reasoningEffort  string
 	worktreeMode            string
@@ -801,7 +803,11 @@ func describeActionError(err error, fallback string) (string, bool) {
 		if ok {
 			switch code {
 			case "phone_sandbox_exceeded":
-				return cmp.Or(detail, "此对话的权限高于手机或项目上限，请新建任务"), false
+				return cmp.Or(detail, "此对话的权限高于手机或项目上限，请切换会话权限或新建任务"), false
+			case "workspace_sandbox_exceeded":
+				return cmp.Or(detail, "当前项目限制了最高权限，无法切换到更高权限"), false
+			case "run_invalid_state":
+				return cmp.Or(detail, "请先等待当前轮次结束或中断后再操作"), false
 			case "phone_read_only":
 				lower := strings.ToLower(detail)
 				switch {

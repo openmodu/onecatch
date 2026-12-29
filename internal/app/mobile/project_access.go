@@ -1,5 +1,12 @@
 package mobile
 
+import (
+	"context"
+	"errors"
+
+	"github.com/openmodu/onecatch/internal/service/mobile"
+)
+
 func (a *client) hasProject(id string) bool {
 	for _, p := range a.host.Projects {
 		if p.ID == id {
@@ -32,8 +39,21 @@ func accessLabel(value string) string {
 		return "只读"
 	case "workspace-write":
 		return "项目内可写"
+	case "full":
+		return "完全访问"
 	default:
 		return "跟随电脑"
+	}
+}
+
+func runSandboxLabel(value string) string {
+	switch value {
+	case "read-only":
+		return "只读"
+	case "full":
+		return "完全访问"
+	default:
+		return "项目内可写"
 	}
 }
 
@@ -57,6 +77,57 @@ func (a *client) openProjectAccess(id string) {
 	}
 	a.accessProject = id
 	a.composePicker = composePickerAccess
+}
+
+func (a *client) openRunAccess(r mobile.RunView) {
+	if a.busy {
+		return
+	}
+	a.accessRun = r
+	a.composePicker = composePickerRunAccess
+}
+
+func (a *client) setRunAccess(sandbox string) {
+	if a.busy {
+		return
+	}
+	target := a.accessRun
+	if target.ID == "" && target.ConversationID == "" {
+		return
+	}
+	if target.Status == "running" {
+		a.showToast("运行中无法切换权限")
+		return
+	}
+	limit := a.projectLimit(target.WorkspaceID)
+	if limit == "read-only" && sandbox != "read-only" {
+		a.showToast("电脑端限制该项目为只读")
+		return
+	}
+	convID := conversationKey(target)
+	if target.Sandbox == sandbox {
+		a.composePicker = composePickerNone
+		return
+	}
+	a.composePicker = composePickerNone
+	a.request(func(ctx context.Context) (commit, error) {
+		if err := a.service.SetConversationSandbox(ctx, convID, sandbox); err != nil {
+			msg, _ := describeActionError(err, "切换会话权限失败，请检查电脑连接或更新电脑端")
+			return nil, errors.New(msg)
+		}
+		return func() {
+			for i := range a.host.Runs {
+				if conversationKey(a.host.Runs[i]) == convID || a.host.Runs[i].ID == target.ID {
+					a.host.Runs[i].Sandbox = sandbox
+				}
+			}
+			if a.page == conversation && (conversationKey(a.run) == convID || a.run.ID == target.ID) {
+				a.run.Sandbox = sandbox
+				a.problem = ""
+			}
+			a.showToast("会话权限已切换为" + runSandboxLabel(sandbox))
+		}, nil
+	})
 }
 
 func (a *client) setProjectAccess(id, value string) {

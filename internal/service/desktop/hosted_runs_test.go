@@ -890,3 +890,125 @@ func TestHostedRunWatchFiltersAndCoalesces(t *testing.T) {
 		t.Fatal("received updates after unsubscribe")
 	}
 }
+
+func TestConversationSandboxSwitchingAcrossDesktopAndPhone(t *testing.T) {
+	ctx := t.Context()
+	engine := &fifoEngine{started: make(chan agentrun.Request, 4), release: make(chan struct{}, 4)}
+	app, _ := newLocalTestApp(t, engine)
+	binary, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.runtimes.engine = agentrun.NewEngine(agentrun.Config{ModuIntegration: "cli", Binaries: map[string]string{"modu": binary}})
+	cfg, err := app.GetSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Security.AllowFullSandbox = true
+	cfg.Security.ConfirmFullSandboxEveryRun = false
+	cfg.Execution.DefaultSandbox = "full"
+	if _, err := app.UpdateAccessSettings(ctx, cfg.Execution, cfg.Security, cfg.Revision); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := app.AddWorkspace(ctx, AddWorkspaceInput{Path: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := app.hostWorkerOptions(t.TempDir())
+	server := worker.NewServer("test-host", "Desktop", "secret", nil, app.runtimes, 1)
+	server.SetSharedRuns(options.SharedRuns)
+	sharedWorkspaces, err := options.SharedWorkspaces(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.SetSharedWorkspaces(sharedWorkspaces)
+	server.EnablePairing("PAIR5678", time.Now().Add(time.Minute), false)
+	httpServer := httptest.NewTLSServer(server.Handler())
+	defer httpServer.Close()
+
+	phone, err := mobile.NewService(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer phone.Close()
+	if _, err := phone.PairWorker(ctx, httpServer.URL, "PAIR5678"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Desktop creates and finishes a full-access conversation.
+	task, err := app.CreateTask(ctx, CreateTaskInput{
+		WorkspaceID: workspace.ID, WorkflowID: directAgentWorkflowID,
+		Title: "desktop full", Prompt: "turn 1", Harness: "modu", Sandbox: "full",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := app.StartRun(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req1 := awaitHostedRequest(t, engine)
+	if req1.Sandbox != agentrun.SandboxFull {
+		t.Fatalf("turn 1 sandbox = %q, want full", req1.Sandbox)
+	}
+	engine.release <- struct{}{}
+	if _, err := phone.RefreshHost(ctx, "test-host"); err != nil {
+		t.Fatal(err)
+	}
+	awaitHostedStatus(t, phone, run.ID, "succeeded")
+
+	view, err := phone.GetRun(run.ID)
+	if err != nil || view.Sandbox != "full" {
+		t.Fatalf("phone view sandbox = %q, err = %v", view.Sandbox, err)
+	}
+	// Phone cannot continue while the conversation is still full-access.
+	if _, err := phone.StartRun(ctx, mobile.StartRunInput{
+		WorkerID: "test-host", WorkspaceID: workspace.ID, ConversationID: task.ID, Runtime: "modu", Prompt: "blocked",
+	}); err == nil || !strings.Contains(err.Error(), "phone_sandbox_exceeded") {
+		t.Fatalf("expected phone_sandbox_exceeded, got %v", err)
+	}
+	// Phone cannot set full access, only read-only or workspace-write.
+	if err := phone.SetConversationSandbox(ctx, task.ID, "full"); err == nil {
+		t.Fatal("phone unexpectedly allowed setting full sandbox")
+	}
+	// Phone switches this conversation to workspace-write, then continues seamlessly.
+	if err := phone.SetConversationSandbox(ctx, task.ID, "workspace-write"); err != nil {
+		t.Fatalf("phone SetConversationSandbox: %v", err)
+	}
+	if _, err := phone.StartRun(ctx, mobile.StartRunInput{
+		WorkerID: "test-host", WorkspaceID: workspace.ID, ConversationID: task.ID, Runtime: "modu", Prompt: "turn 2 from phone",
+	}); err != nil {
+		t.Fatalf("phone continuation after downgrade: %v", err)
+	}
+	req2 := awaitHostedRequest(t, engine)
+	if req2.Sandbox != agentrun.SandboxWorkspaceWrite || req2.ResumeSessionID != "session_fifo" {
+		t.Fatalf("turn 2 request = sandbox:%q session:%q, want workspace-write + session_fifo", req2.Sandbox, req2.ResumeSessionID)
+	}
+	// Switching while actively running must be rejected.
+	if _, err := app.UpdateTaskSandbox(ctx, task.ID, "read-only"); err == nil {
+		t.Fatal("allowed sandbox switch while run was active")
+	}
+	engine.release <- struct{}{}
+	if _, err := phone.RefreshHost(ctx, "test-host"); err != nil {
+		t.Fatal(err)
+	}
+	awaitHostedStatus(t, phone, run.ID, "succeeded")
+
+	// Desktop can switch the conversation back to full without losing the session.
+	updatedTask, err := app.UpdateTaskSandbox(ctx, task.ID, "full")
+	if err != nil || updatedTask.Sandbox != "full" {
+		t.Fatalf("desktop UpdateTaskSandbox = %+v, %v", updatedTask, err)
+	}
+	if _, err := app.ResumeRunConfigured(ctx, run.ID, ResumeRunInput{Instruction: "turn 3 desktop full"}); err != nil {
+		t.Fatalf("desktop resume after upgrade: %v", err)
+	}
+	req3 := awaitHostedRequest(t, engine)
+	if req3.Sandbox != agentrun.SandboxFull || req3.ResumeSessionID != "session_fifo" {
+		t.Fatalf("turn 3 request = sandbox:%q session:%q, want full + session_fifo", req3.Sandbox, req3.ResumeSessionID)
+	}
+	engine.release <- struct{}{}
+	if _, err := phone.RefreshHost(ctx, "test-host"); err != nil {
+		t.Fatal(err)
+	}
+	awaitHostedStatus(t, phone, run.ID, "succeeded")
+}

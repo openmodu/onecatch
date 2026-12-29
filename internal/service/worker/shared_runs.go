@@ -19,24 +19,25 @@ import (
 // SharedRun is a projection of the host's durable task record. Clients cache
 // it for offline viewing; only the host owns execution and history.
 type SharedRun struct {
-	CanSteer       bool                     `json:"canSteer,omitempty"`
-	Attachments    []domaintasks.Attachment `json:"attachments,omitempty"`
-	ID             string                   `json:"id"`
-	ConversationID string                   `json:"conversationId"`
-	WorkerID       string                   `json:"workerId"`
+	CanSteer        bool                       `json:"canSteer,omitempty"`
+	Attachments     []domaintasks.Attachment   `json:"attachments,omitempty"`
+	ID              string                     `json:"id"`
+	ConversationID  string                     `json:"conversationId"`
+	WorkerID        string                     `json:"workerId"`
 	WorkspaceID     string                     `json:"workspaceId"`
 	Runtime         agentrun.Runtime           `json:"runtime"`
+	Sandbox         string                     `json:"sandbox,omitempty"`
 	Model           string                     `json:"model,omitempty"`
 	ReasoningEffort string                     `json:"reasoningEffort,omitempty"`
 	Branch          string                     `json:"branch,omitempty"`
 	Worktree        *domainworkspaces.Worktree `json:"worktree,omitempty"`
 	Prompt          string                     `json:"prompt"`
-	Category       string                   `json:"category,omitempty"`
-	Title          string                   `json:"title,omitempty"`
-	TurnCount      int                      `json:"turnCount,omitempty"`
-	Status         string                   `json:"status"`
-	Shared         bool                     `json:"shared,omitempty"`
-	Events         []agentrun.Event         `json:"events,omitempty"`
+	Category        string                     `json:"category,omitempty"`
+	Title           string                     `json:"title,omitempty"`
+	TurnCount       int                        `json:"turnCount,omitempty"`
+	Status          string                     `json:"status"`
+	Shared          bool                       `json:"shared,omitempty"`
+	Events          []agentrun.Event           `json:"events,omitempty"`
 	// EventsTotal is the length of the whole transcript and EventsOffset the
 	// index Events starts at, so a phone that was handed the newest page can
 	// tell how much history is still on the host and ask for the page before.
@@ -77,7 +78,7 @@ type UploadedImage struct {
 }
 
 type SharedRunInput struct {
-	Sandbox         string `json:"sandbox,omitempty"`
+	Sandbox         string          `json:"sandbox,omitempty"`
 	WorkspaceID     string          `json:"workspaceId"`
 	ConversationID  string          `json:"conversationId,omitempty"`
 	Runtime         string          `json:"runtime"`
@@ -209,6 +210,16 @@ type ConversationTitle struct {
 	Title string `json:"title"`
 }
 
+type ConversationSandbox struct {
+	Sandbox string `json:"sandbox"`
+}
+
+// SharedSandboxUpdater is an optional extension implemented by hosts that let
+// mobile clients change a stopped conversation's sandbox within phone limits.
+type SharedSandboxUpdater interface {
+	SetSandbox(ctx context.Context, conversationID, sandbox string) error
+}
+
 // SharedQueueWithImages is an optional extension implemented by hosts that
 // accept image attachments on queued follow-up messages.
 type SharedQueueWithImages interface {
@@ -273,6 +284,16 @@ func (s *Server) sharedRunsHandler(w http.ResponseWriter, r *http.Request) {
 		var input ConversationTitle
 		if err = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&input); err == nil {
 			err = s.sharedRuns.Rename(r.Context(), r.PathValue("conversationID"), input.Title)
+		}
+	case strings.HasSuffix(r.URL.Path, "/sandbox"):
+		updater, ok := s.sharedRuns.(SharedSandboxUpdater)
+		if !ok || updater == nil {
+			writeError(w, http.StatusNotImplemented, "worker_unsupported", "this worker does not support switching conversation permissions")
+			return
+		}
+		var input ConversationSandbox
+		if err = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&input); err == nil {
+			err = updater.SetSandbox(r.Context(), r.PathValue("conversationID"), input.Sandbox)
 		}
 	case strings.HasSuffix(r.URL.Path, "/interrupt"):
 		err = s.sharedRuns.Interrupt(r.Context(), id)
@@ -357,6 +378,10 @@ func (c *Client) SharedUsage(ctx context.Context, config Config, refresh bool) (
 
 func (c *Client) RenameSharedConversation(ctx context.Context, config Config, id, title string) error {
 	return c.do(ctx, config, http.MethodPost, "/v1/shared-conversations/"+url.PathEscape(id)+"/rename", ConversationTitle{Title: title}, nil)
+}
+
+func (c *Client) SetSharedConversationSandbox(ctx context.Context, config Config, id, sandbox string) error {
+	return c.do(ctx, config, http.MethodPost, "/v1/shared-conversations/"+url.PathEscape(id)+"/sandbox", ConversationSandbox{Sandbox: sandbox}, nil)
 }
 
 func (c *Client) RemoveSharedConversation(ctx context.Context, config Config, id string) error {

@@ -2090,6 +2090,21 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 			)
 		a.attachReliableTap(cx, "attach-"+a.run.ID, attachBtn, a.busy, a.pickImages)
 
+		accessIcon, accessColor, accessBg := "shield-check", ui.muted, ui.subtle
+		if a.run.Sandbox == "read-only" {
+			accessIcon = "lock"
+		} else if a.run.Sandbox == "full" {
+			accessIcon, accessColor, accessBg = "shield-alert", ui.warning, ui.warningSoft
+		}
+		accessBtn := row().Name("会话权限").Gap(5).H(el.Dp(32)).Px(10).Rounded(9).NoShrink().
+			Bg(accessBg).
+			Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
+			Child(
+				assets.Lucide(cx, accessIcon, 14, accessColor),
+				el.Text(runSandboxLabel(a.run.Sandbox)).TextSize(captionSize).Medium().TextColor(accessColor),
+			)
+		a.attachReliableTap(cx, "access-"+a.run.ID, accessBtn, a.busy, func() { a.openRunAccess(a.run) })
+
 		modelTag := row().Gap(5).Px(8).H(el.Dp(28)).Rounded(8).Bg(ui.canvas).Child(
 			assets.Lucide(cx, "sparkles", 12, ui.faint),
 			el.Text(a.replyHint()).TextSize(microSize).TextColor(ui.muted).MaxLines(1),
@@ -2125,7 +2140,7 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 			Px(12).Pt(8).Pb(10).Gap(6).Child(
 			imgStripSlot,
 			el.Div().Row().WFull().Child(a.replyGrowth.wrap(cx, replyID, input)),
-			row().Gap(8).Pt(2).Child(attachBtn, modelTag, el.Div().Grow(), action),
+			row().Gap(8).Pt(2).Child(attachBtn, accessBtn, modelTag, el.Div().Grow(), action),
 		)
 		dock.Child(composerCard)
 		root.Child(dock)
@@ -2155,6 +2170,19 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 		Active(func(s *el.Style) { s.Bg(ui.subtle) }).
 		Child(assets.Lucide(cx, "paperclip", 18, attachIconColor))
 	a.attachReliableTap(cx, "attach-"+a.run.ID, attachBtn, a.busy, a.pickImages)
+
+	accessIcon, accessColor, accessBg := "shield-check", ui.muted, transparent()
+	if a.run.Sandbox == "read-only" {
+		accessIcon = "lock"
+	} else if a.run.Sandbox == "full" {
+		accessIcon, accessColor, accessBg = "shield-alert", ui.warning, ui.warningSoft
+	}
+	accessBtn := el.Div().W(el.Dp(36)).H(el.Dp(36)).NoShrink().Rounded(18).Center().
+		Bg(accessBg).Name("会话权限").
+		Active(func(s *el.Style) { s.Bg(ui.subtle) }).
+		Child(assets.Lucide(cx, accessIcon, 17, accessColor))
+	a.attachReliableTap(cx, "access-"+a.run.ID, accessBtn, a.busy, func() { a.openRunAccess(a.run) })
+
 	capsule.Child(a.replyGrowth.wrap(cx, replyID, input))
 
 	action := el.Div().W(el.Dp(36)).H(el.Dp(36)).NoShrink().Rounded(18).Center()
@@ -2176,6 +2204,6 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 	}
 	capsule.Child(action)
 
-	dock.Child(row().Gap(6).Items(el.End).Child(attachBtn.Mb(6), capsule))
+	dock.Child(row().Gap(4).Items(el.End).Child(attachBtn.Mb(6), accessBtn.Mb(6), capsule))
 	root.Child(dock)
 }

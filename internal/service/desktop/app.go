@@ -133,6 +133,7 @@ type ResumeRunInput struct {
 	Model           string `json:"model,omitempty"`
 	ReasoningEffort string `json:"reasoningEffort,omitempty"`
 	ServiceTier     string `json:"serviceTier,omitempty"`
+	Sandbox         string `json:"sandbox,omitempty"`
 }
 
 type PermissionDecisionInput struct {
@@ -1274,6 +1275,20 @@ func (a *Service) ResumeRunConfigured(ctx context.Context, runID string, input R
 	if a.archivedTask(task) {
 		return run, coded("task_archived", "旧版团队任务只供查阅")
 	}
+	if requestedSandbox := strings.TrimSpace(input.Sandbox); requestedSandbox != "" {
+		currentSandbox := effectiveRunSandbox(task, definition)
+		if requestedSandbox != currentSandbox || requestedSandbox != strings.TrimSpace(task.Sandbox) {
+			updatedTask, updateErr := a.UpdateTaskSandbox(ctx, task.ID, requestedSandbox)
+			if updateErr != nil {
+				return run, updateErr
+			}
+			task = updatedTask
+			definition, err = a.store.Repos.Workflows.GetRunDefinition(ctx, runID)
+			if err != nil {
+				return run, mapError(err)
+			}
+		}
+	}
 	// In a multi-step workflow every step's Agent comes from the definition.
 	// An override without a named step would silently replace the model of
 	// whichever step ran last and discard its session, so it is ignored.
@@ -1342,6 +1357,108 @@ func (a *Service) ResumeRunConfigured(ctx context.Context, runID string, input R
 		return a.orchestrator.ResumeRunWithProfile(runCtx, run.ID, input.Instruction, profile)
 	})
 	return run, nil
+}
+
+func effectiveRunSandbox(task domaintasks.Task, definition domainworkflows.Definition) string {
+	rank := map[string]int{"read-only": 0, "workspace-write": 1, "full": 2}
+	best := ""
+	for _, step := range definition.Steps {
+		if step.Kind == domainworkflows.StepCommand {
+			continue
+		}
+		sb := strings.TrimSpace(step.Sandbox)
+		if _, ok := rank[sb]; !ok {
+			continue
+		}
+		if best == "" || rank[sb] > rank[best] {
+			best = sb
+		}
+	}
+	if best != "" {
+		return best
+	}
+	if sb := strings.TrimSpace(task.Sandbox); sb != "" {
+		return sb
+	}
+	return "workspace-write"
+}
+
+// UpdateTaskSandbox switches a stopped conversation's permission level and
+// updates its resumable run definitions without discarding existing agent
+// sessions.
+func (a *Service) UpdateTaskSandbox(ctx context.Context, taskID, sandbox string) (domaintasks.Task, error) {
+	sandbox = strings.TrimSpace(sandbox)
+	if sandbox != "read-only" && sandbox != "workspace-write" && sandbox != "full" {
+		return domaintasks.Task{}, coded("task_invalid", "sandbox must be read-only, workspace-write or full")
+	}
+	task, err := a.store.Repos.Tasks.GetTask(ctx, strings.TrimSpace(taskID))
+	if err != nil {
+		return domaintasks.Task{}, coded("task_not_found", "task was not found")
+	}
+	if a.archivedTask(task) {
+		return domaintasks.Task{}, coded("task_archived", "旧版团队任务只供查阅")
+	}
+	settings, err := a.settings.Get(ctx)
+	if err != nil {
+		return domaintasks.Task{}, mapSettingsError(err)
+	}
+	workspace, err := a.GetWorkspace(ctx, task.WorkspaceID)
+	if err != nil {
+		return domaintasks.Task{}, err
+	}
+	if sandbox == "full" {
+		if !settings.Security.AllowFullSandbox {
+			return domaintasks.Task{}, coded("security_full_sandbox_disabled", "Full access sandbox is disabled in Settings")
+		}
+		if task.WorkerID != "" && task.WorkerID != "local" {
+			return domaintasks.Task{}, coded("worker_full_sandbox_unsupported", "remote workers do not support full access")
+		}
+		if workspace.RemoteFS != nil {
+			return domaintasks.Task{}, coded("remote_fs_full_sandbox_unsupported", "remote FS workspaces do not support full access")
+		}
+	}
+	if !workspace.InheritSandbox && workspace.DefaultSandbox != "" {
+		if capSandbox(sandbox, workspace.DefaultSandbox) != sandbox {
+			return domaintasks.Task{}, coded("workspace_sandbox_exceeded", "当前项目限制了最高权限，无法切换到更高权限")
+		}
+	}
+	runs, err := a.store.Repos.Workflows.ListRunsByTask(ctx, task.ID)
+	if err != nil {
+		return domaintasks.Task{}, mapError(err)
+	}
+	for _, run := range runs {
+		if a.isActive(run.ID) || run.Status == domainworkflows.RunRunning {
+			return domaintasks.Task{}, coded("run_invalid_state", "请先暂停或等待当前轮次结束后再切换权限")
+		}
+	}
+	task.Sandbox = sandbox
+	task.UpdatedAt = time.Now().UTC()
+	if err := a.store.Repos.Tasks.SaveTask(ctx, task); err != nil {
+		return domaintasks.Task{}, mapError(err)
+	}
+	for _, run := range runs {
+		if run.Status == domainworkflows.RunCancelled {
+			continue
+		}
+		definition, defErr := a.store.Repos.Workflows.GetRunDefinition(ctx, run.ID)
+		if defErr != nil {
+			return domaintasks.Task{}, mapError(defErr)
+		}
+		definition.Steps = append([]domainworkflows.Step(nil), definition.Steps...)
+		for i := range definition.Steps {
+			if definition.Steps[i].Kind == domainworkflows.StepCommand {
+				continue
+			}
+			definition.Steps[i].Sandbox = sandbox
+		}
+		if err := a.store.Repos.Workflows.UpdateRunDefinition(ctx, run.ID, definition); err != nil {
+			return domaintasks.Task{}, mapError(err)
+		}
+		if a.runStates != nil {
+			a.runStates.MarkDirty(run.ID)
+		}
+	}
+	return task, nil
 }
 
 // SetRunLoop changes only the outer execution mode, while the run is stopped.

@@ -121,7 +121,7 @@ func hostedRunView(run domainworkflows.Run, task domaintasks.Task, active bool) 
 	}
 	updatedAt := maxTime(run.UpdatedAt, run.CompletedAt, task.UpdatedAt, run.StartedAt)
 	view := worker.SharedRun{ID: run.ID, ConversationID: task.ID, WorkerID: hostWorkerID(), WorkspaceID: task.WorkspaceID,
-		Runtime: agentrun.Runtime(task.Harness), Model: strings.TrimSpace(task.Model), ReasoningEffort: strings.TrimSpace(task.ReasoningEffort),
+		Runtime: agentrun.Runtime(task.Harness), Sandbox: strings.TrimSpace(task.Sandbox), Model: strings.TrimSpace(task.Model), ReasoningEffort: strings.TrimSpace(task.ReasoningEffort),
 		Prompt: task.Prompt, Title: task.Title, Category: task.Category, Attachments: task.Attachments,
 		Status: status, CanSteer: active, Shared: true, UpdatedAt: updatedAt, StartedAt: run.StartedAt, Error: run.LastError}
 	if task.Worktree != nil {
@@ -160,6 +160,7 @@ func (h *hostedRuns) Get(ctx context.Context, id string, window worker.Transcrip
 		return worker.SharedRun{}, err
 	}
 	view := hostedRunView(detail.Run, detail.Task, detail.Active)
+	view.Sandbox = effectiveRunSandbox(detail.Task, detail.Workflow)
 	view.TurnCount = len(detail.StepRuns)
 	view.Queued = pendingInstructions(detail.Instructions)
 	for _, step := range detail.Workflow.Steps {
@@ -370,7 +371,7 @@ func (h *hostedRuns) Start(ctx context.Context, input worker.SharedRunInput) (wo
 	if err := h.workspace(ctx, input.WorkspaceID); err != nil {
 		return worker.SharedRun{}, err
 	}
-	if input.Sandbox != "" && (input.ConversationID != "" || (input.Sandbox != "read-only" && input.Sandbox != "workspace-write")) {
+	if input.Sandbox != "" && input.Sandbox != "read-only" && input.Sandbox != "workspace-write" {
 		return worker.SharedRun{}, coded("phone_sandbox_invalid", "invalid permission for this task")
 	}
 	attachmentPaths, cleanup, err := h.stageUploadedImages(input.Images)
@@ -394,6 +395,11 @@ func (h *hostedRuns) Start(ctx context.Context, input worker.SharedRunInput) (wo
 		// Open desktop conversations receive instructions via run-state pushes.
 		// A text-only ResumeRunConfigured would put the prompt only in history.
 		runID := runs[0].ID
+		if input.Sandbox != "" {
+			if err := h.SetSandbox(ctx, task.ID, input.Sandbox); err != nil {
+				return worker.SharedRun{}, err
+			}
+		}
 		if err := h.checkRunAccess(ctx, runID, false); err != nil {
 			return worker.SharedRun{}, err
 		}
@@ -560,6 +566,29 @@ func (h *hostedRuns) Rename(ctx context.Context, conversationID, title string) e
 		return err
 	}
 	_, err := h.app.RenameTask(ctx, conversationID, title)
+	return err
+}
+
+func (h *hostedRuns) SetSandbox(ctx context.Context, conversationID, sandbox string) error {
+	sandbox = strings.TrimSpace(sandbox)
+	if sandbox != "read-only" && sandbox != "workspace-write" {
+		return coded("phone_sandbox_invalid", "invalid permission for this task")
+	}
+	task, err := h.app.store.Repos.Tasks.GetTask(ctx, strings.TrimSpace(conversationID))
+	if err != nil {
+		return coded("task_not_found", "conversation was not found")
+	}
+	if err := h.workspace(ctx, task.WorkspaceID); err != nil {
+		return err
+	}
+	maximum, err := h.ProjectSandbox(ctx, task.WorkspaceID)
+	if err != nil {
+		return err
+	}
+	if maximum == "read-only" && sandbox != "read-only" {
+		return coded("phone_sandbox_exceeded", "此项目在手机端限制为只读权限")
+	}
+	_, err = h.app.UpdateTaskSandbox(ctx, task.ID, sandbox)
 	return err
 }
 

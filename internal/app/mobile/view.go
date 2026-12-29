@@ -341,6 +341,16 @@ func (a *client) renderRunMenu(cx *el.Context) el.Element {
 			a.runMenu.mode = runMenuRename
 			a.runMenu.titleDraft = title(r)
 		}))
+		accessIcon, accessFg := "shield-check", ui.ink
+		if r.Sandbox == "read-only" {
+			accessIcon = "lock"
+		} else if r.Sandbox == "full" {
+			accessIcon, accessFg = "shield-alert", ui.warning
+		}
+		actions.Child(menuRow(accessIcon, "会话权限", accessFg, runSandboxLabel(r.Sandbox), a.busy || r.Status == "running", func() {
+			a.closeRunMenu()
+			a.openRunAccess(r)
+		}))
 		if a.runMenu.fromDetail {
 			if a.run.Status == "running" {
 				actions.Child(menuRow("square", "中断任务", ui.danger, "", a.busy, func() {

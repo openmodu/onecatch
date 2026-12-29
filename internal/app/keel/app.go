@@ -130,6 +130,7 @@ func newApp(b *backend) *app {
 	})
 	a.sandbox = newAccessSelect()
 	a.sandbox.SetValue("workspace-write")
+	a.sandbox.OnChange(a.changeConversationSandbox)
 	a.workflow = kit.Select("").Hint("单 Agent 完成").Appearance(false).MenuWidth(260)
 	a.workflow.SetValue("single_agent")
 	a.workflowEditor = kit.CodeEditor("").Language("json").Name("工作流定义").Fill()
@@ -163,6 +164,7 @@ func newApp(b *backend) *app {
 				return
 			}
 			a.detail.Run, a.detail.StepRuns, a.detail.Instructions, a.detail.Active = v.Run, v.StepRuns, v.Instructions, v.Active
+			a.syncConversationSandbox()
 			a.followActiveInspectorSource()
 			a.transcript.detail(desktopservice.RunDetail{Run: v.Run, Task: a.detail.Task, Workflow: a.detail.Workflow, Instructions: v.Instructions})
 			a.syncMessages()
@@ -397,10 +399,9 @@ func (a *app) openTask(task domaintasks.Task) {
 	a.runtime.SetValue(task.Harness)
 	a.model, a.reasoningEffort, a.serviceTier = task.Model, task.ReasoningEffort, task.ServiceTier
 	a.workflow.SetValue(task.WorkflowID)
-	a.sandbox.SetValue(task.Sandbox)
 	a.runtime.SetDisabled(true)
 	a.workflow.SetDisabled(true)
-	a.sandbox.SetDisabled(true)
+	a.syncConversationSandbox()
 	a.loadContextGit()
 	version := a.selection
 	go func() {
@@ -471,9 +472,14 @@ func (a *app) reloadRun(id string) {
 // applyRunDetail merges a loaded run with the live snapshot taken after it.
 func (a *app) applyRunDetail(detail desktopservice.RunDetail, snapshot []runstream.Frame) {
 	a.detail = &detail
+	if a.task != nil && detail.Task.ID == a.task.ID {
+		t := detail.Task
+		a.task = &t
+	}
 	if v := a.stateView; v != nil && v.Run.Revision >= detail.Run.Revision {
 		a.detail.Run, a.detail.StepRuns, a.detail.Instructions, a.detail.Active = v.Run, v.StepRuns, v.Instructions, v.Active
 	}
+	a.syncConversationSandbox()
 	a.transcript.detail(*a.detail)
 	for _, f := range snapshot {
 		a.transcript.frame(f)
@@ -781,11 +787,11 @@ func (a *app) sendWithMode(steer bool) {
 			a.busy = false
 			return
 		}
-		input := desktopservice.ResumeRunInput{Instruction: prompt, Model: a.model, ReasoningEffort: a.profileRequestEffort(), ServiceTier: a.serviceTier, Harness: a.continuationHarness()}
+		input := desktopservice.ResumeRunInput{Instruction: prompt, Model: a.model, ReasoningEffort: a.profileRequestEffort(), ServiceTier: a.serviceTier, Harness: a.continuationHarness(), Sandbox: a.sandbox.Value()}
 		// A workflow's steps carry their own Agent and model; a follow-up is
 		// only text, so it never replaces a step's model or session.
 		if a.task != nil && a.task.WorkflowID != "single_agent" {
-			input = desktopservice.ResumeRunInput{Instruction: prompt}
+			input = desktopservice.ResumeRunInput{Instruction: prompt, Sandbox: a.sandbox.Value()}
 		}
 		definition, workflow := a.mentionWorkflow()
 		var steps []string

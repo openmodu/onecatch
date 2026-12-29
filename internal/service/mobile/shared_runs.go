@@ -83,6 +83,50 @@ func (s *Service) RenameConversation(ctx context.Context, conversationID, title 
 	return nil
 }
 
+func (s *Service) SetConversationSandbox(ctx context.Context, conversationID, sandbox string) error {
+	sandbox = strings.TrimSpace(sandbox)
+	if sandbox != "read-only" && sandbox != "workspace-write" {
+		return worker.RemoteError{Code: "phone_sandbox_invalid", Message: "invalid permission for this task"}
+	}
+	config, runs, shared := s.conversationRuns(conversationID)
+	if len(runs) == 0 {
+		return worker.RemoteError{Code: "mobile_run_not_found", Message: "conversation was not found on this device"}
+	}
+	for _, id := range runs {
+		s.mu.RLock()
+		running := s.runs[id] != nil && s.runs[id].view.Status == "running"
+		s.mu.RUnlock()
+		if running {
+			return worker.RemoteError{Code: "mobile_run_active", Message: "stop the running turn before changing permissions"}
+		}
+	}
+	if shared {
+		if config.ID != "" {
+			var err error
+			config, err = s.enabledWorker(ctx, config.ID)
+			if err != nil {
+				return err
+			}
+		}
+		if err := s.client.SetSharedConversationSandbox(ctx, config, conversationID, sandbox); err != nil {
+			return err
+		}
+	}
+	s.mu.Lock()
+	now := time.Now().UTC()
+	for _, id := range runs {
+		if state := s.runs[id]; state != nil {
+			state.view.Sandbox = sandbox
+			if now.After(state.view.UpdatedAt) {
+				state.view.UpdatedAt = now
+			}
+		}
+	}
+	_ = s.persistRunsLocked()
+	s.mu.Unlock()
+	return nil
+}
+
 func (s *Service) DeleteConversation(ctx context.Context, conversationID string) error {
 	config, runs, shared := s.conversationRuns(conversationID)
 	if len(runs) == 0 {
@@ -311,7 +355,7 @@ func sameRunMetadata(left, right RunView) bool {
 		(left.Worktree != nil && right.Worktree != nil && *left.Worktree == *right.Worktree)
 	return left.ID == right.ID && left.ConversationID == right.ConversationID && left.WorkerID == right.WorkerID &&
 		slices.Equal(left.Attachments, right.Attachments) && left.WorkspaceID == right.WorkspaceID && left.Runtime == right.Runtime &&
-		left.Model == right.Model && left.ReasoningEffort == right.ReasoningEffort && left.Branch == right.Branch && sameWT &&
+		left.Sandbox == right.Sandbox && left.Model == right.Model && left.ReasoningEffort == right.ReasoningEffort && left.Branch == right.Branch && sameWT &&
 		left.Prompt == right.Prompt && left.Title == right.Title && left.Category == right.Category && left.TurnCount == right.TurnCount && left.Status == right.Status &&
 		left.Shared == right.Shared && left.Error == right.Error &&
 		left.UpdatedAt.Equal(right.UpdatedAt) && left.StartedAt.Equal(right.StartedAt) && sameOptionalTime(left.FinishedAt, right.FinishedAt)

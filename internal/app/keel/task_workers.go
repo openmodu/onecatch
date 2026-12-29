@@ -3,6 +3,9 @@ package keeldesktop
 import (
 	"strings"
 
+	"github.com/dyike/keel/ui/core"
+	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
+	domainworkspaces "github.com/openmodu/onecatch/internal/domain/workspaces"
 	"github.com/openmodu/onecatch/internal/service/worker"
 )
 
@@ -89,10 +92,124 @@ func (a *app) selectLocalConversation(harness, workflow string) {
 	}
 }
 
+func (a *app) activeWorkspace() (domainworkspaces.Workspace, bool) {
+	for _, w := range a.workspaces {
+		if w.ID == a.workspaceID {
+			return w, true
+		}
+	}
+	if a.detail != nil && a.detail.Workspace.ID != "" {
+		return a.detail.Workspace, true
+	}
+	return domainworkspaces.Workspace{}, false
+}
+
+func (a *app) effectiveConversationSandbox() string {
+	if a.detail != nil && len(a.detail.Workflow.Steps) > 0 {
+		rank := map[string]int{"read-only": 0, "workspace-write": 1, "full": 2}
+		best := ""
+		for _, step := range a.detail.Workflow.Steps {
+			if step.Kind == domainworkflows.StepCommand {
+				continue
+			}
+			if _, ok := rank[step.Sandbox]; ok && (best == "" || rank[step.Sandbox] > rank[best]) {
+				best = step.Sandbox
+			}
+		}
+		if best != "" {
+			return best
+		}
+	}
+	if a.task != nil && a.task.Sandbox != "" {
+		return a.task.Sandbox
+	}
+	return "workspace-write"
+}
+
+func (a *app) syncConversationSandbox() {
+	a.updateWorkerSandbox()
+	if a.task == nil {
+		a.sandbox.SetDisabled(false)
+		return
+	}
+	current := a.effectiveConversationSandbox()
+	if a.sandbox.Value() != current {
+		a.sandbox.SetValue(current)
+	}
+	disabled := a.busy || (a.detail != nil && (a.detail.Active || a.detail.Run.Status == domainworkflows.RunRunning || a.detail.Run.Status == domainworkflows.RunCancelled))
+	a.sandbox.SetDisabled(disabled)
+}
+
+func (a *app) changeConversationSandbox(next string) {
+	if a.task == nil || a.backend == nil || a.backend.service == nil {
+		return
+	}
+	prev := a.effectiveConversationSandbox()
+	if next == "" || next == prev {
+		return
+	}
+	if a.busy || a.loading || (a.detail != nil && (a.detail.Active || a.detail.Run.Status == domainworkflows.RunRunning)) {
+		a.sandbox.SetValue(prev)
+		return
+	}
+	taskID, version := a.task.ID, a.selection
+	a.busy, a.errorText = true, ""
+	a.sandbox.SetDisabled(true)
+	go func() {
+		updated, err := a.backend.service.UpdateTaskSandbox(a.ctx, taskID, next)
+		core.Update(func() {
+			if a.closed {
+				return
+			}
+			a.busy = false
+			if version != a.selection {
+				return
+			}
+			if err != nil {
+				a.sandbox.SetValue(prev)
+				a.syncConversationSandbox()
+				a.fail(err)
+				return
+			}
+			if a.task != nil && a.task.ID == updated.ID {
+				t := updated
+				a.task = &t
+			}
+			if a.detail != nil && a.detail.Task.ID == updated.ID {
+				a.detail.Task = updated
+				for i := range a.detail.Workflow.Steps {
+					if a.detail.Workflow.Steps[i].Kind != domainworkflows.StepCommand {
+						a.detail.Workflow.Steps[i].Sandbox = updated.Sandbox
+					}
+				}
+			}
+			a.syncConversationSandbox()
+			a.refresh()
+		})
+	}()
+}
+
 func (a *app) updateWorkerSandbox() {
-	a.sandbox.SetOptionDisabled("full", !a.settings.Security.AllowFullSandbox || a.remoteConversation())
-	if a.remoteConversation() && a.sandbox.Value() == "full" {
-		a.sandbox.SetValue("workspace-write")
+	ws, hasWS := a.activeWorkspace()
+	fullBlocked := !a.settings.Security.AllowFullSandbox || a.remoteConversation() || (hasWS && ws.RemoteFS != nil)
+	writeBlocked := false
+	if hasWS && !ws.InheritSandbox && ws.DefaultSandbox != "" {
+		if ws.DefaultSandbox != "full" {
+			fullBlocked = true
+		}
+		if ws.DefaultSandbox == "read-only" {
+			writeBlocked = true
+		}
+	}
+	a.sandbox.SetOptionDisabled("full", fullBlocked)
+	a.sandbox.SetOptionDisabled("workspace-write", writeBlocked)
+	if a.task == nil {
+		if fullBlocked && a.sandbox.Value() == "full" {
+			a.sandbox.SetValue("workspace-write")
+		}
+		if writeBlocked && a.sandbox.Value() != "read-only" {
+			a.sandbox.SetValue("read-only")
+		}
 	}
 }
 
