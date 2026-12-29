@@ -20,6 +20,7 @@ import (
 	"github.com/dyike/keel/ui/theme"
 	"github.com/openmodu/onecatch/internal/service/mobile"
 	"github.com/openmodu/onecatch/internal/service/worker"
+	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
 
 func findSemanticTextboxCenter(r *input.Router, label string) (f32.Point, bool) {
@@ -537,5 +538,138 @@ func TestReplyGrowth(t *testing.T) {
 	a.draft = strings.Repeat("多行输入", 30)
 	if y := frame(); y != three {
 		t.Fatalf("reduced motion soft wrap top = %d want %d", y, three)
+	}
+}
+
+func TestTapOutsideDismissesKeyboardOnFirstTap(t *testing.T) {
+	prev := theme.ReducedMotion
+	defer func() { theme.ReducedMotion = prev }()
+	theme.ReducedMotion = false
+
+	makeConv := func() *client {
+		a := &client{
+			page:   conversation,
+			device: worker.Info{ID: "mac", Name: "MacBook Pro"},
+			host: mobile.HostSnapshot{
+				Projects: []worker.WorkspaceMapping{{ID: "p1", Name: "OneCatch"}},
+				Runtimes: map[string]bool{"codex": true},
+				Runs: []mobile.RunView{
+					{ID: "r1", ConversationID: "c1", WorkspaceID: "p1", Title: "Alpha", Status: "succeeded", Runtime: "codex"},
+				},
+			},
+			run: mobile.RunView{
+				ID:             "r1",
+				ConversationID: "c1",
+				WorkspaceID:    "p1",
+				Title:          "Alpha",
+				Status:         "succeeded",
+				Runtime:        "codex",
+				Prompt:         "请帮我排查这个问题，这里有很多文字内容。",
+			},
+		}
+		for i := range 2 {
+			a.run.Events = append(a.run.Events, agentrun.Event{
+				Kind: agentrun.KindMessage,
+				Text: "### 排查结果\n\n第一段回复内容，用来模拟真实的长对话场景。\n\n第二段回复内容。\n\n" + strings.Repeat("长消息内容测试 ", 4) + string(rune('A'+i)),
+			})
+		}
+		a.scroll = kit.MessageScroller(nil, 92, a.row)
+		a.setMessages()
+		return a
+	}
+
+	makeCompose := func() *client {
+		return &client{
+			page:    compose,
+			device:  worker.Info{ID: "mac", Name: "MacBook Pro"},
+			project: "p1",
+			harness: "codex",
+			host: mobile.HostSnapshot{
+				Projects: []worker.WorkspaceMapping{{ID: "p1", Name: "OneCatch"}},
+				Runtimes: map[string]bool{"codex": true},
+			},
+		}
+	}
+
+	findContains := func(r *input.Router, sub string) (f32.Point, bool) {
+		var walk func(n input.SemanticNode) (f32.Point, bool)
+		walk = func(n input.SemanticNode) (f32.Point, bool) {
+			if strings.Contains(n.Desc.Label, sub) && n.Desc.Bounds.Dx() > 10 && n.Desc.Bounds.Dy() > 10 {
+				b := n.Desc.Bounds
+				return f32.Pt(float32(b.Min.X+b.Max.X)/2, float32(b.Min.Y+b.Max.Y)/2), true
+			}
+			for _, c := range n.Children {
+				if pt, ok := walk(c); ok {
+					return pt, true
+				}
+			}
+			return f32.Point{}, false
+		}
+		for _, n := range r.AppendSemantics(nil) {
+			if pt, ok := walk(n); ok {
+				return pt, true
+			}
+		}
+		return f32.Point{}, false
+	}
+
+	for _, tc := range []struct {
+		name   string
+		build  func() *client
+		label  string
+		w, h   int
+		target string
+	}{
+		{"conv-user-bubble", makeConv, "追加指令", 834, 900, "请帮我排查这个问题"},
+		{"conv-markdown-body", makeConv, "追加指令", 834, 900, "第一段回复内容"},
+		{"compose-dropdown", makeCompose, "任务内容", 834, 900, "选择项目"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := tc.build()
+			root := &mobileRoot{a, el.Root(a)}
+			var router input.Router
+			var ops op.Ops
+			now := time.Unix(1000, 0)
+			frame := func() input.TextInputState {
+				ops.Reset()
+				now = now.Add(16 * time.Millisecond)
+				root.Layout(layout.Context{
+					Ops:         &ops,
+					Source:      router.Source(),
+					Now:         now,
+					Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+					Constraints: layout.Exact(image.Pt(tc.w, tc.h)),
+				})
+				router.Frame(&ops)
+				return router.TextInputState()
+			}
+			frame()
+			fieldPos, ok := findSemanticTextboxCenter(&router, tc.label)
+			if !ok {
+				t.Fatalf("missing %s", tc.label)
+			}
+			router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Touch, PointerID: 1, Position: fieldPos})
+			frame()
+			router.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Touch, PointerID: 1, Position: fieldPos})
+			if st := frame(); st != input.TextInputOpen {
+				t.Fatalf("expected TextInputOpen, got %v", st)
+			}
+			for range 10 {
+				frame()
+			}
+			out, ok := findContains(&router, tc.target)
+			if !ok {
+				t.Fatalf("target %q not found", tc.target)
+			}
+			router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Touch, PointerID: 2, Position: out})
+			st1 := frame()
+			router.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Touch, PointerID: 2, Position: out})
+			st2 := frame()
+			st3 := frame()
+			t.Logf("tap #1 on %q at %v -> press=%v release=%v after=%v", tc.target, out, st1, st2, st3)
+			if st1 != input.TextInputClose && st2 != input.TextInputClose && st3 != input.TextInputClose {
+				t.Fatalf("tap #1 on %q at %v did NOT close keyboard (press=%v release=%v after=%v)", tc.target, out, st1, st2, st3)
+			}
+		})
 	}
 }

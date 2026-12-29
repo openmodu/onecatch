@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/dyike/keel/gio/font"
+	"github.com/dyike/keel/ui/core"
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/theme"
 	"github.com/openmodu/onecatch/internal/app/keel/assets"
@@ -15,15 +16,104 @@ import (
 	"github.com/openmodu/onecatch/internal/service/worker"
 )
 
-// modeSwitcher renders the top-level 「工作台 | 自主团队」 segmented toggle
-// (Plan A) shared between phone top chrome and iPad sidebar header.
+func liquidGlassTrack(surface *el.DivEl) *el.DivEl {
+	tint := color.NRGBA{R: 120, G: 120, B: 128, A: 30}
+	if ui.dark {
+		tint = color.NRGBA{R: 118, G: 118, B: 128, A: 58}
+	}
+	return surface.Glass().GlassTint(tint).GlassClarity(0.20).GlassSpecular(-0.35, -0.9)
+}
+
+func liquidGlassThumb(surface *el.DivEl) *el.DivEl {
+	tint := color.NRGBA{R: 255, G: 255, B: 255, A: 192}
+	if ui.dark {
+		tint = color.NRGBA{R: 78, G: 78, B: 86, A: 186}
+	}
+	return surface.Glass().GlassTint(tint).GlassClarity(0.32).GlassSpecular(-0.4, -0.9).
+		Active(func(s *el.Style) { s.GlassBoost(0.45) })
+}
+
+func accentGlass(surface *el.DivEl) *el.DivEl {
+	tint := ui.accentSoft
+	tint.A = 196
+	if ui.dark {
+		tint.A = 178
+	}
+	return surface.Glass().GlassTint(tint).GlassClarity(0.30).GlassSpecular(-0.4, -0.9).
+		Active(func(s *el.Style) { s.GlassBoost(0.35) })
+}
+
+func warningGlass(surface *el.DivEl) *el.DivEl {
+	tint := ui.warningSoft
+	tint.A = 196
+	if ui.dark {
+		tint.A = 188
+	}
+	return surface.Glass().GlassTint(tint).GlassClarity(0.28).GlassSpecular(-0.4, -0.9).
+		Active(func(s *el.Style) { s.GlassBoost(0.35) })
+}
+
+func (a *client) teamGlassCircle(cx *el.Context, wide bool, iconName, label string, click func()) *el.DivEl {
+	iconEl := assets.Lucide(cx, iconName, 19, ui.ink)
+	if wide {
+		iconEl = tabletIcon(cx, iconName, 21, ui.ink)
+	}
+	btn := conversationGlass(el.Div().Size(el.Dp(44)).Rounded(22).NoShrink().Center()).Name(label).Child(iconEl)
+	if click != nil {
+		btn.OnClick(click)
+	}
+	return btn
+}
+
+func (a *client) teamGlassSidebarToggle(cx *el.Context) el.Element {
+	width, _ := a.usableSize(cx)
+	iconName, label := "panel-left-open", "展开会话列表"
+	if a.sidebarVisible(width) {
+		iconName, label = "panel-left-close", "收起会话列表"
+	}
+	return a.teamGlassCircle(cx, true, iconName, label, func() {
+		if a.isOverlaySidebar(width) {
+			cx.Focus("")
+		}
+		a.toggleSidebar(width)
+	})
+}
+
+// modeSwitcher renders the top-level 「工作台 | 自主团队」 native Liquid Glass
+// segmented capsule shared between phone top chrome and iPad sidebar header.
 func (a *client) modeSwitcher(cx *el.Context, wide bool) el.Element {
 	pending := a.teamPendingCount()
-	trackBg := ui.subtle
+	outerRadius, innerRadius := float32(19), float32(16)
+	segH, iconSize := float32(34), float32(15)
 	if wide {
-		trackBg = ui.canvas
+		outerRadius, innerRadius = 22, 19
+		segH, iconSize = 38, 16
 	}
-	bar := row().ID("mobile-mode-switcher").WFull().Gap(4).P(3).Rounded(12).Bg(trackBg).Border(1, ui.seam).NoShrink()
+	const pad, gap = float32(3), float32(2)
+
+	target := float32(0)
+	if a.inTeamMode() {
+		target = 1
+	}
+	if !a.modeSlideInit {
+		a.modeSlide.Set(target)
+		a.modeSlideInit = true
+	}
+	slide := a.modeSlide.Sample(cx, target, el.Spring(420, 32))
+
+	thumbW := float32(0)
+	if a.modeTrackW > 20 {
+		thumbW = (a.modeTrackW - gap) / 2
+	} else if wide {
+		if sw := sidebarWidth(a.usableWidth(cx)); sw > 40 {
+			thumbW = (sw - 24 - 2*pad - gap) / 2
+		}
+	}
+
+	pressTint := color.NRGBA{R: 0, G: 0, B: 0, A: 14}
+	if ui.dark {
+		pressTint = color.NRGBA{R: 255, G: 255, B: 255, A: 18}
+	}
 
 	segment := func(id, label, icon string, selected bool, badge int, fn func()) el.Element {
 		fg := ui.muted
@@ -32,16 +122,15 @@ func (a *client) modeSwitcher(cx *el.Context, wide bool) el.Element {
 			fg = ui.ink
 			iconFg = ui.accentInk
 		}
+		glyph := assets.Lucide(cx, icon, iconSize, iconFg)
+		if wide {
+			glyph = tabletIcon(cx, icon, iconSize, iconFg)
+		}
 		seg := row().ID("mode-"+id).Name(label).Selected(selected).
-			Grow().W(el.Dp(0)).MinH(el.Dp(36)).Px(10).Rounded(9).Justify(el.Center).Gap(6).
-			Active(func(s *el.Style) {
-				if !selected {
-					s.Bg(ui.subtleHover)
-				}
-			}).
+			Grow().W(el.Dp(0)).MinH(el.Dp(segH)).Px(10).Rounded(innerRadius).Justify(el.Center).Gap(6).
 			OnClick(fn).
 			Child(
-				assets.Lucide(cx, icon, 15, iconFg),
+				glyph,
 				el.Text(label).TextSize(subSize).Weight(func() font.Weight {
 					if selected {
 						return font.SemiBold
@@ -49,8 +138,10 @@ func (a *client) modeSwitcher(cx *el.Context, wide bool) el.Element {
 					return font.Medium
 				}()).MaxLines(1).TextColor(fg),
 			)
-		if selected {
-			seg.Bg(ui.surface).Border(1, ui.seam).Shadow(theme.ElevationSm)
+		if thumbW <= 0 && selected {
+			liquidGlassThumb(seg)
+		} else if !selected {
+			seg.Active(func(s *el.Style) { s.Bg(pressTint) })
 		}
 		if badge > 0 {
 			badgeText := fmt.Sprint(badge)
@@ -66,10 +157,29 @@ func (a *client) modeSwitcher(cx *el.Context, wide bool) el.Element {
 		return seg
 	}
 
-	return bar.Child(
+	segmentsRow := row().WFull().Gap(gap).Child(
 		segment("workbench", "工作台", "monitor", !a.inTeamMode(), 0, func() { a.switchMode("") }),
 		segment("team", "自主团队", "users-round", a.inTeamMode(), pending, func() { a.switchMode("team") }),
 	)
+
+	bar := liquidGlassTrack(el.Div().ID("mobile-mode-switcher").WFull().P(pad).Rounded(outerRadius).NoShrink())
+	if thumbW > 0 {
+		thumb := liquidGlassThumb(
+			el.Div().Absolute().Left(pad).Top(pad).Bottom(pad).W(el.Dp(thumbW)).Rounded(innerRadius).
+				Translate(slide*(thumbW+gap), 0),
+		)
+		bar.Child(thumb)
+	}
+	bar.Child(segmentsRow)
+	return bar.Decorate(func(gtx core.C, draw func()) {
+		draw()
+		if !gtx.Enabled() {
+			return
+		}
+		if w, _ := cx.LayoutSize(segmentsRow); w > 0 {
+			a.modeTrackW = w
+		}
+	})
 }
 
 // phoneTopChrome renders Plan A's two-row mobile top header:
@@ -120,31 +230,46 @@ func (a *client) renderTeamSidebar(cx *el.Context, root *el.DivEl) {
 		statusDot = ui.warning
 		statusText = "同步异常"
 	}
-	header := row().Gap(6).Pl(16).Pr(10).MinH(el.Dp(46)).NoShrink().Bg(ui.subtle).Child(
+	header := row().Gap(6).Pl(16).Pr(12).MinH(el.Dp(46)).NoShrink().Bg(ui.subtle).Child(
 		el.Div().W(el.Dp(7)).H(el.Dp(7)).NoShrink().Rounded(4).Bg(statusDot),
 		el.Text(statusText).TextSize(captionSize).Medium().TextColor(ui.muted).Grow().W(el.Dp(0)).MaxLines(1),
-		toolbarSpinButton(cx, "refresh-cw", "刷新自主团队", a.team.syncing, func() { a.refreshTeam(true) }),
-		toolbarIconButton(cx, "ellipsis", "团队操作", false, func() { a.team.picker = teamPickerActions }),
+		conversationGlass(el.Div().Size(el.Dp(36)).Rounded(18).NoShrink().Center()).
+			Name("团队操作").OnClick(func() { a.team.picker = teamPickerActions }).
+			Child(tabletIcon(cx, "ellipsis", 18, ui.ink)),
 	)
 	root.Child(header)
 
-	nav := el.Div().ID("mobile-team-sidebar-nav").Grow().H(el.Dp(0)).ScrollY().Px(10).Pb(14).Gap(4)
+	navWrap := el.Div().Grow().H(el.Dp(0))
+	navID := "mobile-team-sidebar-nav"
+	navOff, navView, navContent := cx.ScrollState(navID)
+	navLimit := navContent - navView
+	nav := el.Div().ID(navID).Grow().H(el.Dp(0)).ScrollY().Px(10).Pb(14).Gap(4)
+	navAtEnd := navOff > 0 && navLimit > 0 && navOff >= navLimit-0.5 && !a.hasSheetOrPreview() && !el.ReducedMotion()
+	navWrap.Decorate(a.teamPull.watch(navOff <= 0 && !a.team.syncing && !a.hasSheetOrPreview(), navAtEnd, func() {
+		a.refreshTeam(true)
+	}))
+	if !el.ReducedMotion() {
+		shift, moving := a.teamPull.endShift(cx.Now(), navOff, navLimit)
+		if shift > 0 {
+			nav.Translate(0, -shift)
+		}
+		if moving {
+			cx.Animating()
+		}
+	}
 	activeView := cmp.Or(a.team.view, "channel")
 
 	navItem := func(id, label, icon string, badge int, selected bool, onClick func()) {
-		bg := transparent()
 		fg := ui.ink
 		iconFg := ui.muted
 		if selected {
-			bg = ui.accentSoft
 			fg = ui.accentInk
 			iconFg = ui.accentInk
 		}
-		r := row().ID("team-side-"+id).Name(label).Gap(10).MinH(el.Dp(42)).Px(12).Rounded(12).Bg(bg).
-			Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
+		r := row().ID("team-side-"+id).Name(label).Gap(10).MinH(el.Dp(42)).Px(12).Rounded(14).
 			OnClick(onClick).
 			Child(
-				assets.Lucide(cx, icon, 17, iconFg),
+				tabletIcon(cx, icon, 17, iconFg),
 				el.Text(label).TextSize(subSize).Weight(func() font.Weight {
 					if selected {
 						return font.SemiBold
@@ -152,6 +277,11 @@ func (a *client) renderTeamSidebar(cx *el.Context, root *el.DivEl) {
 					return font.Medium
 				}()).TextColor(fg).MaxLines(1).Grow().W(el.Dp(0)),
 			)
+		if selected {
+			accentGlass(r)
+		} else {
+			r.Bg(transparent()).Active(func(s *el.Style) { s.Bg(ui.subtleHover) })
+		}
 		if badge > 0 {
 			r.Child(el.Div().Px(6).Py(1).Rounded(9).Bg(ui.warningSoft).Border(1, ui.warningBorder).Child(
 				el.Text(fmt.Sprint(badge)).TextSize(microSize).Bold().TextColor(ui.warning),
@@ -180,23 +310,24 @@ func (a *client) renderTeamSidebar(cx *el.Context, root *el.DivEl) {
 		for _, j := range jobs {
 			j := j
 			sel := (activeView == "job" || activeView == "session") && a.team.jobID == j.ID
-			bg := transparent()
-			if sel {
-				bg = ui.accentSoft
-			}
 			c := dotColor
 			if j.Status == "failed" || j.Status == "input" {
 				c = ui.warning
 			}
-			nav.Child(row().Name(j.Title).Gap(8).MinH(el.Dp(40)).Px(10).Rounded(10).Bg(bg).
-				Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
+			jobRow := row().Name(j.Title).Gap(8).MinH(el.Dp(40)).Px(10).Rounded(12).
 				OnClick(func() { a.openTeamJob(j.ID) }).
 				Child(
 					assets.TeamAvatar(cx, a.teamMemberForJob(j), 22),
 					el.Text(j.Title).TextSize(captionSize).TextColor(ui.ink).MaxLines(1).Grow().W(el.Dp(0)),
 					el.Div().Size(el.Dp(6)).NoShrink().Rounded(3).Bg(c),
 					el.Text(teamJobAge(j)).TextSize(microSize).TextColor(ui.faint).NoShrink(),
-				))
+				)
+			if sel {
+				accentGlass(jobRow)
+			} else {
+				jobRow.Bg(transparent()).Active(func(s *el.Style) { s.Bg(ui.subtleHover) })
+			}
+			nav.Child(jobRow)
 		}
 	}
 	jobSection("进行中", running, ui.success)
@@ -220,7 +351,8 @@ func (a *client) renderTeamSidebar(cx *el.Context, root *el.DivEl) {
 		}
 	}
 
-	root.Child(nav)
+	navWrap.Child(a.teamPull.indicator(cx, a.team.syncing, a.team.err != ""), nav)
+	root.Child(navWrap)
 	root.Child(a.sharedTabletSidebarFooter(cx))
 }
 
@@ -263,13 +395,11 @@ func (a *client) renderTeamPhoneTabs(cx *el.Context, active string) el.Element {
 
 	tab := func(id, label string, count int) el.Element {
 		sel := active == id
-		bg, fg, border := ui.surface, ui.muted, ui.seam
+		fg := ui.muted
 		if sel {
-			bg, fg, border = ui.accentSoft, ui.accentInk, ui.accentBorder
+			fg = ui.accentInk
 		}
-		pill := row().ID("team-tab-"+id).Name(label).Gap(4).MinH(el.Dp(32)).Px(11).Rounded(16).
-			Bg(bg).Border(1, border).NoShrink().
-			Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
+		pill := row().ID("team-tab-"+id).Name(label).Gap(4).MinH(el.Dp(32)).Px(11).Rounded(16).NoShrink().
 			OnClick(func() { a.openTeamView(id) }).
 			Child(el.Text(label).TextSize(captionSize).Weight(func() font.Weight {
 				if sel {
@@ -277,6 +407,11 @@ func (a *client) renderTeamPhoneTabs(cx *el.Context, active string) el.Element {
 				}
 				return font.Medium
 			}()).TextColor(fg))
+		if sel {
+			accentGlass(pill)
+		} else {
+			conversationGlass(pill)
+		}
 		if count > 0 {
 			pill.Child(el.Text(fmt.Sprint(count)).TextSize(microSize).Bold().TextColor(func() color.NRGBA {
 				if id == "pending" {
@@ -288,7 +423,9 @@ func (a *client) renderTeamPhoneTabs(cx *el.Context, active string) el.Element {
 		return pill
 	}
 
-	moreBtn := subtleIconButton(cx, "ellipsis", "团队操作", func() { a.team.picker = teamPickerActions })
+	moreBtn := conversationGlass(el.Div().Size(el.Dp(34)).Rounded(17).NoShrink().Center()).
+		Name("团队操作").OnClick(func() { a.team.picker = teamPickerActions }).
+		Child(assets.Lucide(cx, "ellipsis", 17, ui.ink))
 
 	return row().Gap(6).Px(16).Pb(8).NoShrink().Bg(ui.canvas).Child(
 		tab("channel", "主会话", 0),
@@ -300,84 +437,236 @@ func (a *client) renderTeamPhoneTabs(cx *el.Context, active string) el.Element {
 	)
 }
 
+func (a *client) teamDetailSubtitle(view string) (dot color.NRGBA, status, meta string) {
+	switch view {
+	case "pending":
+		n := a.teamPendingCount()
+		if n > 0 {
+			return ui.warning, fmt.Sprintf("%d 项待处理", n), "· 审批 / 决策 / 提案"
+		}
+		return ui.success, "已全部处理", "· 暂无待决事项"
+	case "briefing":
+		n := 0
+		for _, item := range a.team.snapshot.State.Feed {
+			if item.Brief != nil {
+				n++
+			}
+		}
+		if n > 0 {
+			return ui.accentInk, fmt.Sprintf("%d 条重点", n), "· 风险 / 里程碑 / 阻塞"
+		}
+		return ui.muted, "暂无简报", "· 重点结论自动汇总"
+	case "activity":
+		running, queued, _ := teamJobBuckets(a.team.snapshot.State.Jobs)
+		chCount := 0
+		for _, ch := range a.team.snapshot.State.Channels {
+			if !ch.Archived {
+				chCount++
+			}
+		}
+		if len(running) > 0 {
+			return ui.success, fmt.Sprintf("%d 个进行中", len(running)), fmt.Sprintf("· %d 个排队 · %d 个主题频道", len(queued), chCount)
+		}
+		return ui.muted, "调度就绪", fmt.Sprintf("· %d 个排队 · %d 个主题频道", len(queued), chCount)
+	case "topic":
+		for _, ch := range a.team.snapshot.State.Channels {
+			if ch.Slug == a.team.topicSlug {
+				return ui.accentInk, "工作主题", "· " + cmp.Or(strings.TrimSpace(ch.Goal), "主题归档频道")
+			}
+		}
+		return ui.accentInk, "工作主题", "· 主题归档频道"
+	case "job":
+		if j, ok := a.findTeamJob(a.team.jobID); ok {
+			stLabel, stFg, _ := statusMeta(j.Status)
+			if stLabel == j.Status {
+				stLabel = teamJobStatusLabel(j.Status)
+			}
+			parts := []string{a.teamMemberForJob(j), a.projectName(j.WorkspaceID)}
+			if j.Harness != "" {
+				parts = append(parts, agentName(j.Harness))
+			}
+			return stFg, stLabel, "· " + strings.Join(parts, " · ")
+		}
+		return ui.muted, "任务详情", ""
+	default:
+		if a.team.unsupported {
+			return ui.warning, "接口未开启", "· 需升级电脑端 OneCatch"
+		}
+		enabled := 0
+		for _, m := range a.teamMembers() {
+			if m.Enabled {
+				enabled++
+			}
+		}
+		suffix := "· 自主团队协作频道"
+		if enabled > 0 {
+			suffix = fmt.Sprintf("· %d 位成员在线协作", enabled)
+		}
+		if a.team.snapshot.State.Paused {
+			return ui.muted, "已暂停", suffix
+		}
+		if a.team.err != "" {
+			return ui.warning, "同步异常", suffix
+		}
+		return ui.success, "调度中", suffix
+	}
+}
+
+func (a *client) teamDetailHeader(cx *el.Context, view string, wide bool) *el.DivEl {
+	titleText := a.teamViewTitle(view)
+	dot, status, metaSuffix := a.teamDetailSubtitle(view)
+
+	if wide {
+		left := row().Gap(8).NoShrink().Child(a.teamGlassSidebarToggle(cx))
+		if view == "job" || view == "topic" {
+			left.Child(a.teamGlassCircle(cx, true, "chevron-left", "返回", a.teamBack))
+		}
+		meta := row().Gap(5).Child(
+			el.Div().W(el.Dp(6)).H(el.Dp(6)).NoShrink().Rounded(3).Bg(dot),
+			el.Text(status).Medium().TextSize(captionSize).TextColor(dot).NoShrink(),
+			el.Text(metaSuffix).MaxLines(1).TextSize(captionSize).TextColor(ui.muted).Grow().W(el.Dp(0)),
+		)
+		textCol := el.Div().Grow().W(el.Dp(0)).Gap(2).Justify(el.Center).Child(
+			el.Text(titleText).Weight(font.SemiBold).MaxLines(1).TextSize(navTitleSize).TextColor(ui.ink),
+			meta,
+		)
+		titlePill := conversationGlass(row().Grow().W(el.Dp(0)).MinH(el.Dp(50)).Gap(10).Rounded(25).Px(16).Py(4))
+		if view == "job" {
+			if j, ok := a.findTeamJob(a.team.jobID); ok {
+				titlePill.Pl(10).Child(assets.TeamAvatar(cx, a.teamMemberForJob(j), 30))
+			}
+		}
+		titlePill.Child(textCol)
+
+		right := row().Gap(8).NoShrink()
+		if view == "job" {
+			if j, ok := a.findTeamJob(a.team.jobID); ok && j.TaskID != "" {
+				right.Child(a.teamGlassCircle(cx, true, "message-square", "查看执行日志", func() { a.openTeamSession(j) }))
+			}
+		} else {
+			right.Child(a.teamGlassCircle(cx, true, "sparkles", "幕僚长巡检", a.triggerTeamBriefing))
+		}
+		right.Child(a.teamGlassCircle(cx, true, "ellipsis", "团队操作", func() { a.team.picker = teamPickerActions }))
+		return row().Gap(8).Px(14).H(el.Dp(tabletHeaderHeight)).NoShrink().Child(left, titlePill, right)
+	}
+
+	if view != "job" && view != "topic" {
+		return nil
+	}
+	meta := row().Gap(5).Child(
+		el.Div().W(el.Dp(6)).H(el.Dp(6)).NoShrink().Rounded(3).Bg(dot),
+		el.Text(status).Medium().TextSize(microSize).TextColor(dot).NoShrink(),
+		el.Text(metaSuffix).MaxLines(1).TextSize(microSize).TextColor(ui.muted).Grow().W(el.Dp(0)),
+	)
+	textCol := el.Div().Grow().W(el.Dp(0)).Gap(2).Justify(el.Center).Child(
+		el.Text(titleText).Medium().MaxLines(1).TextSize(taskTitleSize).TextColor(ui.ink),
+		meta,
+	)
+	titlePill := conversationGlass(row().Grow().W(el.Dp(0)).H(el.Dp(50)).Gap(9).Rounded(25).Px(14))
+	if view == "job" {
+		if j, ok := a.findTeamJob(a.team.jobID); ok {
+			titlePill.Pl(10).Child(assets.TeamAvatar(cx, a.teamMemberForJob(j), 28))
+		}
+	}
+	titlePill.Child(textCol)
+
+	bar := row().Gap(8).Px(12).H(el.Dp(conversationHeaderHeight)).NoShrink().Child(
+		a.teamGlassCircle(cx, false, "chevron-left", "返回", a.teamBack),
+		titlePill,
+	)
+	if view == "job" {
+		if j, ok := a.findTeamJob(a.team.jobID); ok && j.TaskID != "" {
+			bar.Child(a.teamGlassCircle(cx, false, "message-square", "查看执行日志", func() { a.openTeamSession(j) }))
+		}
+	}
+	return bar
+}
+
+func (a *client) teamDetailTopInset(view string, wide bool) float32 {
+	if wide {
+		return tabletHeaderHeight + 6
+	}
+	if view == "job" || view == "topic" {
+		return conversationHeaderHeight + 4
+	}
+	return 10
+}
+
 func (a *client) renderTeamDetail(cx *el.Context, root *el.DivEl, wide bool) {
 	view := cmp.Or(a.team.view, "channel")
 
-	// Session log owns its own native mobile floating-glass header & iPad header
-	// matching workbench conversation.go.
+	// Session log owns its own native floating-glass header matching workbench conversation.go.
 	if view == "session" && !a.team.unsupported {
 		a.renderTeamSessionLog(cx, root, wide)
 		return
 	}
 
-	if wide {
-		titleText := a.teamViewTitle(view)
-		right := row().Gap(6).Child(
-			toolbarIconButton(cx, "sparkles", "幕僚长巡检", false, a.triggerTeamBriefing),
-			toolbarIconButton(cx, "ellipsis", "团队操作", false, func() { a.team.picker = teamPickerActions }),
-		)
-		root.Child(tabletDetailHeader(
-			a.sidebarToggleButton(cx),
-			el.Text(titleText).Bold().TextSize(navTitleSize).TextColor(ui.ink).MaxLines(1).Grow().W(el.Dp(0)),
-			right,
-		))
-	} else if view == "job" || view == "topic" {
-		backBtn := subtleIconButton(cx, "chevron-left", "返回", a.teamBack)
-		sub := ""
-		if view == "job" {
-			if j, ok := a.findTeamJob(a.team.jobID); ok {
-				sub = teamJobStatusLabel(j.Status) + " · " + a.projectName(j.WorkspaceID)
-			}
-		} else if view == "topic" {
-			sub = "工作主题频道"
-		}
-		titleCol := el.Div().Grow().W(el.Dp(0)).Gap(1).Child(
-			el.Text(a.teamViewTitle(view)).Weight(font.SemiBold).TextSize(taskTitleSize).TextColor(ui.ink).MaxLines(1),
-		)
-		if sub != "" {
-			titleCol.Child(el.Text(sub).TextSize(microSize).TextColor(ui.muted).MaxLines(1))
-		}
-		header := row().Gap(10).Px(16).Pt(10).Pb(8).NoShrink().Bg(ui.canvas).Child(backBtn, titleCol)
-		if view == "job" {
-			if j, ok := a.findTeamJob(a.team.jobID); ok && j.TaskID != "" {
-				header.Child(subtleIconButton(cx, "message-square", "查看执行日志", func() { a.openTeamSession(j) }))
-			}
-		}
-		root.Child(header, rule())
+	header := a.teamDetailHeader(cx, view, wide)
+	floating := header != nil
+	topInset := a.teamDetailTopInset(view, wide)
+
+	bodyArea := root
+	if floating {
+		bodyArea = el.Div().Grow().H(el.Dp(0))
 	}
 
 	if a.team.unsupported {
-		a.renderTeamUnsupported(cx, root, wide)
+		a.renderTeamUnsupported(cx, bodyArea, wide, topInset)
+		if floating {
+			bodyArea.Child(header.Absolute().Top(0).Left(0).Right(0))
+			root.Child(bodyArea)
+		}
 		return
 	}
 
-	errSlot := el.Div().NoShrink().Hidden(a.team.err == "")
-	if a.team.err != "" {
-		padX := float32(16)
-		if wide {
-			padX = a.detailInsetX(cx, conversationReadingMaxW, 20)
+	if !floating {
+		errSlot := el.Div().NoShrink().Hidden(a.team.err == "")
+		if a.team.err != "" {
+			errSlot.Px(16).Pb(6).Child(
+				a.errorBannerText(cx, a.team.err, func() { a.team.err = "" }),
+			)
 		}
-		errSlot.Px(padX).Pb(6).Child(
-			a.errorBannerText(cx, a.team.err, func() { a.team.err = "" }),
-		)
+		root.Child(errSlot)
 	}
-	root.Child(errSlot)
 
+	var dock el.Element
 	switch view {
 	case "pending":
-		a.renderTeamPending(cx, root, wide)
+		a.renderTeamPending(cx, bodyArea, wide, topInset)
 	case "briefing":
-		a.renderTeamBriefing(cx, root, wide)
+		a.renderTeamBriefing(cx, bodyArea, wide, topInset)
 	case "activity":
-		a.renderTeamActivity(cx, root, wide)
+		a.renderTeamActivity(cx, bodyArea, wide, topInset)
 	case "topic":
-		a.renderTeamTopic(cx, root, wide)
+		a.renderTeamTopic(cx, bodyArea, wide, topInset)
 	case "job":
-		a.renderTeamJobDetail(cx, root, wide)
+		dock = a.renderTeamJobDetail(cx, bodyArea, wide, topInset)
 	case "session":
 		a.renderTeamSessionLog(cx, root, wide)
+		return
 	default:
-		a.renderTeamChannel(cx, root, wide)
+		dock = a.renderTeamChannel(cx, bodyArea, wide, topInset)
+	}
+
+	if floating {
+		if a.team.err != "" {
+			padX := float32(16)
+			if wide {
+				padX = a.detailInsetX(cx, conversationReadingMaxW, 20)
+			}
+			bodyArea.Child(
+				el.Div().Absolute().Top(topInset-2).Left(padX).Right(padX).Child(
+					a.errorBannerText(cx, a.team.err, func() { a.team.err = "" }),
+				),
+			)
+		}
+		// Append the floating Liquid Glass header last so Metal GlassOp
+		// captures and refracts the scrollable content underneath it.
+		bodyArea.Child(header.Absolute().Top(0).Left(0).Right(0))
+		root.Child(bodyArea)
+	}
+	if dock != nil {
+		root.Child(dock)
 	}
 }
 
@@ -426,12 +715,12 @@ func (a *client) findTeamDecision(id string) (domain.Decision, bool) {
 	return domain.Decision{}, false
 }
 
-func (a *client) renderTeamUnsupported(cx *el.Context, root *el.DivEl, wide bool) {
+func (a *client) renderTeamUnsupported(cx *el.Context, root *el.DivEl, wide bool, topInset float32) {
 	padX := float32(20)
 	if wide {
 		padX = a.detailInsetX(cx, 520, 24)
 	}
-	root.Child(el.Div().Grow().Center().Px(padX).Gap(12).Child(
+	root.Child(el.Div().Grow().Center().Px(padX).Pt(topInset).Gap(12).Child(
 		el.Div().W(el.Dp(52)).H(el.Dp(52)).Rounded(16).Bg(ui.accentSoft).Border(1, ui.accentBorder).Center().Child(
 			assets.Lucide(cx, "users-round", 24, ui.accentInk),
 		),
@@ -445,29 +734,42 @@ func (a *client) renderTeamUnsupported(cx *el.Context, root *el.DivEl, wide bool
 	))
 }
 
-func (a *client) renderTeamChannel(cx *el.Context, root *el.DivEl, wide bool) {
+func (a *client) renderTeamChannel(cx *el.Context, root *el.DivEl, wide bool, topInset float32) el.Element {
 	padX := float32(16)
 	if wide {
 		padX = a.detailInsetX(cx, conversationReadingMaxW, 20)
 	}
 
 	pending := a.teamPendingCount()
-	pendingSlot := el.Div().NoShrink().Hidden(pending == 0)
-	if pending > 0 {
-		banner := row().Name("去处理待决定").Gap(8).Px(12).Py(9).Rounded(12).
-			Bg(ui.warningSoft).Border(1, ui.warningBorder).
-			Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
+	buildPendingBanner := func() el.Element {
+		shieldIcon := assets.Lucide(cx, "shield-alert", 16, ui.warning)
+		chevIcon := assets.Lucide(cx, "chevron-right", 15, ui.warning)
+		if wide {
+			shieldIcon = tabletIcon(cx, "shield-alert", 17, ui.warning)
+			chevIcon = tabletIcon(cx, "chevron-right", 15, ui.warning)
+		}
+		return warningGlass(row().Name("去处理待决定").Gap(8).Px(14).Py(10).Rounded(18)).
 			OnClick(func() { a.openTeamView("pending") }).
 			Child(
-				assets.Lucide(cx, "shield-alert", 16, ui.warning),
+				shieldIcon,
 				el.Text(fmt.Sprintf("有 %d 项待你决定（审批 / 决策）", pending)).TextSize(subSize).Medium().TextColor(ui.warning).Grow().W(el.Dp(0)),
-				assets.Lucide(cx, "chevron-right", 15, ui.warning),
+				chevIcon,
 			)
-		pendingSlot.Px(padX).Pb(8).Child(banner)
 	}
-	root.Child(pendingSlot)
 
-	list := el.Div().ID("team-channel-feed").Grow().H(el.Dp(0)).ScrollY().StickToBottom().ScrollToEndOn(a.team.scrollVersion).Px(padX).Pt(10).Pb(10).Gap(14)
+	if !wide {
+		pendingSlot := el.Div().NoShrink().Hidden(pending == 0)
+		if pending > 0 {
+			pendingSlot.Px(padX).Pb(8).Child(buildPendingBanner())
+		}
+		root.Child(pendingSlot)
+	}
+
+	listTop := topInset
+	if wide && pending > 0 {
+		listTop += 50
+	}
+	list := el.Div().ID("team-channel-feed").Grow().H(el.Dp(0)).ScrollY().StickToBottom().ScrollToEndOn(a.team.scrollVersion).Px(padX).Pt(listTop).Pb(10).Gap(14)
 	feed := a.team.snapshot.State.Feed
 	showOptimisticOwner := a.team.chatting && strings.TrimSpace(a.team.pendingChatText) != "" &&
 		(len(feed) == 0 || feed[len(feed)-1].Kind != "owner" || strings.TrimSpace(feed[len(feed)-1].Text) != strings.TrimSpace(a.team.pendingChatText))
@@ -520,7 +822,14 @@ func (a *client) renderTeamChannel(cx *el.Context, root *el.DivEl, wide bool) {
 		))
 	}
 	root.Child(list)
-	root.Child(a.renderTeamChatDock(cx, wide, padX))
+	if wide && pending > 0 {
+		pendingTop := topInset
+		if a.team.err != "" {
+			pendingTop += 52
+		}
+		root.Child(el.Div().Absolute().Top(pendingTop).Left(padX).Right(padX).Child(buildPendingBanner()))
+	}
+	return a.renderTeamChatDock(cx, wide, padX)
 }
 
 func (a *client) renderTeamFeedItem(cx *el.Context, item domain.FeedItem) el.Element {
@@ -568,8 +877,7 @@ func (a *client) renderTeamFeedItem(cx *el.Context, item domain.FeedItem) el.Ele
 	if item.JobID != "" {
 		jobID := item.JobID
 		box.Child(row().Pt(2).Child(
-			row().Name("查看任务").Gap(5).Px(11).Py(6).Rounded(10).Bg(ui.surface).Border(1, ui.seam).
-				Active(func(s *el.Style) { s.Bg(ui.subtle) }).
+			conversationGlass(row().Name("查看任务").Gap(5).Px(12).Py(7).Rounded(16)).
 				OnClick(func() { a.openTeamJob(jobID) }).
 				Child(
 					el.Text("查看对话").TextSize(captionSize).Medium().TextColor(ui.accentInk),
@@ -639,12 +947,12 @@ func (a *client) renderTeamChatDock(cx *el.Context, wide bool, padX float32) el.
 	})
 }
 
-func (a *client) renderTeamPending(cx *el.Context, root *el.DivEl, wide bool) {
+func (a *client) renderTeamPending(cx *el.Context, root *el.DivEl, wide bool, topInset float32) {
 	padX := float32(16)
 	if wide {
 		padX = a.detailInsetX(cx, conversationReadingMaxW, 20)
 	}
-	list := el.Div().ID("team-pending-list").Grow().H(el.Dp(0)).ScrollY().Px(padX).Py(10).Gap(12)
+	list := el.Div().ID("team-pending-list").Grow().H(el.Dp(0)).ScrollY().Px(padX).Pt(topInset).Pb(14).Gap(12)
 
 	count := 0
 	for _, p := range a.team.snapshot.LivePermissions {
@@ -834,12 +1142,12 @@ func (a *client) renderTeamProposalCard(cx *el.Context, j domain.Job) el.Element
 	)
 }
 
-func (a *client) renderTeamBriefing(cx *el.Context, root *el.DivEl, wide bool) {
+func (a *client) renderTeamBriefing(cx *el.Context, root *el.DivEl, wide bool, topInset float32) {
 	padX := float32(16)
 	if wide {
 		padX = a.detailInsetX(cx, conversationReadingMaxW, 20)
 	}
-	list := el.Div().ID("team-briefing-list").Grow().H(el.Dp(0)).ScrollY().Px(padX).Py(10).Gap(12)
+	list := el.Div().ID("team-briefing-list").Grow().H(el.Dp(0)).ScrollY().Px(padX).Pt(topInset).Pb(14).Gap(12)
 
 	var items []domain.FeedItem
 	for i := len(a.team.snapshot.State.Feed) - 1; i >= 0; i-- {
@@ -934,12 +1242,12 @@ func (a *client) renderTeamBriefing(cx *el.Context, root *el.DivEl, wide bool) {
 	root.Child(list)
 }
 
-func (a *client) renderTeamActivity(cx *el.Context, root *el.DivEl, wide bool) {
+func (a *client) renderTeamActivity(cx *el.Context, root *el.DivEl, wide bool, topInset float32) {
 	padX := float32(16)
 	if wide {
 		padX = a.detailInsetX(cx, conversationReadingMaxW, 20)
 	}
-	list := el.Div().ID("team-activity-list").Grow().H(el.Dp(0)).ScrollY().Px(padX).Py(10).Gap(14)
+	list := el.Div().ID("team-activity-list").Grow().H(el.Dp(0)).ScrollY().Px(padX).Pt(topInset).Pb(14).Gap(14)
 
 	paused := a.team.snapshot.State.Paused
 	pauseLabel := "暂停调度"
@@ -1082,13 +1390,13 @@ func (a *client) renderTeamActivity(cx *el.Context, root *el.DivEl, wide bool) {
 	root.Child(list)
 }
 
-func (a *client) renderTeamTopic(cx *el.Context, root *el.DivEl, wide bool) {
+func (a *client) renderTeamTopic(cx *el.Context, root *el.DivEl, wide bool, topInset float32) {
 	padX := float32(16)
 	if wide {
 		padX = a.detailInsetX(cx, conversationReadingMaxW, 20)
 	}
 	slug := a.team.topicSlug
-	list := el.Div().ID("team-topic-"+slug).Grow().H(el.Dp(0)).ScrollY().Px(padX).Py(10).Gap(12)
+	list := el.Div().ID("team-topic-"+slug).Grow().H(el.Dp(0)).ScrollY().Px(padX).Pt(topInset).Pb(14).Gap(12)
 
 	var matched []domain.FeedItem
 	for _, item := range a.team.snapshot.State.Feed {
@@ -1116,22 +1424,22 @@ func (a *client) renderTeamTopic(cx *el.Context, root *el.DivEl, wide bool) {
 	root.Child(list)
 }
 
-func (a *client) renderTeamJobDetail(cx *el.Context, root *el.DivEl, wide bool) {
+func (a *client) renderTeamJobDetail(cx *el.Context, root *el.DivEl, wide bool, topInset float32) el.Element {
 	padX := float32(16)
 	if wide {
 		padX = a.detailInsetX(cx, conversationReadingMaxW, 20)
 	}
 	job, ok := a.findTeamJob(a.team.jobID)
 	if !ok {
-		root.Child(el.Div().Grow().Center().Px(padX).Child(note("未找到该团队任务")))
-		return
+		root.Child(el.Div().Grow().Center().Px(padX).Pt(topInset).Child(note("未找到该团队任务")))
+		return nil
 	}
 
 	statusLabel, statusFg, _ := statusMeta(job.Status)
 	if statusLabel == job.Status {
 		statusLabel = teamJobStatusLabel(job.Status)
 	}
-	list := el.Div().ID("team-job-"+job.ID).Grow().H(el.Dp(0)).ScrollY().Px(padX).Py(14).Gap(16)
+	list := el.Div().ID("team-job-"+job.ID).Grow().H(el.Dp(0)).ScrollY().Px(padX).Pt(topInset + 4).Pb(16).Gap(16)
 
 	// Clean header metadata & status with role portrait.
 	memberName := a.teamMemberForJob(job)
@@ -1220,8 +1528,9 @@ func (a *client) renderTeamJobDetail(cx *el.Context, root *el.DivEl, wide bool) 
 	root.Child(list)
 
 	if job.TaskID != "" {
-		root.Child(a.renderTeamJobFollowUpBar(cx, job, wide, padX))
+		return a.renderTeamJobFollowUpBar(cx, job, wide, padX)
 	}
+	return nil
 }
 
 func (a *client) renderTeamJobImagesStrip(cx *el.Context, jobID string) el.Element {
@@ -1328,8 +1637,7 @@ func (a *client) teamSessionHeader(cx *el.Context, wide bool) el.Element {
 			el.Text(statusText).Medium().TextSize(captionSize).TextColor(fg).NoShrink(),
 			el.Text(metaSuffix).MaxLines(1).TextSize(captionSize).TextColor(ui.muted).Grow().W(el.Dp(0)),
 		)
-		titleCol := row().Name(titleText).Grow().W(el.Dp(0)).Gap(10).MinH(el.Dp(44)).Px(6).Rounded(10).
-			Active(func(s *el.Style) { s.Bg(ui.subtle) }).
+		titleCol := conversationGlass(row().Name(titleText).Grow().W(el.Dp(0)).MinH(el.Dp(50)).Gap(10).Rounded(25).Pl(10).Pr(16).Py(4)).
 			OnClick(func() {
 				if jobID := cmp.Or(s.jobID, a.team.jobID); jobID != "" {
 					a.team.jobID = jobID
@@ -1342,12 +1650,20 @@ func (a *client) teamSessionHeader(cx *el.Context, wide bool) el.Element {
 				meta,
 			),
 		)
-		left := row().Gap(6).Child(
-			a.sidebarToggleButton(cx),
-			toolbarIconButton(cx, "chevron-left", "返回", false, a.teamBack),
+		left := row().Gap(8).NoShrink().Child(
+			a.teamGlassSidebarToggle(cx),
+			a.teamGlassCircle(cx, true, "chevron-left", "返回", a.teamBack),
 		)
-		right := toolbarSpinButton(cx, "refresh-cw", "刷新日志", s.loading, func() { a.loadTeamSession(true) })
-		return tabletDetailHeader(left, titleCol, right)
+		refreshGlyph := tabletIcon(cx, "refresh-cw", 20, ui.ink)
+		if s.loading {
+			refreshGlyph = syncIcon(cx, "refresh-cw", true)
+		}
+		right := conversationGlass(el.Div().Size(el.Dp(44)).Rounded(22).NoShrink().Center()).
+			Name("刷新日志").Child(refreshGlyph)
+		if !s.loading {
+			right.OnClick(func() { a.loadTeamSession(true) })
+		}
+		return row().Gap(8).Px(14).H(el.Dp(tabletHeaderHeight)).NoShrink().Child(left, titleCol, right)
 	}
 
 	// Mobile phone floating frosted-glass capsule header matching conversation.go.
@@ -1382,8 +1698,10 @@ func (a *client) teamSessionHeader(cx *el.Context, wide bool) el.Element {
 
 func (a *client) renderTeamSessionLog(cx *el.Context, root *el.DivEl, wide bool) {
 	padX := float32(16)
+	topClear := float32(conversationHeaderHeight)
 	if wide {
 		padX = a.detailInsetX(cx, conversationReadingMaxW, 20)
+		topClear = tabletHeaderHeight
 	}
 	s := &a.team.session
 	if len(s.records) > 0 && len(s.messages) == 0 {
@@ -1391,28 +1709,28 @@ func (a *client) renderTeamSessionLog(cx *el.Context, root *el.DivEl, wide bool)
 	}
 
 	bar := a.teamSessionHeader(cx, wide)
-	if wide {
-		root.Child(bar)
+	attachHeader := func(area *el.DivEl) {
+		if barDiv, ok := bar.(*el.DivEl); ok {
+			area.Child(barDiv.Absolute().Top(0).Left(0).Right(0))
+		}
 	}
 
 	if s.loading && len(s.messages) == 0 {
-		if !wide {
-			root.Child(bar)
-		}
-		root.Child(el.Div().Grow().Items(el.Center).Justify(el.Center).Gap(10).Child(
-			el.Div().W(el.Dp(44)).H(el.Dp(44)).Rounded(14).Bg(ui.surface).Border(1, ui.seam).Center().Child(
-				syncIcon(cx, "loader-circle", true),
+		area := el.Div().Grow().H(el.Dp(0)).Child(
+			el.Div().WFull().HFull().Pt(topClear).Items(el.Center).Justify(el.Center).Gap(10).Child(
+				el.Div().W(el.Dp(44)).H(el.Dp(44)).Rounded(14).Bg(ui.surface).Border(1, ui.seam).Center().Child(
+					syncIcon(cx, "loader-circle", true),
+				),
+				note("正在读取团队对话…"),
 			),
-			note("正在读取团队对话…"),
-		))
+		)
+		attachHeader(area)
+		root.Child(area)
 		return
 	}
 
 	if len(s.messages) == 0 {
-		if !wide {
-			root.Child(bar)
-		}
-		empty := el.Div().Grow().Items(el.Center).Justify(el.Center).Px(padX).Gap(10)
+		empty := el.Div().WFull().HFull().Pt(topClear).Items(el.Center).Justify(el.Center).Px(padX).Gap(10)
 		if s.err != "" {
 			empty.Child(a.errorBannerText(cx, s.err, func() { s.err = "" }))
 		}
@@ -1427,14 +1745,12 @@ func (a *client) renderTeamSessionLog(cx *el.Context, root *el.DivEl, wide bool)
 			el.Text("暂无执行记录").Medium().TextSize(taskTitleSize).TextColor(ui.ink),
 			el.Text(hint).TextSize(captionSize).TextColor(ui.muted).TextAlign(el.Center).LineHeight(1.45),
 		)
-		root.Child(empty)
+		area := el.Div().Grow().H(el.Dp(0)).Child(empty)
+		attachHeader(area)
+		root.Child(area)
 	} else {
 		scrollArea := el.Div().Grow().H(el.Dp(0)).Child(el.Div().WFull().HFull().Child(s.scroll.Render(cx)))
-		if !wide {
-			if barDiv, ok := bar.(*el.DivEl); ok {
-				scrollArea.Child(barDiv.Absolute().Top(0).Left(0).Right(0))
-			}
-		}
+		attachHeader(scrollArea)
 		root.Child(scrollArea)
 	}
 

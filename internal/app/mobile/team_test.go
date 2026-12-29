@@ -179,9 +179,20 @@ func TestTabletModeSwitcherAndTeamSplitView(t *testing.T) {
 	w.Want("允许一次")
 	w.Want("是否立即发布移动端预览包？")
 
-	// Portrait iPad (744dp) uses overlay drawer for Team sidebar too.
+	// Portrait iPad (744dp) uses overlay drawer for Team sidebar too, and
+	// switching between Workbench and Team keeps the drawer open for browsing.
 	w.Resize(744, 900)
 	w.Click("展开会话列表")
+	w.Want("任务与频道")
+	w.Click("工作台")
+	if !a.overlayDrawerOpen || a.inTeamMode() {
+		t.Fatalf("expected drawer to remain open after switching to workbench: open=%v team=%v", a.overlayDrawerOpen, a.inTeamMode())
+	}
+	w.Want("工作台会话 A")
+	w.Click("自主团队")
+	if !a.overlayDrawerOpen || !a.inTeamMode() {
+		t.Fatalf("expected drawer to remain open after switching to team: open=%v team=%v", a.overlayDrawerOpen, a.inTeamMode())
+	}
 	w.Want("任务与频道")
 	w.Click("关闭会话列表")
 
@@ -234,10 +245,29 @@ func TestMobileTeamSessionLogUsesNativeConversationRendering(t *testing.T) {
 	w.WantNot("Turn 1 · started")
 
 	if dir := os.Getenv("ONECATCH_TEAM_PREVIEW"); dir != "" {
+		a.prefs.Theme = "light"
 		if err := window.Screenshot(el.Root(a), 390, 820, filepath.Join(dir, "team-session-phone.png")); err != nil {
 			t.Fatal(err)
 		}
 		if err := window.Screenshot(el.Root(a), 1200, 800, filepath.Join(dir, "team-session-tablet.png")); err != nil {
+			t.Fatal(err)
+		}
+		a.prefs.Theme = "dark"
+		if err := window.Screenshot(el.Root(a), 1200, 800, filepath.Join(dir, "team-session-tablet-dark.png")); err != nil {
+			t.Fatal(err)
+		}
+		a.prefs.Theme = "light"
+		a.team.view = "channel"
+		if err := window.Screenshot(el.Root(a), 1200, 800, filepath.Join(dir, "team-channel-tablet.png")); err != nil {
+			t.Fatal(err)
+		}
+		a.prefs.Theme = "dark"
+		if err := window.Screenshot(el.Root(a), 1200, 800, filepath.Join(dir, "team-channel-tablet-dark.png")); err != nil {
+			t.Fatal(err)
+		}
+		a.prefs.Theme = "light"
+		a.team.view = "pending"
+		if err := window.Screenshot(el.Root(a), 1200, 800, filepath.Join(dir, "team-pending-tablet.png")); err != nil {
 			t.Fatal(err)
 		}
 	}

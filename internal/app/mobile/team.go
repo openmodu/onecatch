@@ -140,7 +140,6 @@ func (a *client) switchMode(mode string) {
 	if a.page == conversation {
 		a.saveReplyDraft()
 	}
-	a.overlayDrawerOpen = false
 	a.mode = mode
 	a.prefs.Mode = mode
 	a.savePrefs()
@@ -394,7 +393,7 @@ func (a *client) teamSessionRow(cx *el.Context, i int) el.Element {
 		extraX := max(float32(0), a.detailInsetX(cx, conversationReadingMaxW, 24)-16)
 		wrap := el.Div().WFull().Px(extraX).Child(content)
 		if i == 0 {
-			wrap.Pt(10)
+			wrap.Pt(tabletHeaderHeight - 6)
 		}
 		if i == len(a.team.session.messages)-1 {
 			wrap.Pb(14)

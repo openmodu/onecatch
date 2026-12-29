@@ -1496,7 +1496,7 @@ func (a *client) row(cx *el.Context, i int) el.Element {
 		extraX := max(float32(0), a.detailInsetX(cx, conversationReadingMaxW, 24)-16)
 		wrap := el.Div().WFull().Px(extraX).Child(content)
 		if i == 0 {
-			wrap.Pt(10)
+			wrap.Pt(tabletHeaderHeight - 6)
 		}
 		if i == len(a.messages)-1 {
 			wrap.Pb(14)
@@ -1798,20 +1798,32 @@ func (a *client) conversationHeader(cx *el.Context) el.Element {
 			el.Text(status).Medium().TextSize(captionSize).TextColor(fg).NoShrink(),
 			el.Text(subText).MaxLines(1).TextSize(captionSize).TextColor(ui.muted).Grow().W(el.Dp(0)),
 		)
-		titleCol := el.Div().Grow().W(el.Dp(0)).Gap(2).Justify(el.Center).
-			MinH(el.Dp(44)).Px(4).Py(3).Rounded(12).Name("会话详情").
-			Active(func(s *el.Style) { s.Bg(ui.subtle) }).
-			OnClick(open).
+		glassCircle := func(iconName, label string, click func()) el.Element {
+			return conversationGlass(el.Div().Size(el.Dp(44)).Rounded(22).NoShrink().Center()).
+				Name(label).OnClick(click).Child(tabletIcon(cx, iconName, 22, ui.ink))
+		}
+		toggleIcon, toggleLabel := "panel-left-open", "展开会话列表"
+		if a.sidebarVisible(width) {
+			toggleIcon, toggleLabel = "panel-left-close", "收起会话列表"
+		}
+		toggleBtn := glassCircle(toggleIcon, toggleLabel, func() {
+			if a.isOverlaySidebar(width) {
+				cx.Focus("")
+			}
+			a.toggleSidebar(width)
+		})
+		titleCol := conversationGlass(el.Div().Grow().W(el.Dp(0)).MinH(el.Dp(50)).Gap(2).Justify(el.Center).Rounded(25).Px(16).Py(4)).
+			Name("会话详情").OnClick(open).
 			Child(
 				el.Text(title(a.run)).Weight(font.SemiBold).MaxLines(1).TextSize(navTitleSize).TextColor(ui.ink),
 				meta,
 			)
-		right := row().Gap(6).NoShrink()
+		right := row().Gap(8).NoShrink()
 		if usage := usageForSession(a.run); !a.stale && !a.confirmStop && usage.total > 0 {
 			right.Child(a.tabletSessionStatusChip(cx, usage, dw < 520))
 		}
-		right.Child(toolbarIconButton(cx, "ellipsis", "会话操作", false, open))
-		return tabletDetailHeader(a.sidebarToggleButton(cx), titleCol, right)
+		right.Child(glassCircle("ellipsis", "会话操作", open))
+		return row().Gap(8).Px(14).H(el.Dp(tabletHeaderHeight)).NoShrink().Child(toggleBtn, titleCol, right)
 	}
 
 	circle := func(label string) *el.DivEl {
@@ -1890,13 +1902,8 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 		padX = a.detailInsetX(cx, conversationReadingMaxW, 24)
 	}
 	bar := a.conversationHeader(cx)
-	if wide {
-		root.Child(bar)
-	}
 	if a.opening {
-		if !wide {
-			root.Child(bar)
-		}
+		root.Child(bar)
 		// Avoid flashing a loading card when the transcript arrives during entry.
 		opacity := float32(1)
 		if a.detailSlide.active {
@@ -1915,10 +1922,8 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 	showFloatingUsage := !wide && !a.stale && !a.confirmStop && usage.total > 0
 	a.scroll.LatestButton(!showFloatingUsage)
 	scrollArea := el.Div().Grow().H(el.Dp(0)).Child(el.Div().WFull().HFull().Child(a.scroll.Render(cx)))
-	if !wide {
-		if barDiv, ok := bar.(*el.DivEl); ok {
-			scrollArea.Child(barDiv.Absolute().Top(0).Left(0).Right(0))
-		}
+	if barDiv, ok := bar.(*el.DivEl); ok {
+		scrollArea.Child(barDiv.Absolute().Top(0).Left(0).Right(0))
 	}
 	if showFloatingUsage {
 		scrollArea.Child(a.sessionStatusBar(cx, usage))

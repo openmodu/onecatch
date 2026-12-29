@@ -1,4 +1,4 @@
-//go:build !android && !ios
+//go:build !android
 
 package mobile
 
@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/dyike/keel/ui/core"
 	"github.com/dyike/keel/ui/window"
@@ -40,8 +41,11 @@ func pickPlatformImages(_ *window.Window, maxCount int, done func([]pickedImage,
 		var out []pickedImage
 		errMsg := ""
 		for _, path := range res.Paths {
+			if strings.HasPrefix(filepath.Base(path), "keel-photo-") {
+				defer os.Remove(path)
+			}
 			if len(out) >= maxCount {
-				break
+				continue
 			}
 			data, err := os.ReadFile(path)
 			if err != nil || len(data) == 0 {

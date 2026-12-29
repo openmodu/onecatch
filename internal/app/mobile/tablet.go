@@ -1,43 +1,18 @@
-//go:build ios
-
 package mobile
-
-/*
-#cgo LDFLAGS: -framework CoreGraphics -framework UIKit
-#include <stdlib.h>
-extern int onecatchTablet(void);
-extern char *onecatchTimezone(int *offset);
-extern int onecatchSymbol(const char *name, int pixels, void *rgba);
-*/
-import "C"
 
 import (
 	"image"
 	"image/color"
 	"image/draw"
-	"time"
-	_ "time/tzdata"
-	"unsafe"
 
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/theme"
+	"github.com/dyike/keel/ui/window"
 	"github.com/openmodu/onecatch/internal/app/keel/assets"
 )
 
-func syncLocalTimezone() {
-	var offset C.int
-	name := C.onecatchTimezone(&offset)
-	defer C.free(unsafe.Pointer(name))
-	id := C.GoString(name)
-	loc, err := time.LoadLocation(id)
-	if id == "" || err != nil {
-		loc = time.FixedZone(id, int(offset))
-	}
-	time.Local = loc
-}
-
-func platformIsPad() bool { return C.onecatchTablet() != 0 }
+func platformIsPad() bool { return window.IsTablet() }
 
 func platformPalette(p mobilePalette) mobilePalette {
 	if !platformIsPad() {
@@ -60,8 +35,11 @@ var systemSymbols = map[string]string{
 	"panel-left-open": "sidebar.left", "panel-left-close": "sidebar.left", "square-pen": "square.and.pencil",
 	"chart-no-axes-column": "chart.bar", "sun-moon": "circle.lefthalf.filled", "refresh-cw": "arrow.clockwise",
 	"ellipsis": "ellipsis", "plus": "plus", "chevron-down": "chevron.down", "chevron-right": "chevron.right",
-	"paperclip": "paperclip", "arrow-up": "arrow.up", "folder": "folder",
+	"chevron-left": "chevron.left", "paperclip": "paperclip", "arrow-up": "arrow.up", "folder": "folder",
 	"x": "xmark", "lock": "lock", "shield-check": "checkmark.shield", "shield-alert": "exclamationmark.shield",
+	"monitor": "desktopcomputer", "users-round": "person.2", "sparkles": "sparkles",
+	"message-square": "bubble.left.and.bubble.right", "file-text": "doc.text", "list-tree": "list.bullet.indent",
+	"blocks": "number", "check": "checkmark", "clock": "clock", "triangle-alert": "exclamationmark.triangle",
 }
 
 type symbolKey struct {
@@ -78,13 +56,11 @@ func tabletIcon(cx *el.Context, name string, size float32, tint color.NRGBA) el.
 	view, ok := symbols[key]
 	if !ok {
 		if system := systemSymbols[name]; system != "" {
-			symbol := C.CString(system)
-			defer C.free(unsafe.Pointer(symbol))
-			px := int(size * 3)
-			img := image.NewRGBA(image.Rect(0, 0, px, px))
-			if C.onecatchSymbol(symbol, C.int(px), unsafe.Pointer(&img.Pix[0])) != 0 {
-				draw.DrawMask(img, img.Bounds(), image.NewUniform(tint), image.Point{}, img, image.Point{}, draw.Src)
-				view = kit.Image(img, "").Size(size, size)
+			if mask, ok := window.SystemSymbol(system, int(size*3)); ok && mask != nil {
+				b := mask.Bounds()
+				tinted := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+				draw.DrawMask(tinted, tinted.Bounds(), image.NewUniform(tint), image.Point{}, mask, b.Min, draw.Src)
+				view = kit.Image(tinted, "").Size(size, size)
 			}
 		}
 		symbols[key] = view

@@ -65,15 +65,13 @@ func (a *client) sessionStatusBar(cx *el.Context, s sessionUsage) el.Element {
 }
 
 func (a *client) tabletSessionStatusChip(cx *el.Context, s sessionUsage, compact bool) el.Element {
-	chip := row().Name("查看会话状态").Gap(5).MinH(el.Dp(44)).Px(12).Rounded(22).NoShrink().
-		Bg(ui.subtle).
-		Active(func(style *el.Style) { style.Bg(ui.subtleHover) }).
+	chip := conversationGlass(row().Name("查看会话状态").Gap(5).MinH(el.Dp(44)).Px(14).Rounded(22).NoShrink()).
 		OnClick(func() {
 			a.openRunMenu(a.run, true)
 			a.runMenu.mode = runMenuStatus
 		}).
 		Child(
-			assets.Lucide(cx, "chart-no-axes-column", 13, ui.muted),
+			assets.Lucide(cx, "chart-no-axes-column", 13, ui.accentInk),
 			el.Text(formatCompactTokens(s.total)).Medium().TextSize(captionSize).TextColor(ui.ink),
 		)
 	if s.InputTokens > 0 && !compact {

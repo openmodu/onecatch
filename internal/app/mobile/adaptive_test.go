@@ -191,7 +191,7 @@ func TestTabletUnifiedWorkspaceNavigationAndModals(t *testing.T) {
 	a.run = a.host.Runs[0]
 	a.scroll = kit.MessageScroller(nil, 92, a.row)
 	a.setMessages()
-	w.Want("刷新")
+	w.WantNot("刷新")
 	w.Click("更多操作 Beta session")
 	w.Want("编辑标题")
 	w.Want("关闭")

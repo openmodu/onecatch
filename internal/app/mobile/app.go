@@ -83,6 +83,9 @@ type client struct {
 	nearby                  []landiscovery.Candidate
 	searching               bool
 	mode                    string // "", "team"
+	modeSlide               el.AnimatedFloat
+	modeSlideInit           bool
+	modeTrackW              float32
 	page                    screen
 	team                    mobileTeamState
 	devices                 []worker.Info
@@ -108,6 +111,7 @@ type client struct {
 	collapsedProjects       map[string]bool
 	projectLimits           map[string]int
 	inboxPull               inboxPullGesture
+	teamPull                inboxPullGesture
 	inboxOffset             float32
 	detailSlide             detailSlide
 	replyGrowth             replyGrowth

@@ -1,5 +1,9 @@
-//go:build !android && !ios
+//go:build !android
 
 package mobile
 
-func syncLocalTimezone() {}
+import "github.com/dyike/keel/ui/window"
+
+func syncLocalTimezone() {
+	window.SyncLocalTimezone()
+}

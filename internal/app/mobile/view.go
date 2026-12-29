@@ -1072,7 +1072,6 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 		}
 		topBar := row().Gap(2).Pl(14).Pr(12).MinH(el.Dp(48)).NoShrink().Bg(ui.subtle).Child(
 			sidebarTitle,
-			toolbarSpinButton(cx, "refresh-cw", "刷新", busy && !a.inboxPull.motion.refreshing, refreshFn),
 		)
 		if projects := a.orderedProjects(); len(projects) > 0 {
 			topBar.Child(toolbarIconButton(cx, "square-pen", "新建任务", a.page == compose || a.page == inbox, func() {
