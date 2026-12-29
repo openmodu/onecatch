@@ -648,14 +648,10 @@ func (a *client) renderComposePickerSheet(cx *el.Context) el.Element {
 		running := r.Status == "running"
 		sheet.Child(row().Child(el.Text("会话权限").Bold().TextSize(navTitleSize).TextColor(ui.ink).Grow(),
 			subtleIconButton(cx, "x", "关闭", func() { a.composePicker = composePickerNone })))
-		scrollList.Child(el.Text(title(r)).Bold().TextSize(subSize).MaxLines(1),
-			note("仅影响当前会话，切换后保留上下文，下一轮立即生效。"))
 		if running {
-			scrollList.Child(note("当前轮次正在运行，请等待完成或中断后再切换权限。"))
+			scrollList.Child(note("当前轮次正在运行，请等待完成或中断后再切换。"))
 		} else if limit != "" && sandboxExceedsLimit(current, limit) {
-			scrollList.Child(note("当前会话权限高于手机上限（" + accessLabel(limit) + "），请在电脑端放开手机权限或切换为下方权限。"))
-		} else if limit != "" {
-			scrollList.Child(note("当前权限 · " + runSandboxLabel(current) + "（手机上限：" + accessLabel(limit) + "）"))
+			scrollList.Child(note("当前权限高于电脑端上限（" + accessLabel(limit) + "），请在电脑端放开或切换为下方权限。"))
 		}
 		for _, item := range []struct{ value, title, desc, icon string }{
 			{"read-only", "只读", "仅查看文件，不允许修改", "lock"},
