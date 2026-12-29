@@ -1017,8 +1017,68 @@ func TestConversationSandboxSwitchingAcrossDesktopAndPhone(t *testing.T) {
 	if err != nil || hostSnap.DefaultSandbox != "read-only" {
 		t.Fatalf("phone changed the default to %q, %v", hostSnap.DefaultSandbox, err)
 	}
+	inherited, err := phone.StartRun(ctx, mobile.StartRunInput{
+		WorkerID: "test-host", WorkspaceID: workspace.ID, Runtime: "modu", Prompt: "use the default",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req := awaitHostedRequest(t, engine); inherited.Sandbox != "read-only" || req.Sandbox != agentrun.SandboxReadOnly {
+		t.Fatalf("next phone session: displayed=%q executed=%q", inherited.Sandbox, req.Sandbox)
+	}
+	engine.release <- struct{}{}
+	awaitHostedStatus(t, phone, inherited.ID, "succeeded")
 	previous, err := phone.GetRun(run.ID)
 	if err != nil || previous.Sandbox != "full" {
 		t.Fatalf("previous session changed to %q, %v", previous.Sandbox, err)
+	}
+}
+
+func TestPhoneBranchUsesSessionAccess(t *testing.T) {
+	ctx := t.Context()
+	app, _ := newLocalTestApp(t, completingEngine{})
+	root, _ := worktreeFixture(t)
+	worktreeGit(t, root, "branch", "other")
+	ws, err := app.AddWorkspace(ctx, AddWorkspaceInput{Path: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := app.GetSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Execution.DefaultSandbox = "read-only"
+	if _, err = app.UpdateExecutionSettings(ctx, cfg.Execution, cfg.Revision); err != nil {
+		t.Fatal(err)
+	}
+	host := &hostedRuns{app: app}
+	for _, mode := range []string{"", "default", "project"} {
+		_, err := host.Start(ctx, worker.SharedRunInput{WorkspaceID: ws.ID, Runtime: "modu", Prompt: "inspect", WorktreeMode: mode, Branch: "other"})
+		if errorCode(err) != "task_read_only" {
+			t.Fatalf("mode %q: expected read-only branch rejection, got %v", mode, err)
+		}
+	}
+	if got := strings.TrimSpace(runGitTestCommand(t, root, "branch", "--show-current")); got != "main" {
+		t.Fatalf("changed branch to %s", got)
+	}
+	input := CreateTaskInput{WorkspaceID: ws.ID, WorkflowID: directAgentWorkflowID, Harness: "modu", Title: "inspect", Prompt: "inspect", Branch: "main"}
+	task, err := app.CreateTask(ctx, input)
+	if err != nil || task.Sandbox != "read-only" {
+		t.Fatalf("read-only on the current branch: %q, %v", task.Sandbox, err)
+	}
+	input.Sandbox, input.Branch, input.WorktreeMode = "workspace-write", "other", "new"
+	if _, err := app.CreateTask(ctx, input); errorCode(err) != "worktree_invalid" {
+		t.Fatalf("conflicting worktree and branch selection: %v", err)
+	}
+	if got := strings.TrimSpace(runGitTestCommand(t, root, "branch", "--show-current")); got != "main" {
+		t.Fatalf("invalid selection changed branch to %s", got)
+	}
+	input.WorktreeMode = "project"
+	task, err = app.CreateTask(ctx, input)
+	if err != nil || task.Sandbox != "workspace-write" {
+		t.Fatalf("explicit session access: %q, %v", task.Sandbox, err)
+	}
+	if got := strings.TrimSpace(runGitTestCommand(t, root, "branch", "--show-current")); got != "other" {
+		t.Fatalf("branch = %s", got)
 	}
 }

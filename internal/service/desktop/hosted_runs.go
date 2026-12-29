@@ -399,38 +399,10 @@ func (h *hostedRuns) Start(ctx context.Context, input worker.SharedRunInput) (wo
 		}
 		return h.Get(ctx, runID, worker.TranscriptWindow{})
 	}
-	workspace, err := h.app.GetWorkspace(ctx, input.WorkspaceID)
-	if err != nil {
-		return worker.SharedRun{}, err
-	}
-	cfg, err := h.app.GetSettings(ctx)
-	if err != nil {
-		return worker.SharedRun{}, err
-	}
-	sandbox := strings.TrimSpace(input.Sandbox)
-	if sandbox == "" {
-		sandbox = access.Resolve("", cfg.Execution.DefaultSandbox, workspace.RemoteFS != nil)
-	}
-	if sandbox == "full" && workspace.RemoteFS != nil {
-		return worker.SharedRun{}, coded("remote_fs_full_sandbox_unsupported", "remote FS workspaces do not support full access")
-	}
-	input.WorktreeMode = strings.TrimSpace(input.WorktreeMode)
-	input.WorktreeID = strings.TrimSpace(input.WorktreeID)
-	input.Branch = strings.TrimSpace(input.Branch)
-	if input.Branch != "" && input.WorktreeID == "" && (input.WorktreeMode == "" || input.WorktreeMode == "project") {
-		if snap, err := h.app.GitStatus(ctx, input.WorkspaceID); err == nil && snap.IsRepo && snap.Branch != "" && snap.Branch != input.Branch {
-			if sandbox == "read-only" {
-				return worker.SharedRun{}, coded("phone_read_only", "read-only tasks cannot switch branches")
-			}
-			if _, err := h.app.GitSwitchBranch(ctx, input.WorkspaceID, input.Branch); err != nil {
-				return worker.SharedRun{}, err
-			}
-		}
-	}
 	task, err := h.app.CreateTask(ctx, CreateTaskInput{WorkspaceID: input.WorkspaceID, Title: taskTitleFromPrompt(input.Prompt, "新建任务"), Prompt: input.Prompt,
-		WorkflowID: directAgentWorkflowID, Sandbox: sandbox, Harness: input.Runtime,
+		WorkflowID: directAgentWorkflowID, Sandbox: input.Sandbox, Harness: input.Runtime,
 		Model: input.Model, ReasoningEffort: input.ReasoningEffort, ServiceTier: input.ServiceTier,
-		WorktreeMode: input.WorktreeMode, WorktreeID: input.WorktreeID, AttachmentPaths: attachmentPaths})
+		WorktreeMode: strings.TrimSpace(input.WorktreeMode), WorktreeID: strings.TrimSpace(input.WorktreeID), Branch: input.Branch, AttachmentPaths: attachmentPaths})
 	if err != nil {
 		return worker.SharedRun{}, err
 	}
@@ -558,14 +530,10 @@ func (h *hostedRuns) SetSandbox(ctx context.Context, conversationID, sandbox str
 	if !access.Valid(sandbox) {
 		return coded("phone_sandbox_invalid", "invalid permission for this task")
 	}
-	task, err := h.app.store.Repos.Tasks.GetTask(ctx, strings.TrimSpace(conversationID))
-	if err != nil {
-		return coded("task_not_found", "conversation was not found")
-	}
-	if err := h.CheckWorkspace(ctx, task.WorkspaceID); err != nil {
+	if err := h.conversationWorkspace(ctx, conversationID); err != nil {
 		return err
 	}
-	_, err = h.app.UpdateTaskSandbox(ctx, task.ID, sandbox)
+	_, err := h.app.UpdateTaskSandbox(ctx, conversationID, sandbox)
 	return err
 }
 

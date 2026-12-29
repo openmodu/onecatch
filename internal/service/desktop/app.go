@@ -85,6 +85,7 @@ type CreateTaskInput struct {
 	WorkerID        string   `json:"workerId,omitempty"`
 	WorktreeMode    string   `json:"worktreeMode,omitempty"`
 	WorktreeID      string   `json:"worktreeId,omitempty"`
+	Branch          string   `json:"branch,omitempty"`
 	WorkspaceID     string   `json:"workspaceId"`
 	Title           string   `json:"title"`
 	Prompt          string   `json:"prompt"`
@@ -1068,6 +1069,11 @@ func (a *Service) CreateTask(ctx context.Context, input CreateTaskInput) (domain
 			if step.WorkerID != "" && step.WorkerID != "local" {
 				return domaintasks.Task{}, coded("worktree_local_only", "worktree tasks currently require local workflow nodes")
 			}
+		}
+	}
+	if branch := strings.TrimSpace(input.Branch); branch != "" {
+		if err := a.selectTaskBranch(ctx, workspace, task, mode, branch); err != nil {
+			return domaintasks.Task{}, err
 		}
 	}
 	if mode == "new" {

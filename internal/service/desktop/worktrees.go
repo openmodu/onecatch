@@ -121,6 +121,28 @@ func resolveWorktreeMode(auto bool, mode, id string) (string, error) {
 	return "", coded("worktree_invalid", "invalid worktree selection")
 }
 
+// Check the resolved session permission before any checkout. A read-only
+// session can use the current branch without attempting a Git switch.
+func (a *Service) selectTaskBranch(ctx context.Context, workspace domainworkspaces.Workspace, task domaintasks.Task, mode, branch string) error {
+	if mode != "project" || task.WorkerID != "" || task.WorkspaceID != workspace.ID {
+		return coded("worktree_invalid", "branch selection requires the project directory")
+	}
+	git := a.gitForWorkspace(workspace)
+	if task.Sandbox != "read-only" {
+		return git.SwitchBranch(ctx, workspace.Path, branch)
+	}
+	branches, err := git.ListBranches(ctx, workspace.Path)
+	if err != nil {
+		return err
+	}
+	for _, b := range branches {
+		if b.Current && b.Name == branch {
+			return nil
+		}
+	}
+	return coded("task_read_only", "read-only tasks cannot switch branches")
+}
+
 func (a *Service) createTaskWorktree(ctx context.Context, workspace domainworkspaces.Workspace, taskID string) (domainworkspaces.Worktree, error) {
 	if workspace.RemoteFS != nil {
 		return domainworkspaces.Worktree{}, coded("worktree_local_only", "automatic worktrees currently require a local Git project")
