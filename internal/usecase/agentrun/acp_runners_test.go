@@ -541,3 +541,41 @@ func TestACPMessageAndReasoningStreamsSplitAcrossTools(t *testing.T) {
 		t.Fatalf("FinalMessage = %q, want %q", got, "All done.")
 	}
 }
+
+// Each notification must reach the sink before the next one, even when
+// agy reuses a message ID and two consecutive chunks have the same text.
+func TestAgyACPStreamsBeforePromptResponse(t *testing.T) {
+	c := acpClient{launch: NewAgyRunner("").launch, now: time.Now}
+	var events []Event
+	sink := func(e Event) { events = append(events, e) }
+	for _, part := range []struct {
+		update, text, stream string
+		kind                 EventKind
+	}{
+		{"agent_thought_chunk", "检查", "agy-reasoning-1", KindReasoning},
+		{"agent_thought_chunk", "依赖", "agy-reasoning-1", KindReasoning},
+		{"agent_message_chunk", "继续。", "agy-message-1", KindMessage},
+		{"agent_message_chunk", "继续。", "agy-message-1", KindMessage},
+	} {
+		params, err := json.Marshal(map[string]any{"update": map[string]any{
+			"sessionUpdate": part.update, "messageId": "same-id",
+			"content": map[string]string{"type": "text", "text": part.text},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := len(events)
+		c.handleNotification(acpEnvelope{Method: "session/update", Params: params}, "", sink)
+		if len(events) == before {
+			t.Fatalf("%s was buffered", part.update)
+		}
+		got := events[len(events)-1]
+		if got.Kind != part.kind || got.Phase != StreamDelta || got.StreamID != part.stream || got.Text != part.text {
+			t.Fatalf("unexpected live event: %+v", got)
+		}
+	}
+	c.finishTurn("end_turn", "", "", sink)
+	if got := events[len(events)-1]; got.Kind != KindResult || got.Text != "继续。继续。" {
+		t.Fatalf("unexpected terminal result: %+v", got)
+	}
+}

@@ -183,3 +183,89 @@ func TestPairedHostAfterRestart(t *testing.T) {
 		t.Fatalf("reconnect: %v", err)
 	}
 }
+
+// Keep the host's next full read at the terminal state. Both intermediate
+// revisions must therefore cross the paired WebSocket as text deltas.
+type streamingDesktop struct {
+	testDesktop
+	text   chan<- agentrun.Event
+	checks int
+}
+
+func (d *streamingDesktop) WatchRun(_ string, _ chan<- struct{}, text chan<- agentrun.Event) func() {
+	d.text = text
+	return func() {}
+}
+
+func (d *streamingDesktop) CheckRunAccess(context.Context, string) error {
+	d.checks++
+	return nil
+}
+
+func (d *streamingDesktop) Get(_ context.Context, id string, _ worker.TranscriptWindow) (RunView, error) {
+	e := agentrun.Event{Kind: agentrun.KindMessage, StreamID: "step:agy-message-1", Phase: agentrun.StreamSnapshot, Revision: 1, Text: "一"}
+	v := RunView{ID: id, WorkspaceID: "project", Status: "running", Events: []agentrun.Event{e}, EventsTotal: 1}
+	if d.checks > 0 {
+		v.Status = "succeeded"
+		v.Events[0].Phase = agentrun.StreamEnd
+		v.Events[0].Revision = 5
+		v.Events[0].Text = "一二三四"
+		return v, nil
+	}
+	if d.text != nil {
+		e.Phase = agentrun.StreamDelta
+		// Revision 1 is already in the initial snapshot. Missing 4 forces
+		// a new snapshot instead of appending 5 onto the wrong base.
+		for rev, part := range []string{"一", "二", "三", "", "错误"} {
+			if part != "" {
+				e.Revision, e.Text, e.At = uint64(rev+1), part, time.Now()
+				d.text <- e
+			}
+		}
+	}
+	return v, nil
+}
+
+func TestWatchRunDeliversLiveTextBeforeCompletion(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	server := worker.NewServer("desktop", "Desktop", "secret", nil, &mobileTestEngine{}, 1)
+	server.SetSharedWorkspaces([]worker.SharedWorkspace{{Mapping: worker.WorkspaceMapping{ID: "project", Path: t.TempDir()}}})
+	server.SetSharedRuns(&streamingDesktop{})
+	server.EnablePairing("ABCD2345", time.Now().Add(time.Minute), false)
+	tls := httptest.NewTLSServer(server.Handler())
+	defer tls.Close()
+	root := t.TempDir()
+	s, err := NewService(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.PairWorker(ctx, tls.URL, "ABCD2345"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RefreshHost(ctx, "desktop"); err != nil {
+		t.Fatal(err)
+	}
+	var views []RunView
+	err = s.WatchRun(ctx, "desktop", "run", func(v RunView) {
+		views = append(views, v)
+	})
+	if err != nil || len(views) != 4 {
+		t.Fatalf("received %d views, err %v", len(views), err)
+	}
+	for i, want := range []string{"一", "一二", "一二三", "一二三四"} {
+		v := views[i]
+		if len(v.Events) != 1 || v.Events[0].Text != want || (v.Status == "running") != (i < 3) {
+			t.Fatalf("view %d: %+v", i, v)
+		}
+	}
+	reopened, err := NewService(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if got := reopened.runs["run"].view; got.Status != "succeeded" || len(got.Events) != 1 || got.Events[0].Text != "一二三四" {
+		t.Fatalf("cached after completion: %+v", got)
+	}
+}

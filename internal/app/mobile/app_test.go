@@ -642,3 +642,40 @@ func TestConversationAccessPickerShowsThreeChoices(t *testing.T) {
 	ui.Want("工作区访问")
 	ui.Want("完全访问")
 }
+
+func TestMobileLiveAgyText(t *testing.T) {
+	a := &client{page: conversation, run: mobile.RunView{ID: "run", Status: "running", Runtime: "agy",
+		Result: &agentrun.Result{FinalMessage: "上一轮摘要"},
+		Events: []agentrun.Event{{Kind: agentrun.KindReasoning, StreamID: "step:agy-reasoning-1", Phase: agentrun.StreamSnapshot, Text: "正在分析"}}}}
+	a.scroll = kit.MessageScroller(nil, 92, a.row)
+	a.setMessages()
+	ui := windowtest.New(t, window.Options{Width: 360, Height: 740, Content: el.Root(a)})
+	ui.Want("正在分析")
+	before := messageSignature(a.messages[0])
+	a.run.Events[0].Text += "依赖"
+	a.setMessages()
+	if messageSignature(a.messages[0]) == before {
+		t.Error("growing reasoning retained its cached row measurement")
+	}
+	ui.Want("正在分析依赖")
+	a.run.Events[0].Phase = agentrun.StreamEnd
+	a.run.Events = append(a.run.Events, agentrun.Event{Kind: agentrun.KindMessage, StreamID: "step:agy-message-1", Phase: agentrun.StreamSnapshot, Text: "找到"})
+	a.setMessages()
+	ui.Want("找到")
+	ui.WantNot("上一轮摘要")
+	doc := a.messages[1].doc
+	a.run.Events[1].Text += "原因"
+	a.setMessages()
+	ui.Want("找到原因")
+	if doc == nil || a.messages[1].doc != doc || doc.Source() != "找到原因" {
+		t.Fatal("live answer did not append in place")
+	}
+	a.run.Status = "succeeded"
+	a.run.Events[1].Text += "\n" // ACP preserves whitespace, the workflow summary trims it.
+	a.run.Events[1].Phase = agentrun.StreamEnd
+	a.run.Result.FinalMessage = "找到原因"
+	a.setMessages()
+	if len(a.messages) != 2 || a.messages[1].doc != doc {
+		t.Fatal("completed answer duplicated or replaced")
+	}
+}

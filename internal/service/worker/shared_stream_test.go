@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
 
 type streamFixture struct {
@@ -14,7 +16,8 @@ type streamFixture struct {
 	stopped chan struct{}
 }
 
-func (f streamFixture) WatchRun(string, chan<- struct{}) func() {
+func (f streamFixture) CheckRunAccess(context.Context, string) error { return nil }
+func (f streamFixture) WatchRun(string, chan<- struct{}, chan<- agentrun.Event) func() {
 	return func() { close(f.stopped) }
 }
 func (f streamFixture) Get(_ context.Context, id string, _ TranscriptWindow) (SharedRun, error) {

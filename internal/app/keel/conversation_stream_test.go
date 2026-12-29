@@ -98,3 +98,60 @@ func TestConversationStreamsTableAnswer(t *testing.T) {
 		t.Fatalf("%dpx of blank space between the answer and its actions", gap)
 	}
 }
+
+// A snapshot taken after subscribing can include a queued delta. The ACP
+// adapter also puts the last reply in KindResult. Neither should add
+// prose, while identical text in two distinct deltas must survive.
+func TestAgyReplyDuringSnapshotReplay(t *testing.T) {
+	for _, scale := range []int{1, 2} {
+		a := conversationFixture(t)
+		a.detail.Active = true
+		a.transcript = newTranscript()
+		a.applyRunDetail(*a.detail, nil)
+		a.postUpdate = func(func()) {}
+		_, frame, _ := alignmentRouter(el.Root(a), 1288, 804, scale)
+		hub := runstream.NewHub()
+		hub.Subscribe(a.receiveFrame)
+		at := a.detail.Task.CreatedAt.Add(time.Second)
+		const id = "agy-message-1"
+		key := eventKey("step", id, 1, agentrun.KindMessage)
+		send := func(phase agentrun.StreamPhase, rev uint64, text string) {
+			f := runstream.Frame{RunID: a.runID, StepRunID: "step", Seq: 1}
+			f.Kind, f.StreamID, f.Phase, f.Revision, f.Text, f.At = agentrun.KindMessage, id, phase, rev, text, at
+			hub.Publish(f)
+			if rev == 2 {
+				// Apply the snapshot before draining its queued delta.
+				a.applyRunDetail(*a.detail, hub.Snapshot(a.runID))
+			}
+			a.applyLiveFrames()
+			frame()
+		}
+		check := func(want string) {
+			t.Helper()
+			doc := a.docs[key]
+			if doc == nil {
+				t.Fatalf("%dx: missing reply document", scale)
+			}
+			if doc.Source() != want || doc.RenderedText() != want {
+				t.Fatalf("%dx: source %q, rendered %q, want %q", scale, doc.Source(), doc.RenderedText(), want)
+			}
+		}
+		send(agentrun.StreamStart, 0, "")
+		var full string
+		for i, part := range []string{"第一段。", "\n\n第二段。", "继续。", "继续。"} {
+			full += part
+			send(agentrun.StreamDelta, uint64(i+1), part)
+			check(full)
+		}
+		send(agentrun.StreamEnd, 5, full)
+		result := runstream.Frame{RunID: a.runID, StepRunID: "step", Seq: 2}
+		result.Kind, result.Text, result.At = agentrun.KindResult, full, at
+		hub.Publish(result)
+		a.applyLiveFrames()
+		frame()
+		check(full)
+		if len(a.entries) != 2 || !a.entries[0].user || a.entries[1].key != key || a.entries[1].streaming {
+			t.Fatalf("%dx: expected the prompt and one completed reply", scale)
+		}
+	}
+}

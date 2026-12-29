@@ -394,3 +394,25 @@ go vet ./internal/repo/workflows ./internal/usecase/workflows ./internal/service
 手机续发文字与附件现在统一走 `SubmitRunMessage`。空闲时写入 ready，领取后同一 ID 变为 applied，运行中仍按队列规则处理。保留历史 `run.resumed` 的读取逻辑。无需增加轮询或重新加载对话。
 
 `TestHostedRunsShareDesktopExecutionAndSurvivePhoneDisconnect` 在模拟引擎仍阻塞时检查桌面推送，修复前失败，修复后通过，并检查重新读历史时正文只出现一次。`TestDirectInstructionIsVisibleBeforeDispatchClaimsIt` 覆盖桌面正文从 ready 到 applied 的去重。以上是自动化测试，尚未进行已安装客户端的手机和桌面联调。
+
+## 手机查看 agy 会话时整段出字（2026-12-29）
+
+用户反馈手机上看不到逐步输出。本机 OneCatch 事件记录中有多次增长的最终回答，也有只有一次可见增量的思考段。工作流会合并增量，落盘记录无法确定 ACP 原始分块数或手机实际绘制次数。
+
+原先 `hostedRuns.WatchRun` 把所有变化转为通知，`streamSharedRun` 等 400 毫秒后重新读取会话并发送最近一页。手机的 `WatchRun` 在更新界面前可能同步重写全部历史缓存。两端协商 `onecatch.text.v1` 后，当前末条消息或思考的连续增量通过 WebSocket 直接发送，每次发送前检查会话访问权限。流切换、版本缺失或订阅积压时重新读取快照。旧版仍可使用整页快照。手机在内存里合并实时更新，订阅结束时保存缓存。
+
+`TestMobileLiveAgyText` 修复前复现了思考内容增长未改变行签名，以及当前回答下方多出上一轮摘要。修复后检查正文原位追加和收尾去重。`TestHostedRunWatchStreamsOnlyProse` 检查事件筛选与慢订阅恢复，`TestWatchRunDeliversLiveTextBeforeCompletion` 通过配对 WebSocket 验证中间版本、重复版本及缺失版本恢复。以上测试不能确定用户设备上出现整段输出的唯一原因。复测时应同时检查手机是否回退到了 HTTPS 轮询。
+
+补充验证使用 Linux 上的 agy 1.6.4、gemini-4-neon、high 和临时空目录。真实 ACP 事件经过工作流、桌面共享服务和本机配对 WebSocket 到达移动端服务。5 个思考块间隔约 4.4 至 5.6 秒，13 个回答块在约 1.37 秒内到达。移动端服务在结束前分别收到 5 次和 11 次文本增长，拼接的 384 字符回答与最终结果一致。`TestAgyACPStreamsBeforePromptResponse` 单独检查每个 ACP 通知到达时立即发出增量。
+
+`TestMobileLiveAgyText` 还复现了正文末尾换行导致结束时另加一条相同摘要。工作流会去掉摘要两端的空白，手机现在只在比较时忽略首尾空白，保留正文原文。Pixel 8 上分别执行 Android 版 WebSocket 回归和离屏界面回归各三次，均通过。前者使用模拟服务，后者使用模拟事件，尚未在安装后的界面中联调真实模型。
+
+## agy 的 ACP 分块与桌面回复段落重复排查（2026-12-29）
+
+用户在 Mac 上看到同一条回复内有一段文字重复。Linux 本机使用 agy 1.6.4、gemini-4-neon、high，在空目录用普通中文问答测试。新会话直接读取 ACP，收到 5 个 `agent_thought_chunk` 和 12 个 `agent_message_chunk`。思考块间隔约 2.4 至 5.4 秒，404 字符的回答从第一块到最后一块约 1.2 秒。`session/prompt` 的结束响应只含停止原因和用量。分块大小与间隔是这次的观测值。
+
+同一测试会话经 OneCatch 的 `session/resume` 续聊，收到 4 个思考块、8 个回答块。工作流默认在 80 毫秒内合并实时增量，本次分别推送 4 次和 7 次。落盘增量另有 500 毫秒合并窗口。`acpClient.finishTurn` 会把最后回答放入 `KindResult`，桌面 `transcript.visible` 过滤该事件。`StreamEnd` 的全文按流替换，不能把它和之前的增量直接拼接。
+
+将续聊帧与重复投递、快照交错回放，1× 和 2× 离屏检查中，回答的文档原文和渲染文本均未出现额外段落。`TestAgyReplyDuringSnapshotReplay` 使用模拟帧逐次核对快照抢先到达、结束全文和结果事件，并保留不同版本中有意重复的文字。相同文本或相同 ACP `messageId` 都不足以判定某个块是重发。
+
+尚未在用户的 Mac 上复现。再次出现时，对比同一时刻的截图和消息下方“复制消息”取得的原文。原文也重复时，核对同一步骤、同一 `streamId` 的增量与结束全文。只有画面重复时，检查 Markdown 渲染和窗口绘制。另记录生成结束和重开会话后是否仍然重复。

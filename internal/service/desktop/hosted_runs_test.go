@@ -847,7 +847,7 @@ func TestHostedRunWatchFiltersAndCoalesces(t *testing.T) {
 	defer states.Close()
 	h := &hostedRuns{app: &Service{runStates: states, runStreams: frames}}
 	ch := make(chan struct{}, 1)
-	stop := h.WatchRun("target", ch)
+	stop := h.WatchRun("target", ch, nil)
 	states.MarkDirty("other")
 	frames.Publish(runstream.Frame{RunID: "other"})
 	if len(ch) != 0 {
@@ -1089,5 +1089,35 @@ func TestPhoneBranchUsesSessionAccess(t *testing.T) {
 	}
 	if got := strings.TrimSpace(runGitTestCommand(t, root, "branch", "--show-current")); got != "other" {
 		t.Fatalf("branch = %s", got)
+	}
+}
+
+func TestHostedRunWatchStreamsOnlyProse(t *testing.T) {
+	frames := runstream.NewHub()
+	h := &hostedRuns{app: &Service{runStreams: frames}}
+	changed, text := make(chan struct{}, 1), make(chan agentrun.Event, 1)
+	defer h.WatchRun("run", changed, text)()
+	for _, kind := range []agentrun.EventKind{agentrun.KindReasoning, agentrun.KindMessage} {
+		frame := runstream.Frame{RunID: "run", StepRunID: "step", Event: agentrun.Event{
+			Kind: kind, StreamID: "agy-" + string(kind) + "-1", Phase: agentrun.StreamDelta, Revision: 1, Text: "增量", Raw: "provider data"}}
+		frames.Publish(frame)
+		select {
+		case e := <-text:
+			if e.Kind != kind || e.StreamID != "step:"+frame.StreamID || e.Revision != 1 || e.Text != "增量" || e.Raw != "" || len(changed) != 0 {
+				t.Fatalf("unexpected prose update: %+v", e)
+			}
+		default:
+			t.Fatal("missing live text")
+		}
+	}
+	frames.Publish(runstream.Frame{RunID: "run", Event: agentrun.Event{Kind: agentrun.KindToolResult, Phase: agentrun.StreamDelta, Text: "tool"}})
+	if len(changed) != 1 || len(text) != 0 {
+		t.Fatal("tool bypassed phone projection")
+	}
+	<-changed
+	text <- agentrun.Event{}
+	frames.Publish(runstream.Frame{RunID: "run", Event: agentrun.Event{Kind: agentrun.KindMessage, Phase: agentrun.StreamDelta, Text: "missed"}})
+	if len(changed) != 1 {
+		t.Fatal("slow subscriber did not request fresh page")
 	}
 }

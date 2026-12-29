@@ -53,7 +53,7 @@ type message struct {
 	permTitle, permDesc, permCmd string
 	question                     *questionDraft
 	permNote                     string
-	assistant                    bool
+	assistant, streaming         bool
 	doc                          *markdown.Doc
 	details                      []toolResultEntry
 	tools                        []message
@@ -334,6 +334,7 @@ func transcript(r mobile.RunView) []message {
 		case agentrun.KindMessage:
 			m.label = agent
 			m.assistant = true
+			m.streaming = r.Status == "running" && e.Phase != "" && e.Phase != agentrun.StreamEnd
 			last = e.Text
 			legacyQueue = nil
 		case agentrun.KindReasoning:
@@ -496,8 +497,11 @@ func transcript(r mobile.RunView) []message {
 	// before appending queued follow-ups, which belong to a later turn.
 	if r.Status == "running" && r.Error == "" && len(out) > 0 && isProcessGroup(out[len(out)-1]) {
 		out[len(out)-1].activeProcess = true
-	} else if r.Result != nil && r.Result.FinalMessage != "" && last != r.Result.FinalMessage {
-		out = append(out, message{key: "result", label: agent, assistant: true, body: r.Result.FinalMessage})
+	} else if r.Status != "running" && r.Result != nil {
+		// The workflow trims the summary. Preserve whitespace in the streamed reply.
+		if final := strings.TrimSpace(r.Result.FinalMessage); final != "" && final != strings.TrimSpace(last) {
+			out = append(out, message{key: "result", label: agent, assistant: true, body: r.Result.FinalMessage})
+		}
 	}
 	if r.Error != "" {
 		out = append(out, message{key: "error", label: "错误", body: r.Error})
@@ -534,6 +538,9 @@ func messageSignature(m message) string {
 	if m.activeProcess {
 		b.WriteString("active|")
 	}
+	if m.streaming {
+		b.WriteString("streaming|")
+	}
 	if m.canSteer {
 		b.WriteString("steer|")
 	}
@@ -545,6 +552,10 @@ func messageSignature(m message) string {
 	for _, t := range m.tools {
 		b.WriteByte(',')
 		b.WriteString(t.key)
+		if t.kind == agentrun.KindReasoning {
+			b.WriteByte(':')
+			b.WriteString(t.body)
+		}
 		b.WriteByte(':')
 		b.WriteString(strconv.Itoa(len(t.details)))
 		if t.settled {
@@ -1516,12 +1527,14 @@ func (a *client) messageRow(cx *el.Context, i int) el.Element {
 				}
 				segKey := fmt.Sprintf("%s-seg-%d", m.key, si)
 				doc := a.toolMarkdownDoc("msg-"+segKey, seg.text)
+				doc.SetStreaming(m.streaming && si == len(segs)-1)
 				body.Child(a.renderMarkdownSelectable(cx, segKey, doc, 14))
 			}
 		} else {
 			if m.doc == nil {
 				m.doc = a.document(m.body)
 			}
+			m.doc.SetStreaming(m.streaming)
 			body = el.Div().WFull().Px(2).Child(a.renderMarkdownSelectable(cx, m.key, m.doc, 14))
 		}
 		if i > 0 && a.messages[i-1].label == "我" {

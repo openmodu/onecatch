@@ -1514,6 +1514,10 @@ func (a *Service) RespondUserInput(input UserInputResponseInput) error {
 }
 
 func (a *Service) GetRunDetail(ctx context.Context, runID string) (RunDetail, error) {
+	return a.getRunDetail(ctx, runID, runtimeTranscriptWindow)
+}
+
+func (a *Service) getRunDetail(ctx context.Context, runID string, transcriptLimit int) (RunDetail, error) {
 	// Sample activity before reading state: a run that stops in between then
 	// reports Active with its final state, never inactive with a stale one.
 	active, lastError := a.isActive(runID), a.lastError(runID)
@@ -1570,7 +1574,7 @@ func (a *Service) GetRunDetail(ctx context.Context, runID string) (RunDetail, er
 		detail.RuntimeEvents = append(detail.RuntimeEvents, views...)
 	}
 	detail.RuntimeEventsTotal = len(detail.RuntimeEvents)
-	detail.RuntimeEvents, detail.RuntimeEventsOmittedBefore = windowRuntimeEvents(detail.RuntimeEvents, runtimeTranscriptWindow)
+	detail.RuntimeEvents, detail.RuntimeEventsOmittedBefore = windowRuntimeEvents(detail.RuntimeEvents, transcriptLimit)
 	return detail, nil
 }
 

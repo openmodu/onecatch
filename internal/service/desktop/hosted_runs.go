@@ -139,23 +139,34 @@ func hostedRunView(run domainworkflows.Run, task domaintasks.Task, active bool) 
 	return view
 }
 
-// WatchRun only signals changes. Get still checks workspace access and builds
-// the same mobile-safe transcript as a regular HTTPS read.
-func (h *hostedRuns) WatchRun(id string, changed chan<- struct{}) func() {
+// Only forward normalized prose, never raw provider frames. A slow phone
+// falls back to a fresh page without blocking the engine's publisher.
+func (h *hostedRuns) WatchRun(id string, changed chan<- struct{}, text chan<- agentrun.Event) func() {
 	stopState := h.app.runStates.Watch(id, changed)
 	stopFrames := h.app.runStreams.Subscribe(func(frame runstream.Frame) {
-		if frame.RunID == id {
+		if frame.RunID != id {
+			return
+		}
+		if text != nil && frame.Phase == agentrun.StreamDelta && (frame.Kind == agentrun.KindMessage || frame.Kind == agentrun.KindReasoning) {
 			select {
-			case changed <- struct{}{}:
+			case text <- agentrun.Event{Kind: frame.Kind, StreamID: frame.StepRunID + ":" + frame.StreamID,
+				Phase: frame.Phase, Text: frame.Text, Revision: frame.Revision, At: frame.At}:
+				return
 			default:
 			}
+		}
+		select {
+		case changed <- struct{}{}:
+		default:
 		}
 	})
 	return func() { stopFrames(); stopState() }
 }
 
 func (h *hostedRuns) Get(ctx context.Context, id string, window worker.TranscriptWindow) (worker.SharedRun, error) {
-	detail, err := h.app.GetRunDetail(ctx, id)
+	// The phone applies its window after merging follow-ups and live text.
+	// Fold the transcript once, without first cutting a desktop window.
+	detail, err := h.app.getRunDetail(ctx, id, 0)
 	if err != nil {
 		return worker.SharedRun{}, err
 	}
@@ -184,13 +195,9 @@ func (h *hostedRuns) Get(ctx context.Context, id string, window worker.Transcrip
 			view.Branch = strings.TrimSpace(snap.Branch)
 		}
 	}
-	transcript, err := h.app.GetRunTranscript(ctx, id)
-	if err != nil {
-		return worker.SharedRun{}, err
-	}
 	view.Events = []agentrun.Event{}
 	indexes := map[string]int{}
-	for _, item := range transcript {
+	for _, item := range detail.RuntimeEvents {
 		at, _ := time.Parse(time.RFC3339Nano, item.At)
 		event := agentrun.Event{Kind: agentrun.EventKind(item.Kind), Text: item.Text, Failed: item.Failed, CommandFailure: item.CommandFailure, At: at, Revision: item.Revision,
 			Permission: item.Permission, PermissionDecision: item.PermissionDecision, UserInput: item.UserInput, UserInputResponse: item.UserInputResponse, FileChanges: item.FileChanges}
@@ -388,7 +395,7 @@ func (h *hostedRuns) Start(ctx context.Context, input worker.SharedRunInput) (wo
 				return worker.SharedRun{}, err
 			}
 		}
-		if err := h.checkRunAccess(ctx, runID); err != nil {
+		if err := h.CheckRunAccess(ctx, runID); err != nil {
 			return worker.SharedRun{}, err
 		}
 		if _, err := h.app.SubmitRunMessage(ctx, runID, RunMessageInput{
@@ -570,14 +577,14 @@ func (h *hostedRuns) conversationWorkspace(ctx context.Context, conversationID s
 }
 
 func (h *hostedRuns) RespondUserInput(ctx context.Context, id, requestID string, response agentrun.UserInputResponse) error {
-	if err := h.checkRunAccess(ctx, id); err != nil {
+	if err := h.CheckRunAccess(ctx, id); err != nil {
 		return err
 	}
 	return h.app.RespondUserInput(UserInputResponseInput{RunID: id, RequestID: requestID, Answers: response.Answers, Cancelled: response.Cancelled})
 }
 
 func (h *hostedRuns) RespondPermission(ctx context.Context, id, requestID, decision string) error {
-	if err := h.checkRunAccess(ctx, id); err != nil {
+	if err := h.CheckRunAccess(ctx, id); err != nil {
 		return err
 	}
 	return h.app.RespondPermission(PermissionDecisionInput{RunID: id, RequestID: requestID, Decision: decision})
@@ -606,7 +613,7 @@ func (h *hostedRuns) sendInstruction(ctx context.Context, runID, prompt string, 
 	if prompt == "" && len(images) == 0 {
 		return nil, coded("instruction_empty", "a queued message needs text or an image")
 	}
-	if err := h.checkRunAccess(ctx, runID); err != nil {
+	if err := h.CheckRunAccess(ctx, runID); err != nil {
 		return nil, err
 	}
 	paths, cleanup, err := h.stageUploadedImages(images)
@@ -629,7 +636,7 @@ func (h *hostedRuns) EditQueued(ctx context.Context, runID, instructionID, promp
 	if prompt == "" {
 		return nil, coded("instruction_empty", "a queued message needs text")
 	}
-	if err := h.checkRunAccess(ctx, runID); err != nil {
+	if err := h.CheckRunAccess(ctx, runID); err != nil {
 		return nil, err
 	}
 	if _, err := h.app.EditInstruction(ctx, strings.TrimSpace(runID), strings.TrimSpace(instructionID), prompt); err != nil {
@@ -639,7 +646,7 @@ func (h *hostedRuns) EditQueued(ctx context.Context, runID, instructionID, promp
 }
 
 func (h *hostedRuns) SteerQueued(ctx context.Context, runID, instructionID string) ([]worker.QueuedInstruction, error) {
-	if err := h.checkRunAccess(ctx, runID); err != nil {
+	if err := h.CheckRunAccess(ctx, runID); err != nil {
 		return nil, err
 	}
 	if _, err := h.app.SteerInstruction(ctx, runID, instructionID); err != nil {
@@ -649,7 +656,7 @@ func (h *hostedRuns) SteerQueued(ctx context.Context, runID, instructionID strin
 }
 
 func (h *hostedRuns) Dequeue(ctx context.Context, runID, instructionID string) ([]worker.QueuedInstruction, error) {
-	if err := h.checkRunAccess(ctx, runID); err != nil {
+	if err := h.CheckRunAccess(ctx, runID); err != nil {
 		return nil, err
 	}
 	if err := h.app.RemoveInstruction(ctx, strings.TrimSpace(runID), strings.TrimSpace(instructionID)); err != nil {
@@ -680,7 +687,7 @@ func pendingInstructions(items []domainworkflows.Instruction) []worker.QueuedIns
 }
 
 // Verify the run belongs to a workspace currently shared by this desktop.
-func (h *hostedRuns) checkRunAccess(ctx context.Context, runID string) error {
+func (h *hostedRuns) CheckRunAccess(ctx context.Context, runID string) error {
 	run, err := h.app.store.Repos.Workflows.GetRun(ctx, strings.TrimSpace(runID))
 	if err != nil {
 		return coded("run_not_found", "run was not found")

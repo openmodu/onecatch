@@ -18,6 +18,16 @@ func (s *Service) WatchRun(ctx context.Context, workerID, id string, receive fun
 	if err != nil {
 		return err
 	}
+	// The host owns durable history. Keep live revisions in memory and
+	// checkpoint the latest view on completion, disconnect or navigation.
+	dirty := false
+	defer func() {
+		if dirty {
+			s.mu.Lock()
+			_ = s.persistRunsLocked()
+			s.mu.Unlock()
+		}
+	}()
 	return s.client.WatchSharedRun(ctx, config, id, func(view RunView) {
 		s.mu.Lock()
 		state := s.runs[id]
@@ -27,7 +37,7 @@ func (s *Service) WatchRun(ctx context.Context, workerID, id string, receive fun
 		}
 		view.WorkerID, view.Shared = workerID, true
 		view = mergeTranscriptWindow(state.view, view)
-		s.cacheSharedRunLocked(config, view)
+		dirty = s.cacheSharedRunLocked(config, view) || dirty
 		s.mu.Unlock()
 		receive(view)
 	})
@@ -36,10 +46,12 @@ func (s *Service) WatchRun(ctx context.Context, workerID, id string, receive fun
 func (s *Service) cacheSharedRun(config worker.Config, view RunView) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.cacheSharedRunLocked(config, view)
+	if s.cacheSharedRunLocked(config, view) {
+		_ = s.persistRunsLocked()
+	}
 }
 
-func (s *Service) cacheSharedRunLocked(config worker.Config, view RunView) {
+func (s *Service) cacheSharedRunLocked(config worker.Config, view RunView) bool {
 	view.WorkerID = config.ID
 	view.Shared = true
 	view.UpdatedAt = runActivityTime(view)
@@ -47,9 +59,7 @@ func (s *Service) cacheSharedRunLocked(config worker.Config, view RunView) {
 	s.runs[view.ID] = &runState{config: config, view: copyRunView(view), window: view.EventsOffset, cachedAt: time.Now()}
 	// Persisting rewrites the whole history file. That is nothing on a laptop
 	// and real work on a phone, so a refresh that changed nothing skips it.
-	if previous == nil || !sameCachedRun(previous.view, view) {
-		_ = s.persistRunsLocked()
-	}
+	return previous == nil || !sameCachedRun(previous.view, view)
 }
 
 // RenameConversation and DeleteConversation act on every run of a session at
