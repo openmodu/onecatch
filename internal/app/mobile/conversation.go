@@ -6,14 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"image"
-	"image/color"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/clipperhouse/uax29/v2/graphemes"
-	"github.com/dyike/keel/gio/f32"
 	"github.com/dyike/keel/gio/op/clip"
 	"github.com/dyike/keel/gio/op/paint"
 	"github.com/dyike/keel/ui/core"
@@ -22,15 +20,17 @@ import (
 	"github.com/dyike/keel/ui/markdown"
 	"github.com/dyike/keel/ui/theme"
 	"github.com/openmodu/onecatch/internal/app/keel/assets"
+	"github.com/openmodu/onecatch/internal/app/toolstatus"
 	"github.com/openmodu/onecatch/internal/service/mobile"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
 
 type toolResultEntry struct {
-	key    string
-	text   string
-	at     time.Time
-	failed bool
+	key            string
+	text           string
+	at             time.Time
+	failed         bool
+	commandFailure *agentrun.CommandFailure
 }
 
 type stepChecklistItem struct {
@@ -44,7 +44,9 @@ type message struct {
 	streamID                     string
 	at                           time.Time
 	failed                       bool
+	commandFailure               *agentrun.CommandFailure
 	settled                      bool
+	editPreview                  bool
 	activeProcess                bool
 	queueID                      string
 	canSteer                     bool
@@ -314,13 +316,14 @@ func transcript(r mobile.RunView) []message {
 	last := ""
 	for i, e := range r.Events {
 		m := message{
-			key:         strconv.Itoa(i + r.EventsOffset),
-			kind:        e.Kind,
-			body:        e.Text,
-			streamID:    e.StreamID,
-			at:          e.At,
-			failed:      e.Failed,
-			attachments: e.Attachments,
+			key:            strconv.Itoa(i + r.EventsOffset),
+			kind:           e.Kind,
+			body:           e.Text,
+			streamID:       e.StreamID,
+			at:             e.At,
+			failed:         e.Failed,
+			commandFailure: e.CommandFailure,
+			attachments:    e.Attachments,
 		}
 		switch e.Kind {
 		case "user_message":
@@ -408,7 +411,9 @@ func transcript(r mobile.RunView) []message {
 			continue
 		}
 
-		if strings.TrimSpace(m.body) == "" && len(m.attachments) == 0 {
+		// Even a silent result completes its call. Dropping it here also
+		// shifts all subsequent results in older transcripts without IDs.
+		if e.Kind != agentrun.KindToolResult && strings.TrimSpace(m.body) == "" && len(m.attachments) == 0 {
 			continue
 		}
 
@@ -455,13 +460,17 @@ func transcript(r mobile.RunView) []message {
 			if found && ref.groupIdx < len(out) && ref.toolIdx < len(out[ref.groupIdx].tools) {
 				target := &out[ref.groupIdx].tools[ref.toolIdx]
 				target.details = append(target.details, toolResultEntry{
-					key:    m.key,
-					text:   m.body,
-					at:     m.at,
-					failed: m.failed,
+					key:            m.key,
+					text:           m.body,
+					at:             m.at,
+					failed:         m.failed,
+					commandFailure: m.commandFailure,
 				})
-				target.settled = true
+				target.settled = e.Phase == "" || e.Phase == agentrun.StreamEnd
 				target.failed = target.failed || m.failed
+				continue
+			}
+			if !m.failed && strings.TrimSpace(m.body) == "" {
 				continue
 			}
 		}
@@ -498,7 +507,20 @@ func transcript(r mobile.RunView) []message {
 	}
 	// Strip any process group stubs whose steps were moved to a later group in the same turn.
 	cleaned := out[:0]
-	for _, m := range out {
+	for group, m := range out {
+		// ACP emits both a file preview and a tool result for an edit.
+		// Keep both visible, but count the operation once in this group.
+		for i := range m.tools {
+			change := &m.tools[i]
+			if change.kind != agentrun.KindFileChange {
+				continue
+			}
+			if prefix, id, ok := strings.Cut(change.streamID, "-files-"); ok && id != "" {
+				if ref, found := callsByStream[prefix+"-tool-"+id]; found && ref.groupIdx == group {
+					change.editPreview = !change.failed || m.tools[ref.toolIdx].failed
+				}
+			}
+		}
 		if strings.HasPrefix(m.key, "tools-") && !isProcessGroup(m) {
 			continue
 		}
@@ -836,6 +858,9 @@ func processSummary(m message) mobileProcessSummary {
 	record(m.at)
 	for _, t := range m.tools {
 		record(t.at)
+		if t.kind == agentrun.KindFileChange && t.editPreview {
+			continue
+		}
 		switch t.kind {
 		case agentrun.KindToolUse, agentrun.KindFileChange, agentrun.KindToolResult:
 			s.tools++
@@ -942,31 +967,19 @@ func previewToolLines(text string, expanded bool) (shown string, truncated bool,
 	return shown, truncated, totalLines
 }
 
-func (a *client) beginDocSelection(key string, doc *markdown.Doc, pos f32.Point, hasPress bool) {
-	a.selection.startDoc(key, doc, pos, hasPress)
-}
-
-func (a *client) beginTouchSelection(key, raw string, fg color.NRGBA, sizeSp float32, pos f32.Point, hasPress bool) {
-	a.selection.startAt(key, raw, fg, sizeSp, pos, hasPress)
-}
-
 func (a *client) renderMarkdownSelectable(cx *el.Context, key string, doc *markdown.Doc, blockGap float32) el.Element {
 	// Keep horizontal rules and table borders subtle, matching desktop conversation_markdown.go.
+	// Touch long-press selection, teardrop handles, and floating Copy/Select All
+	// are built directly into Keel's markdown.Doc.
 	p := theme.Current()
 	p.Border = ui.seam
-	docRoot := cx.Themed(p, el.ViewFunc(func(cx *el.Context) el.Element {
+	return cx.Themed(p, el.ViewFunc(func(cx *el.Context) el.Element {
 		r := doc.Render(cx)
 		if col, ok := r.(*el.DivEl); ok && blockGap > 0 {
 			col.Gap(blockGap)
 		}
 		return r
 	}))
-	inner := el.Div().WFull().Decorate(a.longPress(cx, "msg-"+key, func(localPos, rootPos f32.Point) {
-		a.beginDocSelection(key, doc, localPos, true)
-		a.selection.beginLongPressSweep(localPos, rootPos)
-	})).Child(docRoot)
-	wrap := el.Div().WFull().Decorate(a.selection.decorateDoc(cx, key, doc, docRoot)).Child(inner)
-	return wrap
 }
 
 func (a *client) lastNonQueuedIndex() int {
@@ -1277,6 +1290,14 @@ func (a *client) renderProcessToolCard(cx *el.Context, items []message, active, 
 				label = "结果"
 			}
 			detailBox := el.Div().WFull().Gap(10).Px(11).Pt(9).Pb(11).Bg(ui.surface)
+			showFailure := func(cmd *agentrun.CommandFailure, output string) {
+				if reason := toolstatus.Failure(cmd, output); reason != "" {
+					detailBox.Child(el.Text(reason).TextSize(captionSize).Medium().TextColor(ui.danger))
+				}
+			}
+			if t.kind == agentrun.KindToolResult && t.failed {
+				showFailure(t.commandFailure, t.body)
+			}
 			if t.kind == agentrun.KindToolUse && strings.HasSuffix(title, "参数未保存") {
 				detailBox.Child(el.Text("这条记录未保存工具参数").TextSize(captionSize).TextColor(ui.muted))
 			} else {
@@ -1285,6 +1306,9 @@ func (a *client) renderProcessToolCard(cx *el.Context, items []message, active, 
 				}
 			}
 			for ri, res := range t.details {
+				if res.failed {
+					showFailure(res.commandFailure, res.text)
+				}
 				if strings.TrimSpace(res.text) != "" {
 					lang := mobileToolResultLanguage(t, res.text)
 					detailBox.Child(a.renderToolCodeBlock(cx, fmt.Sprintf("%s/res/%d", t.key, ri), toolCodeSection{
@@ -1385,7 +1409,7 @@ func (a *client) renderProcessGroup(cx *el.Context, m *message) el.Element {
 			for i < len(m.tools) && m.tools[i].kind == agentrun.KindReasoning {
 				txt := cleanDisplayText(strings.TrimSpace(m.tools[i].body))
 				if txt != "" {
-					prose.Child(el.Text(txt).TextSize(subSize).LineHeight(1.55).TextColor(ui.muted))
+					prose.Child(el.Text(txt).ID("reasoning-" + m.tools[i].key).Selectable().TextSize(subSize).LineHeight(1.55).TextColor(ui.muted))
 				}
 				i++
 			}
@@ -1400,71 +1424,6 @@ func (a *client) renderProcessGroup(cx *el.Context, m *message) el.Element {
 	}
 	group.Child(timeline)
 	return group
-}
-
-func (a *client) renderFloatingSelectionPill(cx *el.Context) el.Element {
-	if !a.selection.active || a.selection.drag != 0 || a.selection.selectedText() == "" {
-		return nil
-	}
-	pillBtn := func(label string, accent bool, fn func()) el.Element {
-		fg := ui.ink
-		if accent {
-			fg = ui.accentInk
-		}
-		txt := el.Text(label).TextSize(subSize).TextColor(fg)
-		if accent {
-			txt.Bold()
-		} else {
-			txt.Medium()
-		}
-		return row().Name(label).Px(16).H(el.Dp(40)).Rounded(20).Justify(el.Center).
-			Active(func(s *el.Style) { s.Bg(ui.subtle) }).
-			OnClick(fn).
-			Child(txt)
-	}
-	pill := row().Gap(0).Px(4).Rounded(22).Bg(ui.surface).Border(1, ui.seam).Shadow(theme.ElevationMd).Child(
-		pillBtn("复制", true, func() {
-			if sel := a.selection.selectedText(); sel != "" {
-				el.WriteClipboard(sel)
-				a.selection.clear()
-				a.showToast("已复制")
-			}
-		}),
-		el.Div().W(el.Dp(1)).H(el.Dp(18)).Bg(ui.seam),
-		pillBtn("全选", false, func() { a.selection.selectAll() }),
-	)
-
-	// Position directly above the selection (like Android ActionMode.TYPE_FLOATING),
-	// flipping cleanly below if near the top edge and clamping inside viewport bounds.
-	scale := cx.PixelScale()
-	if scale <= 0 {
-		scale = 1
-	}
-	const pillW = float32(138)
-	const pillH = float32(42)
-	viewW, viewH := cx.ViewportSize()
-	if a.selection.viewSize.X > 0 {
-		viewW = float32(a.selection.viewSize.X) / scale
-		viewH = float32(a.selection.viewSize.Y) / scale
-	}
-	topDp := float32(10)
-	leftDp := max(12, (viewW-pillW)*0.5)
-	if a.selection.hasSelRect {
-		r := a.selection.selViewRect
-		cxDp := float32(r.Min.X+r.Max.X) * 0.5 / scale
-		topEdge := float32(r.Min.Y) / scale
-		botEdge := float32(r.Max.Y) / scale
-		leftDp = max(12, min(viewW-pillW-12, cxDp-pillW*0.5))
-		if topEdge-pillH-12 >= 8 {
-			topDp = topEdge - pillH - 12
-		} else if botEdge+34+pillH <= viewH-8 {
-			topDp = botEdge + 34
-		} else {
-			topDp = 10
-		}
-		topDp = max(8, min(max(8, viewH-pillH-8), topDp))
-	}
-	return el.Div().Absolute().Top(topDp).Left(leftDp).Child(pill)
 }
 
 const sentPreviewLines = 6
@@ -1588,16 +1547,6 @@ func (a *client) messageRow(cx *el.Context, i int) el.Element {
 		if i > 0 && a.messages[i-1].label != "我" {
 			wrap.Pt(10)
 		}
-		if a.selection.active && a.selection.key == key {
-			selBubble := el.Div().Px(16).Py(11).Gap(8).
-				RoundedCorners(18, 6, 18, 18).
-				Bg(ui.bubbleBg).Border(1, ui.bubbleBorder).Shadow(theme.ElevationSm)
-			if attGrid != nil {
-				selBubble.Child(attGrid)
-			}
-			selBubble.Child(a.selection.widget(cx))
-			return wrap.Child(selBubble)
-		}
 		bubble := el.Div().Px(16).Py(11).Gap(8).
 			RoundedCorners(18, 6, 18, 18).
 			Bg(ui.bubbleBg).Border(1, ui.bubbleBorder).Shadow(theme.ElevationSm)
@@ -1612,10 +1561,8 @@ func (a *client) messageRow(cx *el.Context, i int) el.Element {
 				shown, maxLines = preview, sentPreviewLines
 			}
 			bubble.Child(
-				el.Div().Decorate(a.longPress(cx, "msg-"+key, func(localPos, rootPos f32.Point) {
-					a.selection.startAtStyled(key, bodyText, ui.bubbleInk, ui.bubbleSelBg, ui.bubbleHandle, bodySize, localPos, true)
-					a.selection.beginLongPressSweep(localPos, rootPos)
-				})).Child(el.Text(shown).MaxLines(maxLines).TextSize(bodySize).TextColor(ui.bubbleInk).LineHeight(1.48)),
+				el.Text(shown).ID("msg-"+key).Selectable().SelectionColors(ui.bubbleSelBg, ui.bubbleHandle).
+					MaxLines(maxLines).TextSize(bodySize).TextColor(ui.bubbleInk).LineHeight(1.48),
 			)
 			if long {
 				bubble.Child(a.sentToggle(cx, key, expanded))
@@ -1628,33 +1575,15 @@ func (a *client) messageRow(cx *el.Context, i int) el.Element {
 		queueID := m.queueID
 		bodyText := cleanDisplayText(m.body)
 		attGrid := a.renderMessageAttachments(cx, m.attachments, false)
-		if a.selection.active && a.selection.key == key {
-			selCard := el.Div().Px(14).Py(11).Rounded(14).Bg(ui.surface).Border(1, ui.seam).Gap(7).Child(
-				row().MinH(el.Dp(24)).Gap(6).Child(
-					assets.Lucide(cx, "clock", 13, ui.muted),
-					el.Text("待发送").TextSize(microSize).Medium().TextColor(ui.muted).Grow(),
-				),
-			)
-			if attGrid != nil {
-				selCard.Child(attGrid)
-			}
-			selCard.Child(a.selection.widget(cx))
-			return el.Div().Pl(36).Items(el.End).Child(selCard)
-		}
-		editBtn := row().Name("编辑待发送消息").Gap(4).Px(7).H(el.Dp(24)).Rounded(8).
-			Bg(ui.subtle).
-			Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
+		editBtn := row().Name("编辑待发送消息").W(el.Dp(26)).H(el.Dp(26)).Rounded(8).Justify(el.Center).
+			Active(func(s *el.Style) { s.Bg(ui.subtle) }).
 			OnClick(func() {
 				if !a.busy && queueID != "" {
 					a.openQueuedEdit(queueID, bodyText)
 				}
 			}).
-			Child(
-				assets.Lucide(cx, "square-pen", 12, ui.accentInk),
-				el.Text("编辑").TextSize(microSize).Medium().TextColor(ui.accentInk),
-			)
+			Child(assets.Lucide(cx, "square-pen", 14, ui.muted))
 		header := row().Gap(6).Child(
-			assets.Lucide(cx, "clock", 13, ui.muted),
 			el.Text("待发送").TextSize(microSize).Medium().TextColor(ui.muted).Grow(),
 		)
 		if m.canSteer && queueID != "" {
@@ -1678,11 +1607,7 @@ func (a *client) messageRow(cx *el.Context, i int) el.Element {
 							a.openQueuedEdit(queueID, bodyText)
 						}
 					}).
-					Decorate(a.longPress(cx, "msg-"+key, func(localPos, rootPos f32.Point) {
-						a.beginTouchSelection(key, bodyText, ui.ink, bodySize, localPos, true)
-						a.selection.beginLongPressSweep(localPos, rootPos)
-					})).
-					Child(el.Text(bodyText).TextSize(bodySize).TextColor(ui.ink).LineHeight(1.45)),
+					Child(el.Text(bodyText).ID("msg-" + key).Selectable().TextSize(bodySize).TextColor(ui.ink).LineHeight(1.45)),
 			)
 		}
 		return el.Div().Pl(36).Items(el.End).Child(qCard)
@@ -1699,7 +1624,7 @@ func (a *client) messageRow(cx *el.Context, i int) el.Element {
 			),
 		)
 		if m.permDesc != "" {
-			approval.Child(el.Text(m.permDesc).TextSize(subSize).TextColor(ui.muted).LineHeight(1.45))
+			approval.Child(el.Text(m.permDesc).ID("perm-desc-" + m.key).Selectable().TextSize(subSize).TextColor(ui.muted).LineHeight(1.45))
 		}
 		if m.permCmd != "" {
 			key := "perm-" + m.key
@@ -1728,28 +1653,18 @@ func (a *client) messageRow(cx *el.Context, i int) el.Element {
 	case "错误":
 		key := m.key
 		errText := cleanDisplayText(m.body)
-		card := el.Div().Rounded(14).Bg(ui.dangerSoft).Border(1, ui.dangerBorder).P(14).Gap(8).Child(
+		return el.Div().Rounded(14).Bg(ui.dangerSoft).Border(1, ui.dangerBorder).P(14).Gap(8).Child(
 			row().Gap(6).Child(
 				assets.Lucide(cx, "triangle-alert", 15, ui.danger),
 				el.Text("运行出错").Bold().TextSize(subSize).TextColor(ui.danger),
 			),
+			el.Text(errText).ID("msg-"+key).Selectable().TextSize(subSize).TextColor(ui.ink).LineHeight(1.45),
 		)
-		if a.selection.active && a.selection.key == key {
-			card.Child(a.selection.widget(cx))
-		} else {
-			card.Child(
-				el.Div().Decorate(a.longPress(cx, "msg-"+key, func(localPos, rootPos f32.Point) {
-					a.beginTouchSelection(key, errText, ui.ink, subSize, localPos, true)
-					a.selection.beginLongPressSweep(localPos, rootPos)
-				})).Child(el.Text(errText).TextSize(subSize).TextColor(ui.ink).LineHeight(1.45)),
-			)
-		}
-		return card
 	}
 
 	return el.Div().Rounded(14).Bg(ui.surface).Border(1, ui.seam).P(14).Gap(6).Child(
 		el.Text(m.label).TextSize(captionSize).TextColor(ui.muted).Bold(),
-		el.Text(cleanDisplayText(m.body)).TextSize(bodySize).TextColor(ui.ink).LineHeight(1.45),
+		el.Text(cleanDisplayText(m.body)).ID("msg-"+m.key).Selectable().TextSize(bodySize).TextColor(ui.ink).LineHeight(1.45),
 	)
 }
 
@@ -1839,27 +1754,22 @@ func (a *client) conversationHeader(cx *el.Context) el.Element {
 	wide := a.usesWorkspaceShell(width)
 
 	// Tablet / iPad: full-width docked 56dp toolbar with crisp bottom hairline,
-	// branch badge, inline session token chip, refresh, and session actions.
+	// quiet metadata, lightweight session status pill, and actions menu.
 	if wide {
 		dw := a.detailPaneWidth(cx)
-		meta := row().Gap(6).Child(
-			el.Div().W(el.Dp(6)).H(el.Dp(6)).NoShrink().Rounded(3).Bg(fg),
-			el.Text(status).Medium().TextSize(microSize).TextColor(fg).NoShrink(),
-			el.Text("· "+agentName(string(a.run.Runtime))+" · "+a.projectName(a.run.WorkspaceID)).
-				MaxLines(1).TextSize(microSize).TextColor(ui.muted),
-		)
+		subText := "· " + agentName(string(a.run.Runtime)) + " · " + a.projectName(a.run.WorkspaceID)
 		branch := strings.TrimSpace(a.run.Branch)
 		if branch == "" && a.run.Worktree != nil {
 			branch = strings.TrimSpace(a.run.Worktree.Branch)
 		}
-		if branch != "" && dw >= 540 {
-			meta.Child(
-				row().Gap(4).Px(6).Py(1).Rounded(5).Bg(ui.subtle).NoShrink().Child(
-					assets.Lucide(cx, "git-branch", 10, ui.accentInk),
-					el.Text(branch).Mono().TextSize(10).TextColor(ui.muted).MaxLines(1).MaxW(el.Dp(160)),
-				),
-			)
+		if branch != "" && dw >= 580 {
+			subText += " · " + branch
 		}
+		meta := row().Gap(5).Child(
+			el.Div().W(el.Dp(6)).H(el.Dp(6)).NoShrink().Rounded(3).Bg(fg),
+			el.Text(status).Medium().TextSize(microSize).TextColor(fg).NoShrink(),
+			el.Text(subText).MaxLines(1).TextSize(microSize).TextColor(ui.muted).Grow().W(el.Dp(0)),
+		)
 		titleCol := el.Div().Grow().W(el.Dp(0)).Gap(2).Justify(el.Center).
 			Px(6).Py(4).Rounded(8).Name("会话详情").
 			Active(func(s *el.Style) { s.Bg(ui.subtle) }).
@@ -1868,14 +1778,11 @@ func (a *client) conversationHeader(cx *el.Context) el.Element {
 				el.Text(title(a.run)).Bold().MaxLines(1).TextSize(taskTitleSize).TextColor(ui.ink),
 				meta,
 			)
-		right := row().Gap(4).NoShrink()
+		right := row().Gap(6).NoShrink()
 		if usage := usageForSession(a.run); !a.stale && !a.confirmStop && usage.total > 0 {
-			right.Child(a.tabletSessionStatusChip(cx, usage, dw < 480))
+			right.Child(a.tabletSessionStatusChip(cx, usage, dw < 520))
 		}
-		right.Child(
-			toolbarSpinButton(cx, "refresh-cw", "刷新会话", a.busy, func() { a.read(false) }),
-			toolbarIconButton(cx, "ellipsis", "会话操作", false, open),
-		)
+		right.Child(toolbarIconButton(cx, "ellipsis", "会话操作", false, open))
 		return tabletDetailHeader(a.sidebarToggleButton(cx), titleCol, right)
 	}
 
@@ -1979,13 +1886,7 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 	usage := usageForSession(a.run)
 	showFloatingUsage := !wide && !a.stale && !a.confirmStop && usage.total > 0
 	a.scroll.LatestButton(!showFloatingUsage)
-	scrollBox := el.Div().WFull().HFull().Decorate(a.dismissSel.decorate(
-		func() bool {
-			return a.selection.active && a.selection.drag == 0 && time.Since(a.selection.startedAt) > 160*time.Millisecond
-		},
-		func() { a.selection.clear() },
-	)).Child(a.scroll.Render(cx))
-	scrollArea := el.Div().Grow().H(el.Dp(0)).Child(scrollBox)
+	scrollArea := el.Div().Grow().H(el.Dp(0)).Child(el.Div().WFull().HFull().Child(a.scroll.Render(cx)))
 	if !wide {
 		if barDiv, ok := bar.(*el.DivEl); ok {
 			scrollArea.Child(barDiv.Absolute().Top(0).Left(0).Right(0))
@@ -1993,12 +1894,6 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 	}
 	if showFloatingUsage {
 		scrollArea.Child(a.sessionStatusBar(cx, usage))
-	}
-	if loupe := a.selection.magnifierOverlay(); loupe != nil {
-		scrollArea.Child(loupe)
-	}
-	if pill := a.renderFloatingSelectionPill(cx); pill != nil {
-		scrollArea.Child(pill)
 	}
 
 	root.Child(scrollArea)
@@ -2045,27 +1940,19 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 	if wide {
 		placeholder = "继续追问、补充要求或粘贴代码…"
 	}
-	input := el.TextArea().
+	input := a.attachPasteReader(el.TextArea().
 		ID(replyID).Name("追加指令").Bind(&a.draft).
 		Placeholder(placeholder).ReadOnly(a.busy).AutoGrow(1, maxGrowLines).
 		TextSize(bodySize).TextColor(ui.ink).
 		MinH(el.Dp(36)).Pl(8).Pr(4).Py(7).
 		Bg(transparent()).Border(0, transparent()).
 		FocusStyle(func(s *el.Style) { s.Bg(transparent()).BorderColor(transparent()) }).
-		WFull().NoShrink()
-	a.attachInputTouch(cx, input, inputTouchConfig{
-		id:         replyID,
-		multiline:  true,
-		readOnly:   a.busy,
-		padLeftDp:  8,
-		padRightDp: 4,
-		padTopDp:   7,
-		fontSizeSp: bodySize,
-	})
+		WFull().NoShrink(), a.busy)
 
 	hasDraft := strings.TrimSpace(a.draft) != "" || len(a.pendingImages) > 0
 
-	// Grounded Tablet Composer Card (unified surface: images + editor + bottom action strip).
+	// Grounded Tablet Composer Card: icon-only actions matching Android's crispness,
+	// quiet plain model label, and a circular send/stop button.
 	if wide {
 		dock := el.Div().NoShrink().Bg(ui.canvas).Px(padX).Pt(8).Pb(16)
 		imgStripSlot := el.Div().Px(4).Pt(2).Hidden(len(a.pendingImages) == 0)
@@ -2073,47 +1960,34 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 			imgStripSlot.Child(strip)
 		}
 
-		attachIconColor := ui.muted
-		attachBg := ui.subtle
-		attachText := "图片"
+		attachBtn := row().Name("添加图片").W(el.Dp(34)).H(el.Dp(34)).Rounded(17).NoShrink().Justify(el.Center).
+			Active(func(s *el.Style) { s.Bg(ui.subtle) }).
+			Child(assets.Lucide(cx, "paperclip", 17, ui.muted))
 		if len(a.pendingImages) > 0 {
-			attachIconColor = ui.accentInk
-			attachBg = ui.accentSoft
-			attachText = fmt.Sprintf("图片 %d/%d", len(a.pendingImages), maxPendingImages)
+			attachBtn = row().Name("添加图片").Gap(4).H(el.Dp(34)).Px(10).Rounded(17).NoShrink().Justify(el.Center).
+				Bg(ui.accentSoft).
+				Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
+				Child(
+					assets.Lucide(cx, "paperclip", 16, ui.accentInk),
+					el.Text(fmt.Sprintf("%d", len(a.pendingImages))).TextSize(microSize).Bold().TextColor(ui.accentInk),
+				)
 		}
-		attachBtn := row().Name("添加图片").Gap(5).H(el.Dp(32)).Px(10).Rounded(9).NoShrink().
-			Bg(attachBg).
-			Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
-			Child(
-				assets.Lucide(cx, "paperclip", 14, attachIconColor),
-				el.Text(attachText).TextSize(captionSize).Medium().TextColor(attachIconColor),
-			)
 		a.attachReliableTap(cx, "attach-"+a.run.ID, attachBtn, a.busy, a.pickImages)
 
 		accessIcon, accessColor, accessBg := sandboxVisual(a.run.Sandbox)
-		accessBtn := row().Name("会话权限").Gap(5).H(el.Dp(32)).Px(10).Rounded(9).NoShrink().
+		accessBtn := el.Div().Name("会话权限").W(el.Dp(34)).H(el.Dp(34)).Rounded(17).NoShrink().Center().
 			Bg(accessBg).
-			Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
-			Child(
-				assets.Lucide(cx, accessIcon, 14, accessColor),
-				el.Text(runSandboxLabel(a.run.Sandbox)).TextSize(captionSize).Medium().TextColor(accessColor),
-			)
+			Active(func(s *el.Style) { s.Bg(ui.subtle) }).
+			Child(assets.Lucide(cx, accessIcon, 17, accessColor))
 		a.attachReliableTap(cx, "access-"+a.run.ID, accessBtn, a.busy, func() { a.openRunAccess(a.run) })
 
-		modelTag := row().Gap(5).Px(8).H(el.Dp(28)).Rounded(8).Bg(ui.canvas).Child(
-			assets.Lucide(cx, "sparkles", 12, ui.faint),
-			el.Text(a.replyHint()).TextSize(microSize).TextColor(ui.muted).MaxLines(1),
-		)
+		modelHint := el.Text(a.replyHint()).TextSize(captionSize).TextColor(ui.faint).MaxLines(1).Pl(4)
 
-		var action *el.DivEl
+		action := el.Div().W(el.Dp(36)).H(el.Dp(36)).NoShrink().Rounded(18).Center()
 		if a.run.Status == "running" && !hasDraft {
-			action = row().Name("中断").Gap(6).H(el.Dp(34)).Px(14).Rounded(10).NoShrink().
-				Bg(ui.dangerSoft).Border(1, ui.dangerBorder).
+			action.Name("中断").Bg(ui.dangerSoft).
 				Active(func(s *el.Style) { s.Bg(ui.dangerBorder) }).
-				Child(
-					el.Div().W(el.Dp(10)).H(el.Dp(10)).Rounded(2).Bg(ui.danger),
-					el.Text("中断").TextSize(captionSize).Bold().TextColor(ui.danger),
-				)
+				Child(el.Div().W(el.Dp(11)).H(el.Dp(11)).Rounded(3).Bg(ui.danger))
 			a.attachReliableTap(cx, "stop-"+a.run.ID, action, a.busy, func() { a.confirmStop = true })
 		} else {
 			enabled := hasDraft && !a.busy
@@ -2121,21 +1995,17 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 			if !enabled {
 				sendBg, sendFg = ui.subtle, ui.faint
 			}
-			action = row().Name(sendLabel).Gap(5).H(el.Dp(34)).Px(14).Rounded(10).NoShrink().
-				Bg(sendBg).
+			action.Name(sendLabel).Bg(sendBg).
 				Active(func(s *el.Style) { s.Bg(ui.accentHover) }).
-				Child(
-					assets.Lucide(cx, "arrow-up", 15, sendFg),
-					el.Text(sendLabel).TextSize(captionSize).Bold().TextColor(sendFg),
-				)
+				Child(assets.Lucide(cx, "arrow-up", 18, sendFg))
 			a.attachTap(cx, "send-"+a.run.ID, action, !enabled, a.send, replyID)
 		}
 
-		composerCard := el.Div().Rounded(16).Bg(ui.surface).Border(1, ui.border).Shadow(theme.ElevationSm).
-			Px(12).Pt(8).Pb(10).Gap(6).Child(
+		composerCard := el.Div().Rounded(18).Bg(ui.surface).Border(1, ui.seam).
+			Px(12).Pt(8).Pb(8).Gap(4).Child(
 			imgStripSlot,
 			el.Div().Row().WFull().Child(a.replyGrowth.wrap(cx, replyID, input)),
-			row().Gap(8).Pt(2).Child(attachBtn, accessBtn, modelTag, el.Div().Grow(), action),
+			row().Gap(4).Pt(2).Child(attachBtn, accessBtn, modelHint, el.Div().Grow(), action),
 		)
 		dock.Child(composerCard)
 		root.Child(dock)

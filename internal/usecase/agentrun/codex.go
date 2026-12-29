@@ -1314,13 +1314,13 @@ func (s *codexAppState) handleItemCompleted(item codexAppItem, line string, at t
 		if item.AggregatedOutput != nil {
 			output = *item.AggregatedOutput
 		}
-		failed := item.Status == "failed" || item.Status == "declined" || (item.ExitCode != nil && *item.ExitCode != 0)
+		result := commandResult(item.Status, item.ExitCode, output)
+		result.StreamID, result.Raw, result.At = codexToolID(item.ID), line, at
 		if s.toolOpen[item.ID] {
-			sink(Event{Kind: KindToolResult, StreamID: codexStreamID("tool-output", item.ID), Phase: StreamEnd, Text: output, Failed: failed, Raw: line, At: at})
+			result.Phase = StreamEnd
 			delete(s.toolOpen, item.ID)
-		} else {
-			sink(Event{Kind: KindToolResult, StreamID: codexToolID(item.ID), Text: output, Failed: failed, Raw: line, At: at})
 		}
+		sink(result)
 	case "fileChange":
 		changes := appServerFileChanges(item.Changes)
 		sink(Event{Kind: KindFileChange, Text: FileChangePaths(changes), FileChanges: changes, Failed: item.Status == "failed", Raw: line, At: at})

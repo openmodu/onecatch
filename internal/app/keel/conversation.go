@@ -22,6 +22,7 @@ import (
 	"github.com/dyike/keel/ui/markdown"
 	"github.com/dyike/keel/ui/theme"
 	uiassets "github.com/openmodu/onecatch/internal/app/keel/assets"
+	"github.com/openmodu/onecatch/internal/app/toolstatus"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 	"golang.org/x/image/math/fixed"
 )
@@ -733,6 +734,16 @@ func (a *app) processItem(cx *el.Context, e *entry, running, stalled bool) el.El
 			label = "结果"
 		}
 		content := el.Div().Gap(12).Pt(11).Pr(12).Pb(13).Pl(40)
+		showFailure := func(result *entry) {
+			if result.failed {
+				if reason := toolstatus.Failure(result.commandFailure, result.text); reason != "" {
+					content.Child(el.Text(reason).TextSize(12).Medium().TextColor(theme.Danger))
+				}
+			}
+		}
+		if e.kind == agentrun.KindToolResult {
+			showFailure(e)
+		}
 		if e.kind == agentrun.KindToolUse && strings.HasSuffix(title, "参数未保存") {
 			content.Child(el.Text("这条记录未保存工具参数").TextSize(12).TextColor(muted))
 		} else {
@@ -741,6 +752,7 @@ func (a *app) processItem(cx *el.Context, e *entry, running, stalled bool) el.El
 			}
 		}
 		for i, detail := range e.details {
+			showFailure(detail)
 			if strings.TrimSpace(detail.text) != "" {
 				content.Child(a.toolCodeSection(cx, toolCodeContent{"结果", a.toolResultLanguage(e, detail), detail.text}, fmt.Sprintf("%s/result/%d", e.key, i)))
 			}

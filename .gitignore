@@ -1,6 +1,3 @@
-/design/prototype/node_modules/
-/design/prototype/dist/
-/design/prototype/.npm-cache/
 /bin/
 /.task/
 /cmd/app/*.syso
@@ -9,7 +6,6 @@
 .modu_code/
 /.secrets/
 /dist/
-/cmd/keel/*.syso
 /keel
 /app
 /internal/platform/buildinfo/zz_release_generated.go

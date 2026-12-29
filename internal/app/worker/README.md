@@ -7,7 +7,9 @@ Workflow 节点，在目标机器调用 Codex、Claude Code 或 Modu Code，并�
 桌面统一程序可直接执行 `onecatch worker --help`。无桌面依赖的版本从仓库根目录构建：
 
 ```bash
-go tool wails3 task build:headless
+task build:headless
+# 或直接使用 Go 构建：
+# go build -tags onecatch_headless,onecatch_worker -trimpath -ldflags='-s -w' -o bin/headless/onecatch ./cmd/app
 ./bin/headless/onecatch worker --help
 ```
 

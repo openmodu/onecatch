@@ -181,6 +181,25 @@ const (
 	StreamEnd      StreamPhase = "end"
 )
 
+// CommandFailure preserves the runtime's explanation separately from the
+// literal command output, which may be empty even for a failed command.
+type CommandFailure struct {
+	ExitCode int  `json:"exitCode,omitempty"`
+	Declined bool `json:"declined,omitempty"`
+}
+
+func commandResult(status string, exitCode *int, output string) Event {
+	result := Event{Kind: KindToolResult, Text: output}
+	if status == "failed" || status == "declined" || (exitCode != nil && *exitCode != 0) {
+		result.Failed = true
+		result.CommandFailure = &CommandFailure{Declined: status == "declined"}
+		if exitCode != nil {
+			result.CommandFailure.ExitCode = *exitCode
+		}
+	}
+	return result
+}
+
 // Event is a single normalized step emitted while an agent runs. Raw preserves
 // the original JSON line so nothing is lost, while Kind/Text give callers a
 // runtime-agnostic view suitable for display and persistence.
@@ -209,7 +228,8 @@ type Event struct {
 	// Failed reports that this individual event is an error: a tool that
 	// returned an error, not a run that ended badly. A step can fail while most
 	// of its tool calls succeeded, so callers must not infer one from the other.
-	Failed bool `json:"failed,omitempty"`
+	Failed         bool            `json:"failed,omitempty"`
+	CommandFailure *CommandFailure `json:"commandFailure,omitempty"`
 	// Context is the context-window occupancy observed at this step, attached
 	// to KindUsage beside Usage. It is a separate field precisely because it
 	// is not a subset of Usage — see [ContextUsage].

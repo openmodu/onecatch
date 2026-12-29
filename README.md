@@ -59,7 +59,7 @@ See [harness integrations](docs/harness-integrations.md) and [data compatibility
 
 ## Keel mobile preview
 
-Build the ARM64 Android development APK with `sh build/keel/android.sh` (Android SDK, NDK, JDK and patch required). This script applies the Android backspace fix to a temporary copy of Keel during the build. For the iOS simulator, use `go tool keel build -target ios` on macOS with Xcode. The mobile UI currently uses Chinese.
+Build the ARM64 Android development APK with `go tool keel build -target android -arch arm64` (Android SDK, NDK and JDK required). For the iOS simulator, use `go tool keel build -target ios` on macOS with Xcode. The mobile UI currently uses Chinese.
 
 On a trusted LAN, enable **Settings → Connect from your phone** on the desktop and generate a pairing code. Find the computer on the phone or enter its HTTPS address, verify the address and enter the code. The phone stores credentials, a certificate fingerprint and cached history. The host must stay online to run tasks. While a running conversation is open, the desktop app or `onecatch serve` pushes updates over a secure WebSocket (WSS) on the same port. The phone falls back to HTTPS polling if the stream drops or the host is older. Messages, approvals and answers use HTTPS. Choose an option or type an answer for each question in the conversation card, then submit. Handle secret inputs on the computer.
 

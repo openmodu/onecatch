@@ -185,6 +185,7 @@ type RuntimeEventView struct {
 	Streaming          bool                        `json:"streaming,omitempty"`
 	Text               string                      `json:"text,omitempty"`
 	Failed             bool                        `json:"failed,omitempty"`
+	CommandFailure     *agentrun.CommandFailure    `json:"commandFailure,omitempty"`
 	Permission         *agentrun.PermissionRequest `json:"permission,omitempty"`
 	PermissionDecision string                      `json:"permissionDecision,omitempty"`
 	UserInput          *agentrun.UserInputRequest  `json:"userInput,omitempty"`
@@ -1767,7 +1768,7 @@ func foldRuntimeEventViewsForRuntime(stepRunID string, items []domainworkflows.R
 		if !event.At.IsZero() {
 			at = event.At
 		}
-		view := RuntimeEventView{StepRunID: stepRunID, Seq: item.Seq, Kind: string(event.Kind), StreamID: event.StreamID, Revision: event.Revision, Text: event.Text, Failed: event.Failed, Permission: event.Permission, PermissionDecision: event.PermissionDecision, UserInput: event.UserInput, UserInputResponse: event.UserInputResponse, FileChanges: event.FileChanges, At: at.Format(time.RFC3339Nano)}
+		view := RuntimeEventView{StepRunID: stepRunID, Seq: item.Seq, Kind: string(event.Kind), StreamID: event.StreamID, Revision: event.Revision, Text: event.Text, Failed: event.Failed, CommandFailure: event.CommandFailure, Permission: event.Permission, PermissionDecision: event.PermissionDecision, UserInput: event.UserInput, UserInputResponse: event.UserInputResponse, FileChanges: event.FileChanges, At: at.Format(time.RFC3339Nano)}
 		if event.Kind == agentrun.KindQueueStatus {
 			view.QueueUpdatedAt = view.At
 			if queueIndex >= 0 {
@@ -1815,6 +1816,7 @@ func foldRuntimeEventViewsForRuntime(stepRunID string, items []domainworkflows.R
 		current.Revision = event.Revision
 		current.Streaming = event.Phase != agentrun.StreamEnd
 		current.Failed = current.Failed || event.Failed
+		current.CommandFailure = event.CommandFailure
 		current.At = view.At
 		views[index] = current
 	}

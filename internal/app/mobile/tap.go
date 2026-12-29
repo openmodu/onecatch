@@ -23,6 +23,11 @@ type reliableTapState struct {
 	focused     bool
 }
 
+func dist2(a, b f32.Point) float32 {
+	dx, dy := a.X-b.X, a.Y-b.Y
+	return dx*dx + dy*dy
+}
+
 // attachReliableTap makes a button survive Android IME dismissal mid-tap.
 // When a focused editor loses focus on pointer.Press, the soft keyboard begins
 // closing and can shift a bottom submit button downward by 300+ dp before

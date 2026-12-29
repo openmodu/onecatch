@@ -629,7 +629,6 @@ func (a *client) openImagePreview(title string, view paint.ImageOp) {
 	if view.Size().X == 0 {
 		return
 	}
-	a.selection.clear()
 	a.imagePreview = imagePreviewState{
 		open:    true,
 		title:   cmp.Or(strings.TrimSpace(title), "图片预览"),

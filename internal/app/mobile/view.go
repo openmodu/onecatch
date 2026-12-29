@@ -74,11 +74,19 @@ func softButton(cx *el.Context, iconName, label string, fn func()) *el.DivEl {
 		Bg(ui.accentSoft).Border(1, ui.accentBorder).
 		Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
 		OnClick(fn)
-	if iconName != "" {
-		b.Child(assets.Lucide(cx, iconName, 16, ui.accentInk))
+	if iconName != "" && iconName == "loader-circle" {
+		b.Child(syncIcon(cx, iconName, true))
 	}
 	b.Child(el.Text(label).TextColor(ui.accentInk).Bold().TextSize(subSize))
 	return b
+}
+
+func modalCloseButton(cx *el.Context, fn func()) el.Element {
+	return row().W(el.Dp(32)).H(el.Dp(32)).NoShrink().Rounded(16).Justify(el.Center).
+		Name("关闭").
+		Active(func(s *el.Style) { s.Bg(ui.subtle) }).
+		OnClick(fn).
+		Child(assets.Lucide(cx, "x", 17, ui.muted))
 }
 
 func dangerButton(label string, fn func()) *el.DivEl {
@@ -132,6 +140,15 @@ func syncIcon(cx *el.Context, name string, spinning bool) el.Element {
 	}).Child(assets.Lucide(cx, name, 17, iconClr))
 }
 
+func (a *client) attachPasteReader(inp *el.InputEl, readOnly bool) *el.InputEl {
+	if inp != nil && !readOnly {
+		if reader := platformClipboardReader(a.win); reader != nil {
+			inp.PasteReader(reader)
+		}
+	}
+	return inp
+}
+
 func (a *client) styledInput(cx *el.Context, id, name, placeholder string, bind *string, readOnly bool) *el.InputEl {
 	return a.styledInputSize(cx, id, name, placeholder, bind, readOnly, bodySize)
 }
@@ -142,15 +159,7 @@ func (a *client) styledInputSize(cx *el.Context, id, name, placeholder string, b
 		TextSize(size).TextColor(ui.ink).
 		H(el.Dp(48)).Px(14).Rounded(12).Bg(ui.canvas).Border(1, ui.border).
 		FocusStyle(func(s *el.Style) { s.BorderColor(ui.accent).Bg(ui.surface) })
-	return a.attachInputTouch(cx, inp, inputTouchConfig{
-		id:         id,
-		multiline:  false,
-		readOnly:   readOnly,
-		padLeftDp:  14,
-		padRightDp: 14,
-		padTopDp:   12,
-		fontSizeSp: size,
-	})
+	return a.attachPasteReader(inp, readOnly)
 }
 
 func (a *client) errorBanner(cx *el.Context) el.Element {
@@ -223,16 +232,6 @@ func (a *client) Render(cx *el.Context) el.Element {
 			root.Child(ov)
 		}
 	}
-	if a.inputScrub.active {
-		if ov := a.renderInputScrubOverlay(cx); ov != nil {
-			root.Child(ov)
-		}
-	}
-	if a.inputMenu.open {
-		if ov := a.renderInputMenuOverlay(cx); ov != nil {
-			root.Child(ov)
-		}
-	}
 	if a.toast != "" {
 		root.Child(
 			el.Div().Absolute().Left(0).Right(0).Bottom(84).Items(el.Center).Child(
@@ -254,7 +253,12 @@ func (a *client) renderRunMenu(cx *el.Context) el.Element {
 	r := a.runMenu.run
 	switch a.runMenu.mode {
 	case runMenuStatus:
-		sheet.Child(a.sessionStatusDetails(), secondaryButton("关闭", a.closeRunMenu))
+		vw, _ := a.usableSize(cx)
+		if sidebarWidth(vw) > 0 {
+			sheet.Child(a.sessionStatusDetails(cx, a.closeRunMenu))
+		} else {
+			sheet.Child(a.sessionStatusDetails(cx, nil), secondaryButton("关闭", a.closeRunMenu))
+		}
 	case runMenuActions:
 		subParts := []string{a.projectName(r.WorkspaceID), agentName(string(r.Runtime))}
 		if m := strings.TrimSpace(r.Model); m != "" {
@@ -406,14 +410,11 @@ func (a *client) renderRunMenu(cx *el.Context) el.Element {
 
 func (a *client) renderQueuedEditSheet(cx *el.Context) el.Element {
 	ready := strings.TrimSpace(a.queuedEdit.draft) != "" && !a.busy
-	removeBtn := row().Name("撤回消息").Gap(5).MinH(el.Dp(44)).Px(12).Rounded(12).Justify(el.Center).
+	removeBtn := row().Name("撤回消息").W(el.Dp(44)).H(el.Dp(44)).NoShrink().Rounded(12).Justify(el.Center).
 		Bg(ui.dangerSoft).Border(1, ui.dangerBorder).
 		Active(func(s *el.Style) { s.Bg(ui.dangerBorder) }).
 		OnClick(a.removeQueuedEdit).
-		Child(
-			assets.Lucide(cx, "trash-2", 15, ui.danger),
-			el.Text("撤回").TextSize(subSize).Medium().TextColor(ui.danger),
-		)
+		Child(assets.Lucide(cx, "trash-2", 17, ui.danger))
 
 	_, vh := cx.ViewportSize()
 	compactH := vh > 0 && vh < 520
@@ -425,25 +426,15 @@ func (a *client) renderQueuedEditSheet(cx *el.Context) el.Element {
 	saveQueuedBtn := primaryButton("保存修改", nil, !ready).MinH(el.Dp(44)).Grow().W(el.Dp(0))
 	a.attachReliableTap(cx, "queued-save", saveQueuedBtn, !ready, a.saveQueuedEdit)
 	queuedID := "edit-queued-" + a.queuedEdit.id
-	queuedArea := el.TextArea().
+	queuedArea := a.attachPasteReader(el.TextArea().
 		ID(queuedID).Name("待发送消息内容").
 		Bind(&a.queuedEdit.draft).ReadOnly(a.busy).
 		Placeholder("输入要发送给 Agent 的追加指令…").
 		TextSize(bodySize).TextColor(ui.ink).
 		H(el.Dp(textAreaH)).P(12).Rounded(12).Bg(ui.canvas).Border(1, ui.border).
-		FocusStyle(func(s *el.Style) { s.BorderColor(ui.accent).Bg(ui.surface) })
-	a.attachInputTouch(cx, queuedArea, inputTouchConfig{
-		id:         queuedID,
-		multiline:  true,
-		readOnly:   a.busy,
-		padLeftDp:  12,
-		padRightDp: 12,
-		padTopDp:   12,
-		fontSizeSp: bodySize,
-	})
+		FocusStyle(func(s *el.Style) { s.BorderColor(ui.accent).Bg(ui.surface) }), a.busy)
 	sheet := el.Div().Px(18).Pb(16).Gap(12).Child(
 		row().Gap(8).Child(
-			assets.Lucide(cx, "clock", 17, ui.accentInk),
 			el.Text("编辑待发送消息").Bold().TextSize(navTitleSize).TextColor(ui.ink).Grow(),
 		),
 		queuedArea,
@@ -704,20 +695,24 @@ func title(r mobile.RunView) string {
 	return strings.TrimSpace(cmp.Or(r.Title, r.Prompt, "未命名任务"))
 }
 
-func statusMeta(s string) (label string, fg, bg color.NRGBA) {
+func statusMeta(s string) (label string, fg color.NRGBA, glyph string) {
 	switch s {
 	case "running":
-		return "运行中", ui.accentInk, ui.accentSoft
-	case "succeeded":
-		return "已完成", ui.success, ui.successSoft
+		return "运行中", ui.accentInk, "session-running"
+	case "succeeded", "completed":
+		return "已完成", ui.success, "session-done"
 	case "failed":
-		return "失败", ui.danger, ui.dangerSoft
+		return "失败", ui.danger, "session-failed"
 	case "cancelled", "interrupted":
-		return "已中断", ui.muted, ui.subtle
+		return "已中断", ui.muted, "session-stopped"
 	case "paused":
-		return "已暂停", ui.warning, ui.warningSoft
+		return "已暂停", ui.warning, "session-paused"
+	case "queued", "pending":
+		return "排队中", ui.muted, "clock"
+	case "ready":
+		return "待运行", ui.muted, "clock"
 	}
-	return s, ui.muted, ui.subtle
+	return cmp.Or(s, "未知状态"), ui.muted, "ellipsis"
 }
 
 func sessionLocation(r mobile.RunView) (string, string) {
@@ -747,7 +742,7 @@ func (a *client) inboxRow(cx *el.Context, r mobile.RunView, now time.Time) el.El
 		r.Status = a.run.Status
 		r.UpdatedAt = runActivity(a.run)
 	}
-	status, fg, _ := statusMeta(r.Status)
+	status, fg, glyph := statusMeta(r.Status)
 	width := inboxWidth(cx)
 	windowW, _ := a.usableSize(cx)
 	wide := a.usesWorkspaceShell(windowW)
@@ -763,41 +758,45 @@ func (a *client) inboxRow(cx *el.Context, r mobile.RunView, now time.Time) el.El
 	}
 	label := strings.Join([]string{title(r), agentName(string(r.Runtime)), category, location, status}, " · ")
 
-	// Tablet / iPad persistent sidebar row: consistent across all workspace pages,
-	// crisp active state, and always-accessible session actions menu.
+	// Align the mark and status with the two lines of text. The row's
+	// accessible name retains the full state even when only the glyph is shown.
+	box, mark, size, bg := float32(28), float32(17), float32(16), ui.subtle
 	if wide {
-		badgeBg := ui.surface
-		if selected {
-			badgeBg = ui.accentSoft
+		box, mark, size = 24, 16, 14
+		if !selected {
+			bg = ui.surface
 		}
-		agentBox := el.Div().Size(el.Dp(28)).NoShrink().Rounded(8).Bg(badgeBg).Center().Child(runtimeMark(cx, string(r.Runtime), 16))
-		meta := row().Gap(6).Child(
-			row().Gap(4).NoShrink().Child(el.Div().Size(el.Dp(5)).Rounded(3).Bg(fg), el.Text(status).TextSize(microSize).TextColor(fg)),
-			el.Text("·").TextSize(microSize).TextColor(ui.faint),
-			row().Gap(3).NoShrink().Child(assets.Lucide(cx, icon, 11, locationColor), el.Text(location).TextSize(microSize).TextColor(locationColor)),
+	}
+	agent := el.Div().W(el.Dp(box+2)).NoShrink().Items(el.Center).Gap(2).Child(
+		el.Div().Size(el.Dp(box)).NoShrink().Rounded(8).Bg(bg).Center().Child(runtimeMark(cx, string(r.Runtime), mark)),
+		el.Div().Size(el.Dp(size)).NoShrink().Role("status").Name(status).Center().Child(assets.Lucide(cx, glyph, size, fg)),
+	)
+
+	if wide {
+		meta := row().Gap(5).Child(
+			el.Text(location).TextSize(microSize).TextColor(locationColor).MaxLines(1),
 		)
-		if width >= 285 {
+		if stamp != "" {
 			meta.Child(
-				el.Text("·").TextSize(microSize).TextColor(ui.faint),
-				el.Text(category).TextSize(microSize).TextColor(ui.faint).MaxLines(1),
+				el.Text("·").TextSize(microSize).TextColor(ui.faint).NoShrink(),
+				el.Text(stamp).TextSize(microSize).TextColor(ui.faint).NoShrink(),
 			)
 		}
-		titleRow := row().Gap(6).Child(
-			el.Text(title(r)).Medium().MaxLines(1).TextSize(subSize+1).TextColor(ui.ink).Grow().W(el.Dp(0)),
-			el.Text(stamp).TextSize(microSize).TextColor(ui.faint).NoShrink(),
-		)
 		main := row().Grow().W(el.Dp(0)).Gap(9).Name(label).OnClick(func() { a.selectSession(r) }).Child(
-			agentBox,
-			el.Div().Grow().W(el.Dp(0)).Gap(4).Child(titleRow, meta),
+			agent,
+			el.Div().Grow().W(el.Dp(0)).Gap(3).Child(
+				el.Text(title(r)).Medium().MaxLines(1).TextSize(subSize+1).TextColor(ui.ink),
+				meta,
+			),
 		)
 		more := row().Name("更多操作 " + title(r)).W(el.Dp(26)).H(el.Dp(32)).NoShrink().Rounded(7).Justify(el.Center).
 			Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
 			OnClick(func() { a.openRunMenu(r, false) }).
-			Child(assets.Lucide(cx, "ellipsis", 15, ui.muted))
-		item := row().Gap(4).MinH(el.Dp(56)).Pl(10).Pr(6).Py(8).Rounded(10).
+			Child(assets.Lucide(cx, "ellipsis", 14, ui.faint))
+		item := row().Gap(2).MinH(el.Dp(54)).Pl(10).Pr(4).Py(7).Rounded(10).
 			Active(func(s *el.Style) { s.Bg(ui.subtleHover) })
 		if selected {
-			item.Bg(ui.surface).Border(1, ui.accentBorder)
+			item.Bg(ui.surface).Border(1, ui.seam)
 		}
 		return item.Child(main, more)
 	}
@@ -810,10 +809,9 @@ func (a *client) inboxRow(cx *el.Context, r mobile.RunView, now time.Time) el.El
 		el.Div().Px(5).Py(1).Rounded(4).Bg(ui.subtle).NoShrink().Child(
 			el.Text(category).Medium().TextSize(microSize).TextColor(ui.muted)),
 		row().Gap(4).NoShrink().Child(assets.Lucide(cx, icon, 12, locationColor), el.Text(location).TextSize(microSize).TextColor(locationColor)),
-		row().Gap(4).NoShrink().Child(el.Div().Size(el.Dp(5)).Rounded(3).Bg(fg), el.Text(status).TextSize(microSize).TextColor(fg)),
 	)
 	main := row().Grow().W(el.Dp(0)).Gap(10).Name(label).OnClick(func() { a.selectSession(r) }).Child(
-		agentIconBadge(cx, string(r.Runtime), 30, 17),
+		agent,
 		el.Div().Grow().W(el.Dp(0)).Gap(5).Child(
 			el.Text(title(r)).Medium().MaxLines(1).TextSize(taskTitleSize).TextColor(ui.ink),
 			meta,
@@ -822,7 +820,7 @@ func (a *client) inboxRow(cx *el.Context, r mobile.RunView, now time.Time) el.El
 	more := el.Div().Name("更多操作 "+title(r)).NoShrink().Items(el.End).Gap(3).MinW(el.Dp(36)).MinH(el.Dp(44)).Justify(el.Center).Rounded(8).
 		Active(func(s *el.Style) { s.Bg(ui.subtle) }).OnClick(func() { a.openRunMenu(r, false) }).
 		Child(assets.Lucide(cx, "ellipsis", 17, ui.muted), el.Text(stamp).TextSize(microSize).TextColor(ui.faint))
-	item := row().Gap(6).Px(12).Py(9).Active(func(s *el.Style) { s.Bg(ui.subtle) })
+	item := row().Gap(6).Px(12).Py(8).Active(func(s *el.Style) { s.Bg(ui.subtle) })
 	return item.Child(main, more)
 }
 
@@ -1100,7 +1098,7 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 		if !wide {
 			section.Gap(8)
 		}
-		header := row().Name(action+" "+g.name).Gap(6).Px(6).Py(4).Rounded(8).
+		header := row().Name(action+" "+g.name).Gap(5).Px(6).Py(4).Rounded(8).
 			Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
 			OnClick(func() {
 				if a.collapsedProjects == nil {
@@ -1112,11 +1110,8 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 			}).
 			Child(
 				assets.Lucide(cx, chevron, 13, ui.faint),
-				assets.Lucide(cx, "folder", 14, ui.muted),
-				el.Text(g.name).TextSize(subSize).Bold().TextColor(ui.ink).MaxLines(1).Grow().W(el.Dp(0)),
-				el.Div().Px(6).Py(1).Rounded(7).Bg(ui.canvas).NoShrink().Child(
-					el.Text(fmt.Sprintf("%d", len(g.runs))).TextSize(microSize).Medium().TextColor(ui.muted),
-				),
+				el.Text(g.name).TextSize(captionSize+1).Bold().TextColor(ui.muted).MaxLines(1).Grow().W(el.Dp(0)),
+				el.Text(fmt.Sprintf("%d", len(g.runs))).TextSize(microSize).Medium().TextColor(ui.faint).NoShrink(),
 			)
 		if !wide {
 			header = row().Name(action+" "+g.name).Gap(7).Px(4).Py(4).Rounded(10).
@@ -1196,16 +1191,13 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 	contentWrap.Child(a.inboxPull.indicator(cx, busy, a.problem != ""), list)
 
 	if projects := a.orderedProjects(); len(projects) > 0 && !wide {
-		fab := row().Name("新建任务").Gap(7).H(el.Dp(50)).Px(20).Rounded(25).
+		fab := row().Name("新建任务").W(el.Dp(54)).H(el.Dp(54)).Rounded(27).Justify(el.Center).
 			Bg(ui.accent).Shadow(theme.ElevationMd).
 			Active(func(s *el.Style) { s.Bg(ui.accentHover) }).
 			OnClick(func() {
 				a.openCompose(projects[0].ID)
 			}).
-			Child(
-				assets.Lucide(cx, "plus", 18, ui.onAccent),
-				el.Text("新建任务").TextColor(ui.onAccent).Bold().TextSize(bodySize),
-			)
+			Child(assets.Lucide(cx, "plus", 22, ui.onAccent))
 		contentWrap.Child(el.Div().Absolute().Right(18).Bottom(20).Child(fab))
 	}
 	root.Child(contentWrap)
@@ -1218,20 +1210,20 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 		}
 		switcherBg := transparent()
 		if a.page == pairing {
-			switcherBg = ui.accentSoft
+			switcherBg = ui.surface
 		}
-		switcher := row().Grow().W(el.Dp(0)).Gap(8).MinH(el.Dp(38)).Px(9).Rounded(10).Bg(switcherBg).Name("切换电脑").
+		switcher := row().Grow().W(el.Dp(0)).Gap(7).MinH(el.Dp(36)).Px(9).Rounded(9).Bg(switcherBg).Name("切换电脑").
 			Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).OnClick(func() {
 			if !a.busy {
 				a.navigate(pairing)
 			}
 		}).Child(
 			el.Div().Size(el.Dp(7)).NoShrink().Rounded(4).Bg(dot),
-			el.Text(cmp.Or(a.device.Name, "电脑连接")).Grow().W(el.Dp(0)).MaxLines(1).Medium().TextSize(subSize).TextColor(ui.ink),
-			assets.Lucide(cx, "chevron-down", 14, ui.muted),
+			el.Text(cmp.Or(a.device.Name, "电脑连接")).MaxLines(1).Medium().TextSize(subSize).TextColor(ui.ink).MaxW(el.Dp(150)),
+			assets.Lucide(cx, "chevron-down", 13, ui.faint),
 		)
 		if a.page == pairing {
-			switcher.Border(1, ui.accentBorder)
+			switcher.Border(1, ui.seam)
 		}
 		root.Child(rule(), row().NoShrink().Px(10).Py(8).Gap(4).Bg(ui.subtle).Child(
 			switcher,

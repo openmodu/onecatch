@@ -5,8 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dyike/keel/gio/f32"
-
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/window"
@@ -132,23 +130,15 @@ func TestDesktopArtifactsAndApprovalStaySeparate(t *testing.T) {
 	}
 }
 
-func TestCleanDisplayTextAndTouchSelection(t *testing.T) {
+func TestCleanDisplayTextAndTouchWordBounds(t *testing.T) {
 	got := cleanDisplayText("\x1b[32mPASS\x1b[0m\tpkg/foo\r\n✅\ufe0f ok")
 	if got != "PASS  pkg/foo\n✅ ok" {
 		t.Fatalf("cleanDisplayText = %q", got)
 	}
-	var sel touchSelectionState
-	sel.startAt("0", "hello world 你好世界", ui.ink, bodySize, f32.Point{}, false)
-	if sel.selectedText() != "hello world 你好世界" {
-		t.Fatalf("initial selected = %q", sel.selectedText())
-	}
-	sel.start, sel.end = 12, 6
-	if sel.selectedText() != "world " {
-		t.Fatalf("reversed range selected = %q", sel.selectedText())
-	}
-	sel.selectAll()
-	if sel.selectedText() != "hello world 你好世界" {
-		t.Fatalf("selectAll = %q", sel.selectedText())
+	rs := []rune("hello world 你好世界")
+	lo, hi := el.TouchWordBounds(rs, 7)
+	if string(rs[lo:hi]) != "world" {
+		t.Fatalf("TouchWordBounds(7) = %q, want world", string(rs[lo:hi]))
 	}
 }
 
@@ -170,24 +160,14 @@ func TestMarkdownInPlaceSelectionCopiesRenderedText(t *testing.T) {
 	if doc == nil {
 		t.Fatal("expected markdown doc")
 	}
-	a.beginDocSelection(a.messages[0].key, doc, f32.Point{}, false)
-	ui.Want("复制")
-	ui.Want("全选")
-	got := a.selection.selectedText()
-	if got == "" {
-		t.Fatal("expected non-empty rendered selection text")
-	}
+	got := doc.RenderedText()
 	for _, rawMarker := range []string{"## ", "**", "](file://"} {
 		if strings.Contains(got, rawMarker) {
-			t.Fatalf("selection leaked raw markdown %q in %q", rawMarker, got)
+			t.Fatalf("rendered text leaked raw markdown %q in %q", rawMarker, got)
 		}
 	}
 	if !strings.Contains(got, "view.go") || !strings.Contains(got, "conversation.go") {
 		t.Fatalf("expected rendered text content, got %q", got)
-	}
-	ui.Click("复制")
-	if a.selection.active {
-		t.Fatal("selection should clear after clicking 复制")
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 
 	"github.com/dyike/keel/gio/f32"
 	"github.com/dyike/keel/gio/io/input"
+	"github.com/dyike/keel/gio/io/key"
 	"github.com/dyike/keel/gio/io/pointer"
 	"github.com/dyike/keel/gio/io/transfer"
 	"github.com/dyike/keel/gio/layout"
@@ -226,11 +227,11 @@ func TestInputLongPressKeepsKeyboardOpenAndOpensActionMenu(t *testing.T) {
 	if st := frame(440); st == input.TextInputClose {
 		t.Fatal("touch press inside focused input closed the soft keyboard")
 	}
-	now = now.Add(350 * time.Millisecond)
+	now = now.Add(480 * time.Millisecond)
 	if st := frame(440); st == input.TextInputClose {
 		t.Fatal("long press hold inside focused input closed the soft keyboard")
 	}
-	if !a.inputScrub.active {
+	if !root.HasTouchOverlay() {
 		t.Fatal("expected caret scrub indicator active while holding")
 	}
 
@@ -239,7 +240,7 @@ func TestInputLongPressKeepsKeyboardOpenAndOpensActionMenu(t *testing.T) {
 	if st := frame(440); st == input.TextInputClose {
 		t.Fatal("lifting after long press closed the soft keyboard")
 	}
-	if !a.inputMenu.open {
+	if !root.HasTouchOverlay() {
 		t.Fatal("expected floating input action menu to open after stationary long press")
 	}
 	frame(440)
@@ -258,7 +259,7 @@ func TestInputLongPressKeepsKeyboardOpenAndOpensActionMenu(t *testing.T) {
 	if st := frame(440); st == input.TextInputClose {
 		t.Fatal("pressing 全选 on floating menu closed the soft keyboard")
 	}
-	if !a.inputMenu.open {
+	if !root.HasTouchOverlay() {
 		t.Fatal("floating input menu self-dismissed on pointer.Press before Release")
 	}
 	now = now.Add(60 * time.Millisecond)
@@ -283,7 +284,7 @@ func TestInputLongPressKeepsKeyboardOpenAndOpensActionMenu(t *testing.T) {
 	if st := frame(440); st == input.TextInputClose {
 		t.Fatal("pressing 粘贴 on floating menu closed the soft keyboard")
 	}
-	if !a.inputMenu.open {
+	if !root.HasTouchOverlay() {
 		t.Fatal("floating input menu self-dismissed when pressing 粘贴 after 2s delay")
 	}
 	now = now.Add(60 * time.Millisecond)
@@ -354,7 +355,7 @@ func TestInputLongPressAndSlideMovesCaretWithoutClosingKeyboard(t *testing.T) {
 	if st := frame(440); st == input.TextInputClose {
 		t.Fatal("press closed keyboard")
 	}
-	now = now.Add(350 * time.Millisecond)
+	now = now.Add(480 * time.Millisecond)
 	frame(440)
 
 	leftPos := f32.Pt(centerPos.X-90, centerPos.Y)
@@ -362,29 +363,23 @@ func TestInputLongPressAndSlideMovesCaretWithoutClosingKeyboard(t *testing.T) {
 	if st := frame(440); st == input.TextInputClose {
 		t.Fatal("left scrub closed keyboard")
 	}
-	caretLeft := a.inputScrub.caret
-
-	rightPos := f32.Pt(centerPos.X+70, centerPos.Y)
-	router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Touch, PointerID: 2, Position: rightPos})
-	if st := frame(440); st == input.TextInputClose {
-		t.Fatal("right scrub closed keyboard")
-	}
-	caretRight := a.inputScrub.caret
-
-	if caretRight <= caretLeft {
-		t.Fatalf("expected caret to slide right: left=%d right=%d", caretLeft, caretRight)
+	if !root.HasTouchOverlay() {
+		t.Fatal("expected scrub magnifier while dragging left")
 	}
 
-	// Lift after sliding: scrub overlay closes, no popup menu interrupts typing, keyboard stays open.
-	router.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Touch, PointerID: 2, Position: rightPos})
+	// Lift after scrubbing left: magnifier closes, no popup menu interrupts typing,
+	// keyboard stays open, and typing inserts near the scrubbed caret instead of the end.
+	router.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Touch, PointerID: 2, Position: leftPos})
 	if st := frame(440); st == input.TextInputClose {
 		t.Fatal("release after cursor scrub closed keyboard")
 	}
-	if a.inputScrub.active {
-		t.Fatal("expected scrub magnifier cleared on release")
+	if root.HasTouchOverlay() {
+		t.Fatal("expected scrub magnifier and menu cleared on release after scrubbing")
 	}
-	if a.inputMenu.open {
-		t.Fatal("expected no popup menu after sliding cursor")
+	router.Queue(key.EditEvent{Text: "X"})
+	frame(440)
+	if !strings.Contains(a.draft, "X") || strings.HasSuffix(a.draft, "X") {
+		t.Fatalf("expected scrubbed caret to insert before end, got %q", a.draft)
 	}
 }
 

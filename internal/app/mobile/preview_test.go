@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dyike/keel/gio/f32"
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/locale"
@@ -177,28 +176,6 @@ func TestPreview(t *testing.T) {
 	a.expanded = nil
 	a.toolRowOpen = nil
 	a.setMessages()
-	// First render ensures m.doc.RenderedText() is populated, then highlight a slice in-place.
-	shot(conversation, "chat")
-	for i := range a.messages {
-		if a.messages[i].assistant && a.messages[i].doc != nil {
-			a.beginDocSelection(a.messages[i].key, a.messages[i].doc, f32.Point{}, false)
-			a.selection.start, a.selection.end = 6, 36
-			a.selection.activeCaret = 36
-			a.selection.applyDocHighlight()
-			break
-		}
-	}
-	shot(conversation, "chat_select")
-	// Second frame renders the floating pill at the recorded selViewRect coordinates.
-	shot(conversation, "chat_select")
-	a.selection.drag = 2
-	shot(conversation, "chat_select_loupe")
-	a.selection.clear()
-	a.selection.startAtStyled("prompt", a.run.Prompt, ui.bubbleInk, ui.bubbleSelBg, ui.bubbleHandle, bodySize, f32.Point{}, false)
-	a.selection.start, a.selection.end = 3, 12
-	shot(conversation, "chat_user_select")
-	shot(conversation, "chat_user_select")
-	a.selection.clear()
 	a.openRunMenu(a.host.Runs[1], false)
 	shot(inbox, "tasks_menu")
 	a.closeRunMenu()

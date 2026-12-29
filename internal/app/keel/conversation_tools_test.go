@@ -278,3 +278,17 @@ func TestRenderMessageControls(t *testing.T) {
 		}
 	}
 }
+
+func TestToolCommandFailureVisibleWithoutOutput(t *testing.T) {
+	a := conversationFixture(t)
+	e := &entry{key: "exit-test", kind: agentrun.KindToolUse, text: "rg missing", failed: true, settled: true, details: []*entry{{kind: agentrun.KindToolResult, failed: true, commandFailure: &agentrun.CommandFailure{ExitCode: 1}}}}
+	a.toggleConversation(e.key, false)
+	root := el.Root(el.ViewFunc(func(cx *el.Context) el.Element {
+		return el.Div().WFull().HFull().Child(a.processItem(cx, e, false, false))
+	}))
+	router, frame, _ := alignmentRouter(root, 440, 320, 1)
+	frame()
+	if _, ok := alignmentNode(router.AppendSemantics(nil), "命令退出码 1", false); !ok {
+		t.Fatal("silent command missing exit code")
+	}
+}

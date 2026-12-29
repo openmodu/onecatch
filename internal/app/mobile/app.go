@@ -122,13 +122,7 @@ type client struct {
 	stepsCollapsed          map[string]bool
 	fullTools               map[string]bool
 	toolDocs                map[string]*markdown.Doc
-	pressers                map[string]*longPressRecognizer
 	taps                    map[string]*reliableTapState
-	inputCtrls              map[string]*inputTouchCtrl
-	inputMenu               inputMenuState
-	inputScrub              inputScrubState
-	dismissSel              dismissTapRecognizer
-	selection               touchSelectionState
 	runMenu                 runMenuState
 	queuedEdit              queuedEditState
 	toast                   string
@@ -207,12 +201,12 @@ func (m *mobileRoot) Layout(gtx core.C) core.D {
 	if a.win != nil {
 		a.setForeground(a.win.Focused())
 	}
-	if a.inputMenu.open || a.imagePreview.open || a.composePicker != composePickerNone || a.queuedEdit.open || a.runMenu.open || a.selection.active || a.page == conversation || a.page == compose || a.page == usage || a.page == pairing && a.device.ID != "" {
+	if m.RootWidget.HasTouchOverlay() || a.imagePreview.open || a.composePicker != composePickerNone || a.queuedEdit.open || a.runMenu.open || a.page == conversation || a.page == compose || a.page == usage || a.page == pairing && a.device.ID != "" {
 		if ev, ok := gtx.Event(key.Filter{Name: key.NameBack}); ok {
 			if k, ok := ev.(key.Event); ok && k.State == key.Press {
 				core.Call(gtx, func() {
-					if a.inputMenu.open {
-						a.closeInputMenu()
+					if m.RootWidget.HasTouchOverlay() {
+						m.RootWidget.DismissTouchOverlay()
 						return
 					}
 					if a.imagePreview.open {
@@ -229,10 +223,6 @@ func (m *mobileRoot) Layout(gtx core.C) core.D {
 					}
 					if a.runMenu.open {
 						a.closeRunMenu()
-						return
-					}
-					if a.selection.active {
-						a.selection.clear()
 						return
 					}
 					if a.confirmStop {
@@ -326,8 +316,6 @@ func (a *client) navigate(p screen) {
 	a.closeRunMenu()
 	a.closeQueuedEdit()
 	a.closeImagePreview()
-	a.closeInputOverlays()
-	a.selection.clear()
 	if p != conversation {
 		a.scroll = nil
 		a.run = mobile.RunView{}
@@ -339,7 +327,6 @@ func (a *client) navigate(p screen) {
 		a.stepsCollapsed = nil
 		a.fullTools = nil
 		a.toolDocs = nil
-		a.pressers = nil
 		a.opening = false
 	}
 }
@@ -911,7 +898,6 @@ func (a *client) send() {
 // Reopening the same run would unmount the composer for a second fetch.
 func (a *client) finishSend(view mobile.RunView) {
 	if a.page == conversation && view.ID == a.run.ID && view.Shared {
-		a.closeInputOverlays()
 		a.draft = ""
 		a.pendingImages = nil
 		a.show(view)
@@ -1036,7 +1022,6 @@ func (a *client) showToast(msg string) {
 }
 
 func (a *client) openRunMenu(run mobile.RunView, fromDetail bool) {
-	a.selection.clear()
 	a.runMenu = runMenuState{
 		open:       true,
 		run:        run,
@@ -1122,7 +1107,6 @@ func (a *client) deleteConversation() {
 }
 
 func (a *client) openQueuedEdit(id, text string) {
-	a.selection.clear()
 	a.queuedEdit = queuedEditState{
 		open:  true,
 		id:    id,

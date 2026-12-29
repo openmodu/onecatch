@@ -161,12 +161,11 @@ func (s *traeTurnState) update(f traeFrame, turnID string, sink Sink) (bool, err
 			if n.Item.Command != "" {
 				emit(KindToolUse, traeCommandText(n.Item.Command, n.Item.CommandActions), "", traeToolID(n.Item.ID), false)
 			}
-			if n.Item.ExitCode != nil && *n.Item.ExitCode != 0 {
-				failed = true
-			}
-			id := traeToolID(n.Item.ID)
-			emit(KindToolResult, n.Item.AggregatedOutput, StreamEnd, id, failed)
-			delete(s.streams, id)
+			result := commandResult(n.Item.Status, n.Item.ExitCode, n.Item.AggregatedOutput)
+			result.StreamID, result.Phase = traeToolID(n.Item.ID), StreamEnd
+			result.Raw, result.At = string(raw), time.Now()
+			sink(result)
+			delete(s.streams, result.StreamID)
 		case "fileChange":
 			changes := appServerFileChanges(n.Item.Changes)
 			sink(Event{Kind: KindFileChange, Text: FileChangePaths(changes), FileChanges: changes, Failed: failed, Raw: string(raw), At: time.Now()})

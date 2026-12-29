@@ -192,7 +192,7 @@ func (h *hostedRuns) Get(ctx context.Context, id string, window worker.Transcrip
 	indexes := map[string]int{}
 	for _, item := range transcript {
 		at, _ := time.Parse(time.RFC3339Nano, item.At)
-		event := agentrun.Event{Kind: agentrun.EventKind(item.Kind), Text: item.Text, Failed: item.Failed, At: at, Revision: item.Revision,
+		event := agentrun.Event{Kind: agentrun.EventKind(item.Kind), Text: item.Text, Failed: item.Failed, CommandFailure: item.CommandFailure, At: at, Revision: item.Revision,
 			Permission: item.Permission, PermissionDecision: item.PermissionDecision, UserInput: item.UserInput, UserInputResponse: item.UserInputResponse, FileChanges: item.FileChanges}
 		if item.StreamID != "" {
 			event.StreamID = item.StepRunID + ":" + item.StreamID
@@ -210,7 +210,7 @@ func (h *hostedRuns) Get(ctx context.Context, id string, window worker.Transcrip
 	// Include live snapshots that have not reached the durable event log yet.
 	for _, frame := range h.app.GetRunStreamSnapshot(id) {
 		key := frame.StepRunID + ":" + frame.StreamID
-		event := agentrun.Event{Kind: frame.Kind, StreamID: key, Phase: frame.Phase, Revision: frame.Revision, Text: frame.Text, At: frame.At, Failed: frame.Failed}
+		event := agentrun.Event{Kind: frame.Kind, StreamID: key, Phase: frame.Phase, Revision: frame.Revision, Text: frame.Text, At: frame.At, Failed: frame.Failed, CommandFailure: frame.CommandFailure}
 		if index, ok := indexes[key+":"+string(frame.Kind)]; ok {
 			if frame.Revision > view.Events[index].Revision {
 				view.Events[index] = event

@@ -79,3 +79,33 @@ func TestReadCodexToolHistoryIgnoresConversationAndKeepsNativeIDs(t *testing.T) 
 		t.Fatalf("history mismatch: %+v", records)
 	}
 }
+
+func TestCodexCommandFailureDetails(t *testing.T) {
+	state := newCodexAppState()
+	var results []Event
+	sink := func(e Event) {
+		if e.Kind == KindToolResult && (e.Phase == StreamEnd || e.Phase == "") {
+			results = append(results, e)
+		}
+	}
+	state.handleNotification("item/commandExecution/outputDelta", json.RawMessage(`{"itemId":"test","delta":"FAIL"}`), "", time.Now(), sink)
+	for _, raw := range []string{
+		`{"item":{"type":"commandExecution","id":"test","command":"go test","status":"failed","exitCode":1,"aggregatedOutput":"FAIL"}}`,
+		`{"item":{"type":"commandExecution","id":"search","command":"rg missing","status":"completed","exitCode":1}}`,
+		`{"item":{"type":"commandExecution","id":"blocked","command":"git add .","status":"declined"}}`,
+		`{"item":{"type":"commandExecution","id":"ok","command":"true","status":"completed","exitCode":0}}`,
+	} {
+		state.handleNotification("item/completed", json.RawMessage(raw), raw, time.Now(), sink)
+	}
+	if len(results) != 4 || results[0].Phase != StreamEnd || results[0].Text != "FAIL" || results[1].Text != "" {
+		t.Fatalf("outputs changed: %+v", results)
+	}
+	for _, e := range results[:2] {
+		if !e.Failed || e.CommandFailure == nil || e.CommandFailure.ExitCode != 1 || e.CommandFailure.Declined {
+			t.Fatalf("missing command exit: %+v", e)
+		}
+	}
+	if !results[2].Failed || results[2].CommandFailure == nil || !results[2].CommandFailure.Declined || results[3].Failed || results[3].CommandFailure != nil {
+		t.Fatalf("incorrect decline/success: %+v", results)
+	}
+}

@@ -65,15 +65,15 @@ func (a *client) sessionStatusBar(cx *el.Context, s sessionUsage) el.Element {
 }
 
 func (a *client) tabletSessionStatusChip(cx *el.Context, s sessionUsage, compact bool) el.Element {
-	chip := row().Name("查看会话状态").Gap(5).H(el.Dp(32)).Px(10).Rounded(9).NoShrink().
-		Bg(ui.subtle).Border(1, ui.seam).
+	chip := row().Name("查看会话状态").Gap(5).H(el.Dp(30)).Px(10).Rounded(15).NoShrink().
+		Bg(ui.subtle).
 		Active(func(style *el.Style) { style.Bg(ui.subtleHover) }).
 		OnClick(func() {
 			a.openRunMenu(a.run, true)
 			a.runMenu.mode = runMenuStatus
 		}).
 		Child(
-			assets.Lucide(cx, "chart-no-axes-column", 13, ui.accentInk),
+			assets.Lucide(cx, "chart-no-axes-column", 12, ui.muted),
 			el.Text(formatCompactTokens(s.total)).Mono().Medium().TextSize(captionSize).TextColor(ui.ink),
 		)
 	if s.InputTokens > 0 && !compact {
@@ -85,14 +85,18 @@ func (a *client) tabletSessionStatusChip(cx *el.Context, s sessionUsage, compact
 	return chip
 }
 
-func (a *client) sessionStatusDetails() el.Element {
+func (a *client) sessionStatusDetails(cx *el.Context, onClose func()) el.Element {
 	// Read the live run so a push can update an already open sheet.
 	s := usageForSession(a.run)
 	label, fg, _ := statusMeta(a.run.Status)
-	panel := el.Div().Gap(12).Child(row().Child(
+	hdr := row().Gap(8).Child(
 		el.Text("会话状态").Bold().TextSize(navTitleSize).Grow(),
 		el.Text(label).Medium().TextSize(subSize).TextColor(fg),
-	))
+	)
+	if onClose != nil {
+		hdr.Child(modalCloseButton(cx, onClose))
+	}
+	panel := el.Div().Gap(12).Child(hdr)
 	if s.total == 0 {
 		return panel.Child(note("当前会话暂无 Token 用量数据。"))
 	}

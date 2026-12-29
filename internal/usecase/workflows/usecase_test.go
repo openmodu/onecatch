@@ -2,6 +2,7 @@ package workflows
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -781,6 +782,33 @@ func TestCommandStepFailureSendsOutputBackToImplementer(t *testing.T) {
 	if !strings.Contains(run.Nodes["check"].Summary, "passed") {
 		t.Fatalf("check summary = %q", run.Nodes["check"].Summary)
 	}
+	steps, err := store.Repos.Workflows.ListStepRuns(t.Context(), run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range steps {
+		if step.StepID != "check" || step.Attempt != 1 {
+			continue
+		}
+		events, err := store.Repos.Workflows.ListRuntimeEvents(t.Context(), run.ID, step.ID, 0, 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var callID string
+		for _, item := range events {
+			var event agentrun.Event
+			if err := json.Unmarshal(item.Payload, &event); err != nil {
+				t.Fatal(err)
+			}
+			if event.Kind == agentrun.KindToolUse {
+				callID = event.StreamID
+			}
+			if event.Kind == agentrun.KindToolResult && event.Failed && callID != "" && event.StreamID == callID && event.CommandFailure != nil && event.CommandFailure.ExitCode == 3 {
+				return
+			}
+		}
+	}
+	t.Fatal("failed command missing paired exit code")
 }
 
 func TestResumeFromStepRerunsItAndDownstreamOnly(t *testing.T) {

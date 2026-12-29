@@ -44,10 +44,14 @@ func (s *Usecase) runCommand(ctx context.Context, definition domainworkflows.Def
 	}}
 	cmd.Stdout, cmd.Stderr = output, output
 	sink(agentrun.Event{Kind: agentrun.KindStarted, At: s.now()})
-	sink(agentrun.Event{Kind: agentrun.KindToolUse, Text: step.Command, At: s.now()})
+	sink(agentrun.Event{Kind: agentrun.KindToolUse, StreamID: streamID, Text: step.Command, At: s.now()})
 	sink(agentrun.Event{Kind: agentrun.KindToolResult, StreamID: streamID, Phase: agentrun.StreamStart, At: s.now()})
 	err := cmd.Run()
-	sink(agentrun.Event{Kind: agentrun.KindToolResult, StreamID: streamID, Phase: agentrun.StreamEnd, Failed: err != nil, At: s.now()})
+	end := agentrun.Event{Kind: agentrun.KindToolResult, StreamID: streamID, Phase: agentrun.StreamEnd, Failed: err != nil, At: s.now()}
+	if err != nil && cmd.ProcessState != nil && cmd.ProcessState.Exited() && cmd.ProcessState.ExitCode() != 0 {
+		end.CommandFailure = &agentrun.CommandFailure{ExitCode: cmd.ProcessState.ExitCode()}
+	}
+	sink(end)
 
 	result := agentrun.Result{FinalMessage: output.String(), Succeeded: err == nil}
 	var exitErr *exec.ExitError

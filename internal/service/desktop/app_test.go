@@ -1343,3 +1343,13 @@ func TestAgyUsageBackfill(t *testing.T) {
 		}
 	}
 }
+
+func TestFoldRuntimeEventViewsKeepsCommandFailure(t *testing.T) {
+	views, _ := foldRuntimeEventViews("step", []domainworkflows.RuntimeEvent{
+		runtimeEvent(t, 1, agentrun.Event{Kind: agentrun.KindToolResult, StreamID: "test", Phase: agentrun.StreamStart}),
+		runtimeEvent(t, 2, agentrun.Event{Kind: agentrun.KindToolResult, StreamID: "test", Phase: agentrun.StreamEnd, Failed: true, CommandFailure: &agentrun.CommandFailure{ExitCode: 2}, Text: "original"}),
+	}, false)
+	if len(views) != 1 || !views[0].Failed || views[0].CommandFailure == nil || views[0].CommandFailure.ExitCode != 2 || views[0].Text != "original" {
+		t.Fatalf("lost command failure: %+v", views)
+	}
+}

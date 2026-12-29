@@ -280,22 +280,22 @@ func (a *client) renderUsage(cx *el.Context, root *el.DivEl) {
 	dw := a.detailPaneWidth(cx)
 
 	buildFilterStrip := func() el.Element {
-		filterRow := row().Gap(6).NoShrink()
+		filterRow := row().Gap(2).P(2).Rounded(11).Bg(ui.subtle).NoShrink()
 		addChip := func(id, label string, withIcon bool) {
 			active := a.usageFilter == id
-			bg, border, fg := ui.surface, ui.seam, ui.muted
+			bg, fg := transparent(), ui.muted
 			if active {
-				bg, border, fg = ui.accentSoft, ui.accentBorder, ui.accentInk
+				bg, fg = ui.surface, ui.ink
 			}
-			chip := row().Name("筛选 "+label).Gap(6).H(el.Dp(32)).Px(11).Rounded(16).NoShrink().
-				Bg(bg).Border(1, border).
-				Active(func(s *el.Style) { s.Bg(ui.subtle) }).
+			chip := row().Name("筛选 " + label).Gap(5).H(el.Dp(28)).Px(10).Rounded(9).NoShrink().
+				Bg(bg).
+				Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
 				OnClick(func() {
 					a.usageFilter = id
 					a.usageSelectedDay = ""
 				})
 			if withIcon {
-				chip.Child(runtimeMark(cx, id, 14))
+				chip.Child(runtimeMark(cx, id, 13))
 			}
 			txt := el.Text(label).TextSize(captionSize).TextColor(fg)
 			if active {

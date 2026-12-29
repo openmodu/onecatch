@@ -110,11 +110,11 @@ go build -tags onecatch_headless,onecatch_worker -o bin/headless/onecatch ./cmd/
 
 `--project` 可重复使用，会持久添加目录。**手机可访问该数据目录中的全部可见项目和任务**。省略 `--data-dir` 时复用桌面端的 `~/.onecatch`、配置和配对身份，请先完全退出桌面端。命令不会更改桌面端的手机连接开关。无界面构建使用 Modu CLI。
 
-配置好 Android SDK、NDK、JDK 和 patch 后运行以下命令。脚本会在临时工作区为 Keel 加入长按退格修复，直接运行原始 Keel 构建命令不包含该补丁。开发签名 APK 位于 `dist/android/onecatch-keel.apk`。iOS 模拟器需在安装了 Xcode 的 Mac 上运行 `go tool keel build -target ios`。
+配置好 Android SDK、NDK 和 JDK 后运行以下命令。开发签名 APK 位于 `dist/android/onecatch-keel.apk`。iOS 模拟器需在安装了 Xcode 的 Mac 上运行 `go tool keel build -target ios`。
 
 ```bash
 go tool keel doctor -target android
-sh build/keel/android.sh
+go tool keel build -target android -arch arm64
 ```
 
 ## 远端 Worker（开发中）

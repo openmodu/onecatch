@@ -76,15 +76,14 @@ func inboxWidth(cx *el.Context) float32 {
 
 func toolbarIconButton(cx *el.Context, name, label string, active bool, fn func()) el.Element {
 	bg, fg := transparent(), ui.ink
-	hoverBg := ui.subtle
+	hoverBg := ui.subtleHover
 	if active {
-		bg, fg = ui.accentSoft, ui.accentInk
-		hoverBg = ui.subtleHover
+		bg, fg = ui.surface, ui.accentInk
 	}
 	b := row().W(el.Dp(34)).H(el.Dp(34)).NoShrink().Rounded(9).Justify(el.Center).
 		Bg(bg).Name(label).Child(assets.Lucide(cx, name, 17, fg))
 	if active {
-		b.Border(1, ui.accentBorder)
+		b.Border(1, ui.seam)
 	}
 	if fn != nil {
 		b.Active(func(s *el.Style) { s.Bg(hoverBg) }).OnClick(fn)
