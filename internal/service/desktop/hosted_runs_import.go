@@ -51,14 +51,16 @@ func (h *hostedRuns) Import(ctx context.Context, input worker.SharedRun) (worker
 	}
 	definition.Steps = append([]domainworkflows.Step(nil), definition.Steps...)
 	definition.Steps[0].Runtime = string(input.Runtime)
-	// Legacy standalone phone runs always used read-only access, even
-	// before their cache recorded a sandbox. Never apply today's default
-	// to an existing conversation.
+	// Legacy standalone phone runs used read-only access. A missing or
+	// unrecognized cache value must not grant write access on import.
 	workspace, err := h.app.GetWorkspace(ctx, input.WorkspaceID)
 	if err != nil {
 		return worker.SharedRun{}, err
 	}
-	sandbox := access.Resolve(input.Sandbox, "read-only", workspace.RemoteFS != nil)
+	sandbox := "read-only"
+	if access.Valid(input.Sandbox) {
+		sandbox = access.Resolve(input.Sandbox, "", workspace.RemoteFS != nil)
+	}
 	definition.Steps[0].Sandbox = sandbox
 	finished := input.StartedAt
 	if input.FinishedAt != nil {

@@ -417,12 +417,14 @@ func (h *hostedRuns) ComposeOptions(ctx context.Context, workspaceID, runtime st
 	workspaceID = strings.TrimSpace(workspaceID)
 	runtime = strings.TrimSpace(runtime)
 	opts := worker.ComposeOptions{Runtime: runtime}
+	var wsPath string
 	if workspaceID != "" {
 		if err := h.CheckWorkspace(ctx, workspaceID); err != nil {
 			return worker.ComposeOptions{}, err
 		}
 		if ws, err := h.app.GetWorkspace(ctx, workspaceID); err == nil {
 			opts.AutoWorktree = ws.AutoWorktree
+			wsPath = ws.Path
 		}
 		if snap, err := h.app.GitStatus(ctx, workspaceID); err == nil && snap.IsRepo {
 			opts.IsGitRepo = true
@@ -435,72 +437,68 @@ func (h *hostedRuns) ComposeOptions(ctx context.Context, workspaceID, runtime st
 			opts.Branches = branches
 		}
 	}
-	if runtime != "" {
-		if cap, ok := domainharnesses.Find(runtime); ok {
-			opts.Efforts = append([]string(nil), cap.Efforts...)
+	if cap, ok := domainharnesses.Find(runtime); ok {
+		opts.Efforts = append([]string(nil), cap.Efforts...)
+	}
+	settings, err := h.app.settings.Get(ctx)
+	if err != nil {
+		return opts, nil
+	}
+	opts.DefaultSandbox = settings.Execution.DefaultSandbox
+	if runtime == "" {
+		return opts, nil
+	}
+	rtSettings := settings.Runtimes[runtime]
+	opts.DefaultModel = strings.TrimSpace(rtSettings.DefaultModel)
+	opts.DefaultEffort = strings.TrimSpace(rtSettings.ReasoningEffort)
+	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	switch runtime {
+	case "codex":
+		if cfg, err := h.app.InspectCodexConfiguration(probeCtx, rtSettings, wsPath); err == nil {
+			if opts.DefaultModel == "" {
+				opts.DefaultModel = cfg.Model
+			}
+			if opts.DefaultEffort == "" {
+				opts.DefaultEffort = cfg.ReasoningEffort
+			}
+			for _, m := range cfg.Models {
+				if opts.DefaultModel == "" && m.IsDefault {
+					opts.DefaultModel = m.Model
+				}
+				opts.Models = append(opts.Models, agentrun.HarnessModel{
+					Model:         m.Model,
+					DisplayName:   m.DisplayName,
+					Description:   m.Description,
+					DefaultEffort: m.DefaultReasoningEffort,
+					Efforts:       m.ReasoningEfforts,
+				})
+			}
 		}
-		settings, err := h.app.settings.Get(ctx)
-		if err == nil {
-			opts.DefaultSandbox = settings.Execution.DefaultSandbox
-			rtSettings := settings.Runtimes[runtime]
-			opts.DefaultModel = strings.TrimSpace(rtSettings.DefaultModel)
-			opts.DefaultEffort = strings.TrimSpace(rtSettings.ReasoningEffort)
-			wsPath := ""
-			if workspaceID != "" {
-				if ws, err := h.app.GetWorkspace(ctx, workspaceID); err == nil {
-					wsPath = ws.Path
-				}
+	case "claude":
+		if cfg, err := h.app.InspectClaudeConfiguration(probeCtx, rtSettings, wsPath); err == nil {
+			if opts.DefaultModel == "" {
+				opts.DefaultModel = cfg.Model
 			}
-			probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-			defer cancel()
-			switch runtime {
-			case "codex":
-				if cfg, err := h.app.InspectCodexConfiguration(probeCtx, rtSettings, wsPath); err == nil {
-					if opts.DefaultModel == "" {
-						opts.DefaultModel = cfg.Model
-					}
-					if opts.DefaultEffort == "" {
-						opts.DefaultEffort = cfg.ReasoningEffort
-					}
-					for _, m := range cfg.Models {
-						if opts.DefaultModel == "" && m.IsDefault {
-							opts.DefaultModel = m.Model
-						}
-						opts.Models = append(opts.Models, agentrun.HarnessModel{
-							Model:         m.Model,
-							DisplayName:   m.DisplayName,
-							Description:   m.Description,
-							DefaultEffort: m.DefaultReasoningEffort,
-							Efforts:       m.ReasoningEfforts,
-						})
-					}
-				}
-			case "claude":
-				if cfg, err := h.app.InspectClaudeConfiguration(probeCtx, rtSettings, wsPath); err == nil {
-					if opts.DefaultModel == "" {
-						opts.DefaultModel = cfg.Model
-					}
-					if len(cfg.Efforts) > 0 {
-						opts.Efforts = cfg.Efforts
-					}
-					for _, m := range cfg.Models {
-						opts.Models = append(opts.Models, agentrun.HarnessModel{
-							Model:       m.Model,
-							DisplayName: m.DisplayName,
-						})
-					}
-				}
-			default:
-				if cfg, err := h.app.InspectHarnessConfiguration(probeCtx, runtime, rtSettings); err == nil {
-					if opts.DefaultModel == "" {
-						opts.DefaultModel = cfg.Model
-					}
-					if len(cfg.Efforts) > 0 {
-						opts.Efforts = cfg.Efforts
-					}
-					opts.Models = cfg.Models
-				}
+			if len(cfg.Efforts) > 0 {
+				opts.Efforts = cfg.Efforts
 			}
+			for _, m := range cfg.Models {
+				opts.Models = append(opts.Models, agentrun.HarnessModel{
+					Model:       m.Model,
+					DisplayName: m.DisplayName,
+				})
+			}
+		}
+	default:
+		if cfg, err := h.app.InspectHarnessConfiguration(probeCtx, runtime, rtSettings); err == nil {
+			if opts.DefaultModel == "" {
+				opts.DefaultModel = cfg.Model
+			}
+			if len(cfg.Efforts) > 0 {
+				opts.Efforts = cfg.Efforts
+			}
+			opts.Models = cfg.Models
 		}
 	}
 	return opts, nil

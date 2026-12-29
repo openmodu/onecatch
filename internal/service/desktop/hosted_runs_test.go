@@ -289,6 +289,13 @@ func TestHostedRunsImportLegacyHistoryOnce(t *testing.T) {
 	if err != nil || imported.ConversationID != input.ConversationID || imported.Prompt != second.Prompt || imported.Sandbox != input.Sandbox {
 		t.Fatalf("follow-up import = %+v, %v", imported, err)
 	}
+	unknown := input
+	unknown.ID, unknown.ConversationID = "mobile_unknown", "mobile_unknown"
+	unknown.Sandbox = "unknown"
+	imported, err = host.Import(ctx, unknown)
+	if err != nil || imported.Sandbox != "read-only" {
+		t.Fatalf("unknown legacy permission became %q, %v", imported.Sandbox, err)
+	}
 	// Historical tasks outside the published workspace set must stay private.
 	workspace.Hidden = true
 	if err := store.Repos.Tasks.SaveWorkspace(ctx, workspace); err != nil {
@@ -824,9 +831,11 @@ func TestGlobalDefaultSandboxAndPerSessionChoice(t *testing.T) {
 	if got := runs.DefaultSandbox(ctx); got != "read-only" {
 		t.Fatalf("DefaultSandbox = %q, want read-only", got)
 	}
-	opts, err := runs.ComposeOptions(ctx, w.ID, "modu")
-	if err != nil || opts.DefaultSandbox != "read-only" {
-		t.Fatalf("phone compose access = %q, %v", opts.DefaultSandbox, err)
+	for _, runtime := range []string{"", "modu"} {
+		opts, err := runs.ComposeOptions(ctx, w.ID, runtime)
+		if err != nil || opts.DefaultSandbox != "read-only" {
+			t.Fatalf("phone compose access with runtime %q = %q, %v", runtime, opts.DefaultSandbox, err)
+		}
 	}
 	if _, err := runs.Start(ctx, worker.SharedRunInput{WorkspaceID: w.ID, Runtime: "modu", Prompt: "test", WorktreeMode: "new", Sandbox: "read-only"}); err == nil || !strings.Contains(err.Error(), "task_read_only") {
 		t.Fatalf("read-only new worktree = %v", err)
