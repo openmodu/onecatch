@@ -3,13 +3,16 @@ package mobile
 import (
 	"cmp"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"hash/maphash"
 	"image"
 	"image/color"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/clipperhouse/uax29/v2/graphemes"
@@ -563,49 +566,61 @@ func transcript(r mobile.RunView) []message {
 	return cleaned
 }
 
-func messageSignature(m message) string {
-	var b strings.Builder
+var msgSigSeed = maphash.MakeSeed()
+
+func hashInt(h *maphash.Hash, v int) {
+	var buf [8]byte
+	binary.LittleEndian.PutUint64(buf[:], uint64(v))
+	h.Write(buf[:])
+}
+
+func messageSignature(m message) uint64 {
+	var h maphash.Hash
+	h.SetSeed(msgSigSeed)
+	var flags byte
 	if m.activeProcess {
-		b.WriteString("active|")
+		flags |= 1 << 0
 	}
 	if m.streaming {
-		b.WriteString("streaming|")
+		flags |= 1 << 1
 	}
 	if m.read {
-		b.WriteString("read|")
+		flags |= 1 << 2
 	}
 	if m.canSteer {
-		b.WriteString("steer|")
+		flags |= 1 << 3
 	}
-	b.WriteString(m.label)
-	b.WriteByte('|')
-	b.WriteString(m.body)
-	b.WriteByte('|')
-	b.WriteString(strconv.Itoa(len(m.tools)))
+	h.WriteByte(flags)
+	h.WriteString(m.label)
+	h.WriteByte(0)
+	h.WriteString(m.body)
+	h.WriteByte(0)
+	hashInt(&h, len(m.tools))
 	for _, t := range m.tools {
-		b.WriteByte(',')
-		b.WriteString(t.key)
+		h.WriteString(t.key)
+		h.WriteByte(0)
 		if t.kind == agentrun.KindReasoning {
-			b.WriteByte(':')
-			b.WriteString(t.body)
+			h.WriteString(t.body)
+			h.WriteByte(0)
 		}
-		b.WriteByte(':')
-		b.WriteString(strconv.Itoa(len(t.details)))
+		hashInt(&h, len(t.details))
+		var tf byte
 		if t.settled {
-			b.WriteByte('s')
+			tf |= 1 << 0
 		}
 		if t.failed {
-			b.WriteByte('f')
+			tf |= 1 << 1
 		}
+		h.WriteByte(tf)
 	}
-	b.WriteByte('|')
+	hashInt(&h, len(m.steps))
 	for _, s := range m.steps {
-		b.WriteString(s.Status)
-		b.WriteByte(':')
-		b.WriteString(s.Title)
-		b.WriteByte(';')
+		h.WriteString(s.Status)
+		h.WriteByte(0)
+		h.WriteString(s.Title)
+		h.WriteByte(0)
 	}
-	return b.String()
+	return h.Sum64()
 }
 
 func (a *client) setMessages() {
@@ -613,7 +628,7 @@ func (a *client) setMessages() {
 	docs := map[string]*markdown.Doc{}
 	var previousActive string
 	drafts := map[string]*questionDraft{}
-	prevSigs := make(map[string]string, len(a.messages))
+	prevSigs := make(map[string]uint64, len(a.messages))
 	for _, m := range a.messages {
 		if m.activeProcess {
 			previousActive = m.key
@@ -716,10 +731,53 @@ type toolCodeSection struct {
 	text     string
 }
 
+type toolDisplayCacheKey struct {
+	kind agentrun.EventKind
+	body string
+}
+
+type toolDisplayCacheEntry struct {
+	title, body, icon string
+	activity          agentActivity
+}
+
+var toolDisplayCache = struct {
+	mu    sync.RWMutex
+	items map[toolDisplayCacheKey]toolDisplayCacheEntry
+}{items: make(map[toolDisplayCacheKey]toolDisplayCacheEntry)}
+
+func cachedToolDisplay(t message) toolDisplayCacheEntry {
+	key := toolDisplayCacheKey{kind: t.kind, body: t.body}
+	toolDisplayCache.mu.RLock()
+	if entry, ok := toolDisplayCache.items[key]; ok {
+		toolDisplayCache.mu.RUnlock()
+		return entry
+	}
+	toolDisplayCache.mu.RUnlock()
+
+	title, body, icon := computeMobileToolDisplay(t)
+	act := computeToolActivity(t, body, icon)
+	entry := toolDisplayCacheEntry{title: title, body: body, icon: icon, activity: act}
+
+	toolDisplayCache.mu.Lock()
+	if len(toolDisplayCache.items) >= 256 {
+		clear(toolDisplayCache.items)
+	}
+	toolDisplayCache.items[key] = entry
+	toolDisplayCache.mu.Unlock()
+	return entry
+}
+
 // mobileToolDisplay mirrors desktop OneCatch's toolDisplay: parses
 // "ToolName {json}" or plain JSON/command payloads into clean Chinese action
-// titles, Lucide icons, and structured code sections.
+// titles, Lucide icons, and structured code sections, cached by (kind, body)
+// to avoid per-frame JSON unmarshaling and regex cleaning.
 func mobileToolDisplay(t message) (title, body, icon string) {
+	e := cachedToolDisplay(t)
+	return e.title, e.body, e.icon
+}
+
+func computeMobileToolDisplay(t message) (title, body, icon string) {
 	body = strings.TrimSpace(cleanDisplayText(t.body))
 	icon = "wrench"
 	if t.kind == agentrun.KindToolResult {
@@ -1702,7 +1760,7 @@ func (a *client) messageRowFrom(cx *el.Context, msgs []message, i int) el.Elemen
 		}
 		if bodyText != "" {
 			bubble.Child(
-				el.Text(bodyText).ID("msg-"+key).
+				el.Text(bodyText).ID("msg-" + key).
 					TextSize(bodySize).TextColor(ui.ink).LineHeight(1.48),
 			)
 		}

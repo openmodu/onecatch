@@ -504,7 +504,7 @@ func (a *client) syncTeamSessionMessages(scrollToEnd bool) {
 			})
 	}
 	prevDocs := make(map[string]*markdown.Doc, len(s.messages))
-	prevSigs := make(map[string]string, len(s.messages))
+	prevSigs := make(map[string]uint64, len(s.messages))
 	for _, m := range s.messages {
 		if m.doc != nil {
 			prevDocs[m.key] = m.doc

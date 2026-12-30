@@ -8,10 +8,10 @@ import (
 	"log"
 	"net"
 	"net/url"
-	"reflect"
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dyike/keel/gio/io/key"
@@ -985,7 +985,31 @@ func (a *client) followRun() {
 	a.stopStream = cancel
 	generation, workerID, id := a.generation, a.run.WorkerID, a.run.ID
 	go func() {
-		err := a.service.WatchRun(ctx, workerID, id, func(view mobile.RunView) {
+		// Coalesce bursty streaming deltas to ~90ms so Markdown shaping and
+		// transcript rebuilds run at ~11 Hz instead of 40-60 Hz on mobile CPUs,
+		// while delivering the first update and terminal status changes immediately.
+		const streamCoalesce = 90 * time.Millisecond
+		var (
+			mu        sync.Mutex
+			pending   mobile.RunView
+			hasPend   bool
+			lastFlush time.Time
+			timer     *time.Timer
+		)
+		flush := func() {
+			mu.Lock()
+			if !hasPend {
+				mu.Unlock()
+				return
+			}
+			view := pending
+			hasPend = false
+			lastFlush = time.Now()
+			if timer != nil {
+				timer.Stop()
+				timer = nil
+			}
+			mu.Unlock()
 			core.UpdateIf(func() bool {
 				if generation != a.generation || sameRunStreamView(a.run, view) {
 					return false
@@ -993,7 +1017,23 @@ func (a *client) followRun() {
 				a.show(view)
 				return true
 			})
+		}
+		err := a.service.WatchRun(ctx, workerID, id, func(view mobile.RunView) {
+			mu.Lock()
+			pending = view
+			hasPend = true
+			elapsed := time.Since(lastFlush)
+			if view.Status != "running" || lastFlush.IsZero() || elapsed >= streamCoalesce {
+				mu.Unlock()
+				flush()
+				return
+			}
+			if timer == nil {
+				timer = time.AfterFunc(streamCoalesce-elapsed, flush)
+			}
+			mu.Unlock()
 		})
+		flush()
 		core.UpdateIf(func() bool {
 			if generation != a.generation {
 				return false
@@ -1163,7 +1203,7 @@ func (a *client) pollRun() {
 			}
 			wasStale := a.stale
 			a.syncRecovered()
-			if !wasStale && reflect.DeepEqual(a.run, fresh) {
+			if !wasStale && sameRunStreamView(a.run, fresh) {
 				a.followRun()
 				return false
 			}

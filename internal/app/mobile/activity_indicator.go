@@ -78,13 +78,16 @@ func containsAny(s string, patterns ...string) bool {
 }
 
 func classifyToolActivity(t message) agentActivity {
+	return cachedToolDisplay(t).activity
+}
+
+func computeToolActivity(t message, body, icon string) agentActivity {
 	switch t.kind {
 	case agentrun.KindReasoning:
 		return agentActivity{icon: "brain-circuit", label: "思考中"}
 	case agentrun.KindFileChange:
 		return agentActivity{icon: "file-diff", label: "修改代码"}
 	}
-	_, body, icon := mobileToolDisplay(t)
 	switch icon {
 	case "book-open":
 		return agentActivity{icon: "book-open", label: "阅读代码"}
@@ -122,8 +125,9 @@ func activeProcessActivity(m message) agentActivity {
 // semantic icon showing what the agent is actively doing (thinking, running
 // unit tests, executing scripts, editing code, searching, etc.).
 //
-// Invalidation runs at ~30fps ONLY while active && !ReducedMotion(), stopping
-// completely with zero idle redraws once the step settles.
+// Invalidation runs at ~15fps (66ms) ONLY while active && !ReducedMotion(),
+// keeping the tiny 22dp ring smooth while halving full-window GPU/Glass passes
+// on mobile GPUs and stopping completely with zero idle redraws once settled.
 func agentActivityGlyph(cx *el.Context, innerIcon, label string, active bool) el.Element {
 	if innerIcon == "" {
 		innerIcon = "brain-circuit"
@@ -137,7 +141,7 @@ func agentActivityGlyph(cx *el.Context, innerIcon, label string, active bool) el
 			return
 		}
 		if gtx.Enabled() {
-			gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(33 * time.Millisecond)})
+			gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(66 * time.Millisecond)})
 		}
 		size := gtx.Constraints.Max
 		center := f32.Pt(float32(size.X)*0.5, float32(size.Y)*0.5)

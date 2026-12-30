@@ -126,9 +126,11 @@ func loadMobileFonts() {
 		families = append(families, "Google Sans")
 	}
 
-	if roboto := loadVariableFamily("/system/fonts/Roboto-Regular.ttf", "Roboto", font.Regular); len(roboto) > 0 {
-		extra = append(extra, roboto...)
-		families = append(families, "Roboto")
+	if len(families) == 0 {
+		if roboto := loadVariableFamily("/system/fonts/Roboto-Regular.ttf", "Roboto", font.Regular); len(roboto) > 0 {
+			extra = append(extra, roboto...)
+			families = append(families, "Roboto")
+		}
 	}
 
 	// Alias Android's native monospace font to the first MonoFace slot so code
@@ -158,12 +160,44 @@ func cleanDisplayText(s string) string {
 	if s == "" {
 		return ""
 	}
-	s = ansiEscapePattern.ReplaceAllString(s, "")
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	s = strings.ReplaceAll(s, "\r", "\n")
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return ""
+	}
+	// Fast zero-allocation path for already-clean text (the common case for
+	// agent prose, user prompts, and structured tool payloads).
+	needsClean := false
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if c < 0x20 && c != '\n' || c == 0x7f {
+			needsClean = true
+			break
+		}
+		if c >= 0x80 {
+			for _, r := range trimmed[i:] {
+				if r == '\t' || r == '\r' || r == 0xfe0f || r == 0xfe0e ||
+					r == 0x200b || r == 0x200c || r == 0x200d || r == 0xfeff ||
+					(r != '\n' && unicode.IsControl(r)) {
+					needsClean = true
+					break
+				}
+			}
+			break
+		}
+	}
+	if !needsClean {
+		return trimmed
+	}
+	if strings.IndexByte(trimmed, 0x1b) >= 0 {
+		trimmed = ansiEscapePattern.ReplaceAllString(trimmed, "")
+	}
+	if strings.IndexByte(trimmed, '\r') >= 0 {
+		trimmed = strings.ReplaceAll(trimmed, "\r\n", "\n")
+		trimmed = strings.ReplaceAll(trimmed, "\r", "\n")
+	}
 	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
+	b.Grow(len(trimmed))
+	for _, r := range trimmed {
 		switch {
 		case r == '\t':
 			b.WriteString("  ")
