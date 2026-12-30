@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"path"
 	"strings"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/dyike/keel/gio/op/paint"
 	"github.com/dyike/keel/ui/core"
 	"github.com/dyike/keel/ui/el"
+	"github.com/kballard/go-shellquote"
 	"github.com/openmodu/onecatch/internal/app/keel/assets"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
@@ -21,6 +23,7 @@ import (
 type agentActivity struct {
 	icon  string
 	label string
+	until time.Time
 }
 
 func extractShellCommandText(t message, body string) string {
@@ -56,6 +59,26 @@ func extractShellCommandText(t message, body string) string {
 // communicates what the agent is running.
 func classifyCommandActivity(cmd string) agentActivity {
 	lower := strings.ToLower(strings.TrimSpace(cmd))
+	// Codex reports the login shell as part of commandExecution. Classify
+	// the command inside it, including searches for strings like "go test".
+	name, _, _ := strings.Cut(lower, " ")
+	switch path.Base(name) {
+	case "bash", "sh", "zsh", "fish":
+		if words, err := shellquote.Split(lower); err == nil && len(words) >= 3 && (words[1] == "-lc" || words[1] == "-c") {
+			lower = strings.TrimSpace(words[2])
+			name, _, _ = strings.Cut(lower, " ")
+		}
+	}
+	switch path.Base(name) {
+	case "rg", "grep", "find", "fd", "ls":
+		return agentActivity{icon: "search", label: "搜索"}
+	case "cat", "head", "tail", "less", "nl":
+		return agentActivity{icon: "book-open", label: "读取文件"}
+	case "sed":
+		if strings.HasPrefix(lower, "sed -n ") {
+			return agentActivity{icon: "book-open", label: "读取文件"}
+		}
+	}
 	switch {
 	case containsAny(lower,
 		"go test", "pytest", "py.test", "vitest", "jest", "cargo test",
@@ -121,28 +144,86 @@ func computeToolActivity(t message, body, icon string) agentActivity {
 	}
 }
 
-// activeProcessActivity derives the live activity from the trailing segment of
-// an active process group so the top title spinner, process header, and tool
-// rows always agree with the conversation stream:
-//   - If the newest item is reasoning prose, we are actively thinking.
-//   - If any tool call after the latest reasoning is still in-flight
-//     (!settled && !failed), report the latest in-flight tool.
-//   - Once every tool in the trailing batch has settled (or failed), the agent
-//     is processing those results and thinking about its next step.
-func activeProcessActivity(m message) agentActivity {
-	for i := len(m.tools) - 1; i >= 0; i-- {
-		t := m.tools[i]
-		if t.kind == agentrun.KindReasoning {
-			return agentActivity{icon: "brain-circuit", label: "思考中"}
-		}
-		if t.kind == agentrun.KindToolUse && !t.settled && !t.failed {
-			return classifyToolActivity(t)
+// A whole command can fit between two shared pages or team log reads. Give
+// the newest call a minimum display time from first observation on the phone.
+// The opening page is history. Refreshes must not restart the interval.
+const toolActivityDuration = 1500 * time.Millisecond
+
+func isActivityTool(t *message) bool {
+	return t.kind == agentrun.KindToolUse || (t.kind == agentrun.KindFileChange && !t.editPreview)
+}
+
+func latestTool(messages []message) *message {
+	for i := len(messages) - 1; i >= 0; i-- {
+		tools := messages[i].tools
+		for j := len(tools) - 1; j >= 0; j-- {
+			t := &tools[j]
+			if isActivityTool(t) {
+				return t
+			}
 		}
 	}
-	if len(m.tools) == 0 && len(m.steps) > 0 {
+	return nil
+}
+
+func trackToolActivity(previous, next []message) {
+	if previous == nil {
+		return
+	}
+	m := currentMessage(next)
+	if m == nil || !m.activeProcess || len(m.tools) == 0 {
+		return
+	}
+	t := &m.tools[len(m.tools)-1]
+	if !isActivityTool(t) {
+		return
+	}
+	if old := latestTool(previous); old != nil && old.kind == t.kind && old.streamID == t.streamID &&
+		(t.streamID != "" || old.key == t.key) {
+		t.toolVisibleUntil = old.toolVisibleUntil
+		return
+	}
+	t.toolVisibleUntil = time.Now().Add(toolActivityDuration)
+}
+
+// A running tool takes precedence over a quick parallel call. Only show
+// completion feedback while the group would otherwise say "thinking".
+func activeProcessActivity(m message) agentActivity {
+	for i := len(m.tools) - 1; i >= 0; i-- {
+		t := &m.tools[i]
+		if t.kind == agentrun.KindReasoning {
+			break
+		}
+		if t.kind == agentrun.KindToolUse && !t.settled && !t.failed {
+			return classifyToolActivity(*t)
+		}
+	}
+	if n := len(m.tools); n > 0 {
+		last := &m.tools[n-1]
+		if !last.toolVisibleUntil.IsZero() && time.Now().Before(last.toolVisibleUntil) {
+			act := classifyToolActivity(*last)
+			act.label = "已" + act.label
+			if last.failed {
+				act.label = "工具调用失败"
+			}
+			act.until = last.toolVisibleUntil
+			return act
+		}
+	} else if len(m.steps) > 0 {
 		return agentActivity{icon: "list-tree", label: "执行步骤"}
 	}
 	return agentActivity{icon: "brain-circuit", label: "思考中"}
+}
+
+func currentMessage(messages []message) *message {
+	for i := len(messages) - 1; i >= 0; i-- {
+		m := &messages[i]
+		// Team follow-ups have no editable workbench queue ID.
+		if m.queueID == "" && m.label != "待发送" {
+			return m
+		}
+	}
+	return nil
 }
 
 // conversationActiveActivity derives the current semantic activity from the
@@ -157,13 +238,7 @@ func conversationActiveActivity(status, errMsg string, messages []message) (agen
 	}
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case "running", "dispatching", "in_progress":
-		for i := len(messages) - 1; i >= 0; i-- {
-			m := messages[i]
-			// Queued ("待发送") follow-ups belong to a future turn; look at the
-			// active item immediately preceding them.
-			if m.queueID != "" {
-				continue
-			}
+		if m := currentMessage(messages); m != nil {
 			if m.permission != "" {
 				return agentActivity{icon: "shield-alert", label: "等待授权"}, false
 			}
@@ -171,12 +246,11 @@ func conversationActiveActivity(status, errMsg string, messages []message) (agen
 				return agentActivity{icon: "message-square", label: "等待回答"}, false
 			}
 			if m.activeProcess {
-				return activeProcessActivity(m), true
+				return activeProcessActivity(*m), true
 			}
 			if m.streaming || (m.assistant && strings.TrimSpace(m.body) != "") {
 				return agentActivity{icon: "sparkles", label: "回复中"}, true
 			}
-			break
 		}
 		return agentActivity{icon: "brain-circuit", label: "思考中"}, true
 	case "queued", "pending":
@@ -189,14 +263,14 @@ func conversationActiveActivity(status, errMsg string, messages []message) (agen
 // agentActivityGlyph renders a compact 24x24dp high-contrast orbital spinner
 // with a centered semantic icon showing what the agent is actively doing.
 func agentActivityGlyph(cx *el.Context, innerIcon, label string, active bool) el.Element {
-	return agentActivityGlyphSized(cx, innerIcon, label, 24, active)
+	return agentActivityGlyphSized(cx, agentActivity{icon: innerIcon, label: label}, 24, active)
 }
 
 // titleActivityGlyph renders a 28x28dp concentric orbital activity indicator
 // sized to sit flush on the right side of the 44dp (R=22) floating top title
 // capsule (8dp top/bottom/right inset: 14dp inner radius + 8dp = 22dp).
 func titleActivityGlyph(cx *el.Context, act agentActivity) el.Element {
-	return agentActivityGlyphSized(cx, act.icon, act.label, 28, true)
+	return agentActivityGlyphSized(cx, act, 28, true)
 }
 
 func activityRingColors() (bg, track, arc, head, icon color.NRGBA) {
@@ -228,7 +302,8 @@ func fillDot(ops *op.Ops, center f32.Point, radius float32, clr color.NRGBA) {
 // spinner (full subtle track + bold 145-degree rotating arc with rounded head)
 // framing a centered semantic icon. Invalidation runs at ~30fps (33ms) ONLY
 // while active && !ReducedMotion(), stopping completely once settled.
-func agentActivityGlyphSized(cx *el.Context, innerIcon, label string, sizeDp float32, active bool) el.Element {
+func agentActivityGlyphSized(cx *el.Context, act agentActivity, sizeDp float32, active bool) el.Element {
+	innerIcon, label := act.icon, act.label
 	if innerIcon == "" {
 		innerIcon = "brain-circuit"
 	}
@@ -271,6 +346,9 @@ func agentActivityGlyphSized(cx *el.Context, innerIcon, label string, sizeDp flo
 				gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(33 * time.Millisecond)})
 			}
 			angle = float32(math.Mod(float64(gtx.Now.UnixNano())/1e9*2*math.Pi*1.15, 2*math.Pi))
+		} else if !act.until.IsZero() && gtx.Enabled() {
+			// Reduced motion still needs a single frame to retire feedback.
+			gtx.Execute(op.InvalidateCmd{At: act.until})
 		}
 		const sweep = float32(2.53) // ~145 degrees: unmistakable rotating gap
 		sx := center.X + radius*float32(math.Cos(float64(angle)))

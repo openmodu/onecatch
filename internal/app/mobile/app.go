@@ -418,6 +418,9 @@ func (a *client) stopPoll() {
 
 func (a *client) navigate(p screen) {
 	a.stopPoll()
+	if p == pairing || p == usage {
+		a.stopTeamPoll()
+	}
 	a.detailSlide = detailSlide{}
 	a.replyGrowth = replyGrowth{}
 	if a.page == inbox && p == conversation && !el.ReducedMotion() {
@@ -1154,11 +1157,11 @@ func (a *client) setForeground(focused bool) {
 	if !wasUnfocused || !focused {
 		return
 	}
-	if a.busy || a.syncing || a.device.ID == "" {
+	if a.teamVisible() {
+		a.refreshTeam(false)
 		return
 	}
-	if a.inTeamMode() && a.page != pairing && a.page != usage {
-		a.refreshTeam(false)
+	if a.busy || a.syncing || a.device.ID == "" {
 		return
 	}
 	if a.page == inbox || a.page == conversation && (!a.stale || a.pollFailures > 0) {

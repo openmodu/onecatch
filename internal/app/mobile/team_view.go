@@ -298,7 +298,7 @@ func (a *client) renderTeamSidebar(cx *el.Context, root *el.DivEl) {
 	navItem("briefing", "简报", "file-text", briefingN, activeView == "briefing", func() { a.openTeamView("briefing") })
 	navItem("activity", "任务与频道", "list-tree", 0, activeView == "activity", func() { a.openTeamView("activity") })
 
-	running, queued, recent := teamJobBuckets(a.team.snapshot.State.Jobs)
+	running, queued, recent := a.teamJobBuckets()
 	jobSection := func(title string, jobs []domain.Job, dotColor color.NRGBA) {
 		if len(jobs) == 0 {
 			return
@@ -458,7 +458,7 @@ func (a *client) teamDetailSubtitle(view string) (dot color.NRGBA, status, meta 
 		}
 		return ui.muted, "暂无简报", "· 重点结论自动汇总"
 	case "activity":
-		running, queued, _ := teamJobBuckets(a.team.snapshot.State.Jobs)
+		running, queued, _ := a.teamJobBuckets()
 		chCount := 0
 		for _, ch := range a.team.snapshot.State.Channels {
 			if !ch.Archived {
@@ -729,7 +729,7 @@ func (a *client) teamViewTitle(view string) string {
 func (a *client) findTeamJob(id string) (domain.Job, bool) {
 	for _, j := range a.team.snapshot.State.Jobs {
 		if j.ID == id {
-			return j, true
+			return a.teamJobForDisplay(j), true
 		}
 	}
 	return domain.Job{}, false
@@ -1412,7 +1412,7 @@ func (a *client) renderTeamActivity(cx *el.Context, root *el.DivEl, wide bool, t
 		list.Child(el.Div().Gap(8).Child(sectionLabel("工作主题频道"), chCard))
 	}
 
-	running, queued, recent := teamJobBuckets(a.team.snapshot.State.Jobs)
+	running, queued, recent := a.teamJobBuckets()
 	renderBucket := func(title string, jobs []domain.Job) {
 		if len(jobs) == 0 {
 			return
@@ -2171,7 +2171,7 @@ func (a *client) renderTeamOverlay(cx *el.Context) el.Element {
 				onClick: func() {
 					closeSheet()
 					a.team.jobID = job.ID
-					a.team.view = "job"
+					a.openTeamView("job")
 				},
 			})
 			sb := a.effectiveTeamJobSandbox(job)
@@ -2200,7 +2200,7 @@ func (a *client) renderTeamOverlay(cx *el.Context) el.Element {
 			disabled: s.loading,
 			onClick: func() {
 				closeSheet()
-				a.loadTeamSession(true)
+				a.loadTeamSession()
 			},
 		})
 		if hasJob {

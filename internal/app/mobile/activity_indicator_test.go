@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/dyike/keel/ui/el"
@@ -13,6 +14,7 @@ import (
 	"github.com/dyike/keel/ui/window"
 	"github.com/dyike/keel/ui/window/windowtest"
 	"github.com/openmodu/onecatch/internal/service/mobile"
+	"github.com/openmodu/onecatch/internal/service/teamrun"
 	"github.com/openmodu/onecatch/internal/service/worker"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
@@ -24,6 +26,30 @@ func TestClassifyToolActivitySemantics(t *testing.T) {
 		wantIcon  string
 		wantLabel string
 	}{
+		{
+			name:      "codex-search",
+			msg:       message{kind: agentrun.KindToolUse, body: `/usr/bin/bash -lc 'rg "go test" app.py'`},
+			wantIcon:  "search",
+			wantLabel: "搜索",
+		},
+		{
+			name:      "codex-read",
+			msg:       message{kind: agentrun.KindToolUse, body: `/bin/zsh -lc 'head -40 build.sh'`},
+			wantIcon:  "book-open",
+			wantLabel: "读取文件",
+		},
+		{
+			name:      "codex-test-package",
+			msg:       message{kind: agentrun.KindToolUse, body: `/usr/bin/bash -lc 'go test ./internal/search'`},
+			wantIcon:  "flask-conical",
+			wantLabel: "运行单元测试",
+		},
+		{
+			name:      "codex-command",
+			msg:       message{kind: agentrun.KindToolUse, body: `/usr/bin/bash -lc 'pwd'`},
+			wantIcon:  "terminal",
+			wantLabel: "执行命令",
+		},
 		{
 			name:      "reasoning",
 			msg:       message{kind: agentrun.KindReasoning, body: "分析架构"},
@@ -92,6 +118,141 @@ func TestClassifyToolActivitySemantics(t *testing.T) {
 				t.Fatalf("classifyToolActivity(%s) = %+v, want icon=%q label=%q", tc.name, got, tc.wantIcon, tc.wantLabel)
 			}
 		})
+	}
+}
+
+func TestCodexBatchedToolActivity(t *testing.T) {
+	a := &client{page: conversation, run: mobile.RunView{
+		ID: "r1", Runtime: "codex", Status: "running", Prompt: "检查项目",
+		Events: []agentrun.Event{{Kind: agentrun.KindReasoning, Text: "看看项目结构"}},
+	}}
+	a.scroll = kit.MessageScroller(nil, 92, a.row)
+	a.setMessages()
+	w := windowtest.New(t, window.Options{Width: 390, Height: 820, Content: el.Root(a)})
+	title := w.Find("会话详情")
+	glyph := func() []byte {
+		img, err := png.Decode(bytes.NewReader(w.Screenshot()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pixels []byte
+		for y := title.Y + 15; y < title.Y+29; y++ {
+			for x := title.X + title.Width - 29; x < title.X+title.Width-15; x++ {
+				r, g, b, _ := img.At(x, y).RGBA()
+				pixels = append(pixels, byte(r>>8), byte(g>>8), byte(b>>8))
+			}
+		}
+		return pixels
+	}
+	thinking := glyph()
+	// Both events can arrive in one shared page. Host and phone clocks may differ.
+	start := time.Unix(12345, 0)
+	a.run.Events = append(a.run.Events,
+		agentrun.Event{Kind: agentrun.KindToolUse, StreamID: "step:codex-tool-output-1", Text: `/usr/bin/bash -lc 'git status --short'`, At: start},
+		agentrun.Event{Kind: agentrun.KindToolResult, StreamID: "step:codex-tool-output-1", Phase: agentrun.StreamEnd, At: start.Add(time.Millisecond)},
+	)
+	a.setMessages()
+	act, active := conversationActiveActivity(a.run.Status, "", a.messages)
+	if !active || act.icon != "git-branch" || act.label != "已执行 Git 操作" {
+		t.Fatalf("batched command lost in header: %+v", act)
+	}
+	w.Want("已执行 Git 操作 · 1 个工具")
+	if bytes.Equal(thinking, glyph()) {
+		t.Fatal("the title still shows the thinking glyph")
+	}
+	a.run.Events = append(a.run.Events, agentrun.Event{Kind: agentrun.KindMessage, Text: "没有改动", Phase: agentrun.StreamSnapshot})
+	a.setMessages()
+	if act, _ := conversationActiveActivity(a.run.Status, "", a.messages); act.label != "回复中" {
+		t.Fatalf("tool masked reply: %+v", act)
+	}
+	w.WantNot("已执行 Git 操作")
+}
+
+func TestCodexToolActivityExpires(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := &client{run: mobile.RunView{ID: "r1", Runtime: "codex", Status: "running", Prompt: "检查"}}
+		a.scroll = kit.MessageScroller(nil, 92, a.row)
+		a.setMessages()
+		a.run.Events = []agentrun.Event{
+			{Kind: agentrun.KindToolUse, StreamID: "step:codex-tool-output-1", Text: "rg foo"},
+			{Kind: agentrun.KindToolResult, StreamID: "step:codex-tool-output-1"},
+		}
+		a.setMessages()
+		check := func(label string) {
+			t.Helper()
+			act, _ := conversationActiveActivity(a.run.Status, "", a.messages)
+			if act.label != label || processSummary(a.messages[1]).activity != act {
+				t.Fatalf("header and process should show %s, got %+v", label, act)
+			}
+		}
+		time.Sleep(toolActivityDuration - time.Millisecond)
+		check("已搜索")
+		a.run.Queued = []worker.QueuedInstruction{{Text: "稍后处理"}}
+		a.setMessages()
+		time.Sleep(time.Millisecond)
+		check("思考中")
+		a.setMessages()
+		check("思考中")
+
+		a.run.Events = append(a.run.Events, agentrun.Event{Kind: agentrun.KindToolUse, StreamID: "step:codex-tool-output-2", Text: "go test ./..."})
+		a.setMessages()
+		time.Sleep(10 * time.Second)
+		check("运行单元测试")
+		a.run.Events = append(a.run.Events, agentrun.Event{Kind: agentrun.KindToolResult, StreamID: "step:codex-tool-output-2", Phase: agentrun.StreamEnd})
+		a.setMessages()
+		check("思考中")
+	})
+}
+
+func TestCodexTeamToolActivity(t *testing.T) {
+	a := teamTestClient(t)
+	a.mode, a.team.view, a.team.jobID = "team", "session", "j1"
+	s := &a.team.session
+	s.taskID, s.jobID = "ts_1", "j1"
+	session := teamrun.Session{ID: s.taskID, JobID: s.jobID, Harness: "codex", Status: "running"}
+	update := func(events ...agentrun.Event) {
+		view := worker.TeamSessionView{Session: session, NextOffset: s.nextOffset + int64(len(events))}
+		for _, event := range events {
+			view.Records = append(view.Records, teamrun.Record{Turn: 1, Event: event})
+		}
+		a.applyTeamSession(view, s.nextOffset)
+	}
+	check := func(icon, label string) {
+		t.Helper()
+		got, active := conversationActiveActivity(s.session.Status, "", s.messages)
+		if !active || got.icon != icon || got.label != label {
+			t.Fatalf("want %s %s, got %+v", icon, label, got)
+		}
+	}
+	// Opening a running session must not replay completed history.
+	update(agentrun.Event{Kind: agentrun.KindToolUse, StreamID: "codex-tool-output-old", Text: "git log"},
+		agentrun.Event{Kind: agentrun.KindToolResult, StreamID: "codex-tool-output-old"})
+	check("brain-circuit", "思考中")
+	update(agentrun.Event{Kind: agentrun.KindToolUse, StreamID: "codex-tool-output-1", Text: `/usr/bin/bash -lc 'cat README.md'`},
+		agentrun.Event{Kind: agentrun.KindToolResult, StreamID: "codex-tool-output-1", Text: "hello"})
+	check("book-open", "已读取文件")
+	update(agentrun.Event{Kind: agentrun.KindToolUse, StreamID: "codex-tool-output-mcp", Text: "search", Revision: 1})
+	check("search", "搜索")
+	update(agentrun.Event{Kind: agentrun.KindToolUse, StreamID: "codex-tool-output-mcp", Text: `search {"query":"test"}`, Revision: 2},
+		agentrun.Event{Kind: agentrun.KindToolResult, StreamID: "codex-tool-output-mcp", Failed: true})
+	check("search", "工具调用失败")
+	if got := processSummary(s.messages[0]); got.tools != 3 || got.failed != 1 {
+		t.Fatalf("revised call counted twice: %+v", got)
+	}
+	update(agentrun.Event{Kind: agentrun.KindToolUse, StreamID: "codex-tool-output-2", Text: `/usr/bin/bash -lc 'go test ./...'`},
+		agentrun.Event{Kind: agentrun.KindToolResult, StreamID: "codex-tool-output-2", Phase: agentrun.StreamStart})
+	check("flask-conical", "运行单元测试")
+	update(agentrun.Event{Kind: agentrun.KindToolResult, StreamID: "codex-tool-output-2", Phase: agentrun.StreamDelta, Text: "ok"},
+		agentrun.Event{Kind: agentrun.KindToolUse, StreamID: "codex-tool-output-3", Text: "git log"},
+		agentrun.Event{Kind: agentrun.KindToolResult, StreamID: "codex-tool-output-3"})
+	check("flask-conical", "运行单元测试")
+	update(agentrun.Event{Kind: agentrun.KindToolResult, StreamID: "codex-tool-output-2", Phase: agentrun.StreamEnd},
+		agentrun.Event{Kind: agentrun.KindFileChange, Text: "README.md"})
+	check("file-diff", "已修改文件")
+	session.Status = "completed"
+	update()
+	if act, active := conversationActiveActivity(s.session.Status, "", s.messages); active || act.label != "" {
+		t.Fatalf("terminal status masked by tool: %+v", act)
 	}
 }
 

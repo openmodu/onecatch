@@ -436,3 +436,19 @@ go vet ./internal/repo/workflows ./internal/usecase/workflows ./internal/service
 - 在 `GOWORK=off` 下复验通过：`go mod verify`、`EGL_PLATFORM=surfaceless go test ./internal/app/mobile ./internal/app/keel ./cmd/app -count=1`、`go vet ./internal/app/mobile ./internal/app/keel ./cmd/app` 与 `ANDROID_HOME=/home/ityike/Android/Sdk go tool keel build -target android -arch arm64`（产出 `dist/android/onecatch-keel.apk`）。
 
 本机当前未连接 `adb` 真机，尚未在 Android 实体机上安装复测 `v0.6.16` 对应的最终 APK；测试与 APK 编译通过不等同于真机验收。
+
+## 手机自主团队执行状态停在打开时（2026-12-30）
+
+用户反馈手机查看自主团队任务时状态没有持续更新。移动端的 `refreshTeam` 原先只读团队快照。任务会话的标题、工具状态和中断按钮优先使用 `TeamSession`，这份数据只在打开、手动刷新或追加指令后读取。修复前，`TestTeamSessionPollFollowsExecution` 用本机配对的 HTTPS 测试服务模拟排队后开始执行，3 秒内只收到首次会话请求，手机仍显示排队。`TestTeamQueuedFollowUpDoesNotMaskTool` 另复现了没有工作台队列 ID 的待发指令让“读取文件”变成“思考中”。
+
+现在可见的待运行、排队、派发和执行中会话每次读取完成后等 1 秒，按 `NextOffset` 读取新增记录。电脑端分开保存事件和会话状态，即使没有新增记录也要处理状态、待发队列和用量变化。任务结束或读取失败后，回到团队快照的刷新节奏。切换任务或离开页面时取消会话请求和计时器，返回前台时从原偏移量继续。任务列表按同一任务 ID 和电脑端时间采用较新的会话状态，保留调度器独有的计划、异常和待决策状态。
+
+全仓测试和移动端相关竞态测试通过。Pixel 8 上独立运行 Android 测试程序两轮，覆盖上述故障、前后台切换、无新记录时完成、历史阅读位置、问答草稿和长按滑动光标。配对服务使用模拟任务，界面使用离屏窗口，尚未在安装客户端与真实电脑任务之间联调。
+
+## 手机 Codex 执行动效只显示思考（2026-12-30）
+
+用户反馈执行期间看不到工具调用。本机一段 Codex 团队记录中，119 次有结束事件的调用有 55 次耗时不足 100 毫秒。工作台合并推送或团队按偏移量读取时，可以一次收到调用和结果。修复前，`TestCodexBatchedToolActivity` 和 `TestCodexTeamToolActivity` 都复现了 `transcript` 配对结果后，`activeProcessActivity` 直接返回“思考中”。
+
+工作台和团队会话在重建消息时通过 `trackToolActivity` 记录手机首次看到新工具的时间。执行中的工具优先。短调用在首次看到后的 1.5 秒内显示对应图标和完成或失败提示。新思考、回复、授权、问答或任务结束可提前切换。首次加载不回放历史，重复快照不延长提示，减少动态效果时只在到期时请求一帧。团队内同一轮、同一流的工具参数修订更新原调用。解析 Codex 的 `bash -lc` 等包装后再区分搜索、读文件、测试等操作。
+
+`TestCodexToolActivityExpires` 用模拟时钟验证到期、重复刷新和长命令。按事件时间每秒分组离线回放上述记录，含调用的 118 批中，91 批显示执行中的工具，27 批显示短调用完成或失败。全仓测试、移动端相关竞态测试和 Pixel 8 上两轮独立 Android 测试通过。图标变化由离屏截图验证，尚未在已安装的客户端上观察真实 Codex 任务。

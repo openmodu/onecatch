@@ -65,6 +65,7 @@ type message struct {
 	settled                      bool
 	editPreview                  bool
 	activeProcess                bool
+	toolVisibleUntil             time.Time
 	queueID                      string
 	canSteer                     bool
 	permTitle, permDesc, permCmd string
@@ -640,7 +641,7 @@ func messageSignature(m message) uint64 {
 	for _, t := range m.tools {
 		h.WriteString(t.key)
 		h.WriteByte(0)
-		if t.kind == agentrun.KindReasoning {
+		if t.kind == agentrun.KindReasoning || t.kind == agentrun.KindToolUse {
 			h.WriteString(t.body)
 			h.WriteByte(0)
 		}
@@ -760,6 +761,7 @@ func (a *client) setMessages() {
 		}
 	}
 	built := transcript(a.run)
+	trackToolActivity(a.messages, built)
 	a.messages = make([]message, 0, len(built))
 	keys := make([]string, 0, len(built))
 	var changed []string
@@ -948,8 +950,9 @@ func computeMobileToolDisplay(t message) (title, body, icon string) {
 		}
 	}
 	lower := strings.ToLower(name)
-	if name == "" {
-		lower = strings.ToLower(strings.TrimSpace(t.body))
+	// A command argument or path containing "search" or "web" is not a tool name.
+	if name == "" && !strings.ContainsAny(body, " \n\t") {
+		lower = strings.ToLower(body)
 	}
 	action := "调用工具"
 	switch {

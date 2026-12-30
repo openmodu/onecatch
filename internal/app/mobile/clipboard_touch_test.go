@@ -18,10 +18,10 @@ import (
 	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/locale"
 	"github.com/dyike/keel/ui/theme"
+	domain "github.com/openmodu/onecatch/internal/domain/team"
 	"github.com/openmodu/onecatch/internal/service/mobile"
 	"github.com/openmodu/onecatch/internal/service/worker"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
-	domain "github.com/openmodu/onecatch/internal/domain/team"
 )
 
 func TestAndroidReplyDockLongPressPasteAcrossKeyboardAndExpansion(t *testing.T) {
@@ -437,6 +437,12 @@ func TestAllMobileInputsLongPressAndCaretScrub(t *testing.T) {
 			setup: func() *client {
 				return &client{page: pairing, address: "192.168.1.10:9232"}
 			},
+		},
+		{
+			name:  "team-session-question",
+			label: "执行范围",
+			w:     390, h: 812,
+			setup: func() *client { return teamQuestionClient(t) },
 		},
 		{
 			name:  "team-decision-reply",
