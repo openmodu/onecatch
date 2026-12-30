@@ -492,3 +492,13 @@ Keel v0.6.22 默认的 Markdown 一级和二级标题分别为 24sp、20sp，正
 用户追加的待发消息现在有持久化 ID。旧记录用入队时间识别，有歧义时拒绝操作。队列修改与派发共用事务锁，同时核对会话、消息 ID 和原文。已被领取或被另一端修改时保留编辑稿供复制。手机复用工作台气泡菜单和编辑框，提交到团队会话。编辑框顶部固定，保留下拉关闭。电脑端复用待发送列表，队列变化可独立刷新，无需重建正文文档。
 
 `TestTeamPendingMenuThroughPairedService` 通过配对测试服务读写临时队列，覆盖保存、撤回、冲突和草稿隔离。`TestTeamPendingAndSentMessageCopy` 检查待发送原文、已发送用户消息和 Markdown 回复的剪贴板内容。`TestTeamPendingConversationControls` 检查电脑端按钮和队列刷新。`TestTeamPendingEditRecallAndClaim` 验证同文消息、原附件、派发顺序和领取后的保护。全仓测试、相关竞态测试、静态检查和 Pixel 8 两轮独立 Android 测试通过。键盘缩放、长按、滑动光标和下拉关闭均有回归覆盖。电脑端保留正在运行的进程，未用已安装的两端操作用户的真实队列。
+
+## agy 插入消息后显示运行出错（2026-12-31）
+
+iPad 截图中，执行命令显示「工具未返回错误详情」，下方出现 `Antigravity CLI stopped: cancelled`。本机记录显示，12 月 30 日 23:39:38 先有 `instruction.steered`，随后是无输出的失败工具结果和 ACP 的 `stopReason: cancelled`。第 52 轮状态为 interrupted，约 0.8 秒后同一条指令被领取，第 53 轮沿用原会话并成功完成。原日志没有保存发给 AGY 的完整提示词。
+
+`SteerInstruction` 会中断执行，再恢复原会话。修复前，`TestHostedAgySteerDuringTool` 用模拟 ACP 进程复现了两个错误提示，还在恢复请求中读到了上一条指令和插入指令拼接的正文。直接对话中，AGY 已开始输出正文、思考流或调用工具且能恢复会话时，调度器不再重发本轮已投递的文字和附件。单独收到 `KindStarted` 可能只是预分配会话，仍需保留未送达的指令。
+
+ACP 客户端按调用方上下文判断中断。正常结束时也会关闭问答上下文，不能用它判断。只有主动中断后收到取消回执才省略失败事件。AGY 在中断后返回的无输出工具失败会等回执确认，再显示「已中断」。已有错误详情、先前失败或 AGY 自行取消仍按错误处理。历史读取仅在步骤中断且结尾匹配旧版取消事件时修正显示，工具还要有本步骤内先于失败的调整方向记录。原日志不改写。
+
+`TestAgyInterruptedBeforePromptKeepsInbox`、`TestAgyInterruptionKeepsRealErrors` 和 `TestLegacyAgyInterruption` 覆盖投递前中断、真实错误和旧记录。用上述两轮日志的副本离线回放，桌面详情、完整历史和移动端对话均保留一条中断结果，移动端工具组失败数为零。全仓测试、三轮相关竞态测试、静态检查和 macOS 编译通过。尚未用已安装的 iPad 和电脑客户端联调真实 AGY。

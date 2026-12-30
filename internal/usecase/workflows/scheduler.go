@@ -25,9 +25,10 @@ const (
 // stepResult is what a step goroutine reports back to the scheduler. The
 // scheduler is the only writer of the Run, so goroutines never touch it.
 type stepResult struct {
-	step      domainworkflows.Step
-	sessionID string
-	outcome   domainworkflows.Outcome
+	step           domainworkflows.Step
+	sessionID      string
+	inboxDelivered bool
+	outcome        domainworkflows.Outcome
 	// failure is a retryable problem with the step itself; pause is an
 	// infrastructure condition that retrying cannot fix.
 	failure string
@@ -322,8 +323,12 @@ func (s *Usecase) applyStepResult(ctx context.Context, task domaintasks.Task, de
 	}
 	switch {
 	case item.err != nil && (ctx.Err() != nil || errors.Is(item.err, context.Canceled)):
-		// Interrupted, or cancelled because a sibling paused the run. The step
-		// keeps its session and inbox and runs again on resume.
+		// A resumed Agy session already contains the prompt it started
+		// answering. Replaying it would prepend old text and images to the
+		// steering message. Keep the inbox if setup was interrupted instead.
+		if item.inboxDelivered && item.sessionID != "" {
+			node.Inbox = nil
+		}
 		node.Status = domainworkflows.NodePending
 		node.FinishedAt = s.now()
 		run.Nodes[stepID] = node
@@ -472,8 +477,17 @@ func (s *Usecase) executeStep(ctx context.Context, task domaintasks.Task, worksp
 	collector := s.newRuntimeCollector(run.ID, stepRun.ID, previousContextTokens)
 	var startedMu sync.Mutex
 	var startedSession string
+	var inboxDelivered bool
+	trackInbox := directAgentDefinition(definition) && step.Runtime == string(agentrun.RuntimeAgy) && len(run.Nodes[step.ID].Inbox) > 0
 	baseSink := collector.Sink()
 	stepSink := func(event agentrun.Event) {
+		// KindStarted can precede session/prompt (including preallocation).
+		// Only a response stream or tool call confirms work on this prompt.
+		if trackInbox && event.StreamID != "" && (event.Kind == agentrun.KindMessage || event.Kind == agentrun.KindReasoning || event.Kind == agentrun.KindToolUse) {
+			startedMu.Lock()
+			inboxDelivered = true
+			startedMu.Unlock()
+		}
 		if event.Kind == agentrun.KindStarted {
 			if id := strings.TrimSpace(event.Text); id != "" {
 				startedMu.Lock()
@@ -515,9 +529,9 @@ func (s *Usecase) executeStep(ctx context.Context, task domaintasks.Task, worksp
 	if result.SessionID == "" && startedSession != "" {
 		result.SessionID = startedSession
 	}
+	out := stepResult{step: step, sessionID: result.SessionID, inboxDelivered: inboxDelivered}
 	startedMu.Unlock()
 	stepRun.SessionIDAfter = result.SessionID
-	out := stepResult{step: step, sessionID: result.SessionID}
 
 	switch {
 	case ctx.Err() != nil:

@@ -1579,6 +1579,9 @@ func (a *Service) getRunDetail(ctx context.Context, runID string, transcriptLimi
 			return RunDetail{}, listErr
 		}
 		views, usage := foldRuntimeEventViewsForRuntime(stepRun.ID, items, needsUsageBackfill(detail.StepRuns[stepIndex]), agentrun.Runtime(stepRun.Runtime))
+		if legacyAgyCancellation(stepRun, views) {
+			views = restoreAgyCancellation(stepRun, views, events)
+		}
 		restoreTraeToolArguments(views, traeTools)
 		restoreCodexToolCalls(views, codexTools)
 		applyUsageBackfill(&detail.StepRuns[stepIndex], usage)
@@ -1630,6 +1633,7 @@ func (a *Service) GetRunTranscript(ctx context.Context, runID string) ([]Runtime
 		return nil, err
 	}
 	out := []RuntimeEventView{}
+	var events []domainworkflows.WorkflowEvent
 	dshHistory := make(dshHistoryCache)
 	traeTools := map[string]map[string]string{}
 	codexTools := map[string][]agentrun.CodexToolHistory{}
@@ -1639,6 +1643,15 @@ func (a *Service) GetRunTranscript(ctx context.Context, runID string) ([]Runtime
 			return nil, listErr
 		}
 		views, _ := foldRuntimeEventViews(stepRun.ID, items, false)
+		if legacyAgyCancellation(stepRun, views) {
+			if events == nil {
+				events, err = a.store.Repos.Workflows.ListEvents(ctx, runID, 0, 10_000)
+				if err != nil {
+					return nil, err
+				}
+			}
+			views = restoreAgyCancellation(stepRun, views, events)
+		}
 		restoreTraeToolArguments(views, traeTools)
 		restoreCodexToolCalls(views, codexTools)
 		views = dshHistory.restore(&stepRun, views)

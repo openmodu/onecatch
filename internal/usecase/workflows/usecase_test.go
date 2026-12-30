@@ -1188,6 +1188,44 @@ func TestDshImageQueueMatchesOneTurn(t *testing.T) {
 	}
 }
 
+func TestAgyInterruptedBeforePromptKeepsInbox(t *testing.T) {
+	def := domainworkflows.Definition{
+		ID: "single_agent", Name: "Single Agent",
+		Policy: domainworkflows.Policy{MaxConsecutiveFailures: 2, StepTimeoutSeconds: 10},
+		Steps:  []domainworkflows.Step{{ID: "execute", Name: "Execute", Runtime: "agy"}},
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	engine := &scriptedEngine{
+		available: map[agentrun.Runtime]bool{agentrun.RuntimeAgy: true},
+		onCall: func(i int) {
+			if i == 1 {
+				cancel()
+			}
+		},
+		scripts: []engineScript{
+			{result: success("OK", "same")},
+			{events: []agentrun.Event{{Kind: agentrun.KindStarted, Text: "same"}}, err: context.Canceled},
+			{result: success("OK", "same")},
+		},
+	}
+	uc, _, task := setupUsecase(t, def, engine)
+	run, err := uc.ExecuteTask(t.Context(), task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paused, err := uc.ResumeRun(ctx, run.ID, "pending")
+	if err != nil && !errors.Is(err, context.Canceled) || paused.PauseReason != PauseReasonInterrupted {
+		t.Fatalf("interruption: %s %v", paused.PauseReason, err)
+	}
+	if _, err := uc.ResumeRun(t.Context(), run.ID, "correction"); err != nil {
+		t.Fatal(err)
+	}
+	if len(engine.calls) != 3 || engine.calls[2].ResumeSessionID != "same" || engine.calls[2].Prompt != "pending\n\n---\n\ncorrection" {
+		t.Fatalf("lost unsent instruction: %+v", engine.calls)
+	}
+}
+
 func TestRecoverRunRestoresStartedSessionIdempotently(t *testing.T) {
 	def := domainworkflows.Definition{
 		ID:     "single_agent",

@@ -110,9 +110,13 @@ type acpClient struct {
 	tools       map[string]acpTool
 	toolChanges map[string][]FileChange
 
-	turnCtx       context.Context
-	turnCancel    context.CancelFunc
-	elicitationWG sync.WaitGroup
+	// The host cancels runCtx on interruption. turnCtx also closes during
+	// normal elicitation cleanup, before we process the prompt response.
+	runCtx          context.Context
+	turnCtx         context.Context
+	turnCancel      context.CancelFunc
+	elicitationWG   sync.WaitGroup
+	pendingFailures []Event
 }
 
 // acpEnvelope is one JSON-RPC frame in either direction.
@@ -259,10 +263,12 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 		encoder:    json.NewEncoder(stdin),
 		remote:     remote,
 		tools:      make(map[string]acpTool),
+		runCtx:     ctx,
 		turnCtx:    turnCtx,
 		turnCancel: turnCancel,
 	}
 	defer client.closePendingElicitations()
+	defer client.flushPendingFailures(false, sink)
 	cancelDone := make(chan struct{})
 	defer close(cancelDone)
 	go func() {
@@ -304,6 +310,9 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 	// Apply options serially. Changing the model can replace the effort menu.
 	nextOption := 0
 	advance := func(config json.RawMessage) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if nextOption < len(command.options) {
 			opt := command.options[nextOption]
 			if launch.runtime == RuntimeDsh && opt.id == "reasoning_effort" {
@@ -449,7 +458,9 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 					}
 				}
 			}
+			client.writeMu.Lock()
 			client.sessionID = response.SessionID
+			client.writeMu.Unlock()
 			if req.dshWorkspaceFile != "" {
 				if err := updateDshProject(req.dshWorkspaceFile, req.Workspace, response.SessionID); err != nil {
 					return client.result(), fmt.Errorf("attach dsh session to workspace: %w", err)
@@ -465,7 +476,7 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 		case acpIDPrompt:
 			client.closePendingElicitations()
 			if len(envelope.Error) > 0 {
-				client.completed = true
+				client.markCompleted()
 				client.succeeded = false
 				sink(Event{Kind: KindError, Text: acpErrorText(envelope.Error), Raw: line, At: now()})
 				return client.result(), nil
@@ -483,7 +494,7 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 				client.recordUsage(response.Meta, line, sink)
 			}
 			client.finishTurn(response.StopReason, "", line, sink)
-			return client.result(), nil
+			return client.result(), ctx.Err()
 		}
 	}
 
@@ -518,6 +529,34 @@ func (c *acpClient) sendCancel() {
 		"params":  map[string]string{"sessionId": sessionID},
 	})
 	c.writeMu.Unlock()
+}
+
+// Synchronize the terminal transition with the cancellation writer.
+func (c *acpClient) markCompleted() bool {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.completed {
+		return false
+	}
+	c.completed = true
+	return true
+}
+
+func (c *acpClient) hostInterrupted() bool {
+	return c.runCtx != nil && c.runCtx.Err() == context.Canceled
+}
+
+func (c *acpClient) flushPendingFailures(interrupted bool, sink Sink) {
+	for _, e := range c.pendingFailures {
+		if interrupted {
+			e.Failed = false
+			if e.Kind == KindToolResult {
+				e.Text = "已中断"
+			}
+		}
+		sink(e)
+	}
+	c.pendingFailures = nil
 }
 
 // handleNotification translates one agent-initiated notification. Methods
@@ -598,7 +637,7 @@ func (c *acpClient) handleNotification(envelope acpEnvelope, line string, sink S
 		if emitImageBlocks(update.Content, at, sink) {
 			line = ""
 		}
-		tool := c.tools[update.ToolCallID]
+		tool, active := c.tools[update.ToolCallID]
 		if t := strings.TrimSpace(update.Title); t != "" {
 			tool.Title = t
 		}
@@ -617,17 +656,23 @@ func (c *acpClient) handleNotification(envelope acpEnvelope, line string, sink S
 		if update.ToolCallID != "" {
 			c.tools[update.ToolCallID] = tool
 		}
-		c.emitFileChanges(update, line, at, sink)
 		// Only a settled tool call is a result; in-progress updates are just
 		// the same call moving along and would double every entry.
 		if update.Status != "completed" && update.Status != "failed" {
+			c.emitFileChanges(update, line, at, sink)
 			return
 		}
-		delete(c.tools, update.ToolCallID)
 		resultText := strings.TrimSpace(tool.Output)
 		if resultText == "" {
 			resultText = acpRawOutputText(update.RawOutput)
 		}
+		// Agy marks in-flight tools failed without output on session/cancel.
+		// Wait for the prompt acknowledgement before changing that verdict.
+		if c.launch.runtime == RuntimeAgy && active && update.Status == "failed" && resultText == "" && c.hostInterrupted() {
+			sink = func(e Event) { c.pendingFailures = append(c.pendingFailures, e) }
+		}
+		c.emitFileChanges(update, line, at, sink)
+		delete(c.tools, update.ToolCallID)
 		sink(Event{
 			Kind:     KindToolResult,
 			Text:     resultText,
@@ -834,13 +879,19 @@ func (c *acpClient) handlePermission(ctx context.Context, envelope acpEnvelope, 
 // by a turn_completed update and by the prompt response, and the first one wins
 // so a later, less specific stop reason cannot overwrite it.
 func (c *acpClient) finishTurn(stopReason, agentResult, line string, sink Sink) {
-	if c.completed {
+	if !c.markCompleted() {
 		return
 	}
-	c.completed = true
+	interrupted := stopReason == "cancelled" && c.hostInterrupted()
+	c.flushPendingFailures(interrupted, sink)
 	at := c.now()
 	c.closeReasoningStream(at, sink)
 	c.closeMessageStream(at, sink)
+	if interrupted {
+		// Like EOF after cancellation, leave the step interrupted. The
+		// workflow owns the pause and any subsequent resume.
+		return
+	}
 	// "end_turn" is ACP's clean finish; "cancelled", "refusal", "error", and
 	// "max_tokens" all mean the agent stopped short of doing the work.
 	c.succeeded = stopReason == "end_turn" || stopReason == ""

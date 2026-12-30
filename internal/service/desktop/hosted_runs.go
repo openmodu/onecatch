@@ -127,6 +127,10 @@ func hostedRunView(run domainworkflows.Run, task domaintasks.Task, active bool) 
 		Runtime:      agentrun.Runtime(task.Harness), Sandbox: strings.TrimSpace(task.Sandbox), Model: strings.TrimSpace(task.Model), ReasoningEffort: strings.TrimSpace(task.ReasoningEffort),
 		Prompt: task.Prompt, Title: task.Title, Category: task.Category, Attachments: task.Attachments,
 		Status: status, CanSteer: active, Shared: true, UpdatedAt: updatedAt, StartedAt: run.StartedAt, Error: run.LastError}
+	// A steer briefly exposes the interrupted pause before the next dispatch.
+	if CanResumeQueuedInstruction(run) && view.Error == context.Canceled.Error() {
+		view.Error = ""
+	}
 	if saved, ok := run.RuntimeSettings[task.Harness]; ok && run.WorkflowID == directAgentWorkflowID {
 		view.ReasoningEffort = saved.ReasoningEffort
 	}

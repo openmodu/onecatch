@@ -593,3 +593,47 @@ func TestDshArkCLIModel(t *testing.T) {
 		t.Fatalf("model = %q, err = %v", model, err)
 	}
 }
+
+func TestAgyInterruptionKeepsRealErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name, stop, output            string
+		cancel, failBefore, wantError bool
+	}{
+		{name: "unsolicited", stop: "cancelled", wantError: true},
+		{name: "real failure during cancel", stop: "error", cancel: true, wantError: true},
+		{name: "earlier silent failure", stop: "cancelled", cancel: true, failBefore: true},
+		{name: "tool diagnostics", stop: "cancelled", cancel: true, output: "exit status 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			turn, closeTurn := context.WithCancel(ctx)
+			c := acpClient{launch: NewAgyRunner("").launch, now: time.Now, tools: make(map[string]acpTool), runCtx: ctx, turnCtx: turn, turnCancel: closeTurn}
+			var events []Event
+			sink := func(e Event) { events = append(events, e) }
+			notify := func(update string) {
+				c.handleNotification(acpEnvelope{Method: "session/update", Params: json.RawMessage(`{"update":` + update + `}`)}, "", sink)
+			}
+			notify(`{"sessionUpdate":"tool_call","kind":"execute","toolCallId":"cmd"}`)
+			if tc.cancel && !tc.failBefore {
+				cancel()
+			}
+			notify(`{"sessionUpdate":"tool_call_update","toolCallId":"cmd","status":"failed","rawOutput":"` + tc.output + `"}`)
+			if tc.failBefore {
+				cancel()
+			}
+			c.closePendingElicitations()
+			c.finishTurn(tc.stop, "", "", sink)
+			if c.succeeded || len(events) < 2 || events[1].Kind != KindToolResult || !events[1].Failed || events[1].Text != tc.output {
+				t.Fatalf("tool failure missing: %+v", events)
+			}
+			if tc.wantError {
+				if len(events) != 4 || events[2].Kind != KindError || events[3].Kind != KindResult || !events[3].Failed {
+					t.Fatalf("lost terminal failure: %+v", events)
+				}
+			} else if len(events) != 2 {
+				t.Fatalf("unexpected cancellation error: %+v", events)
+			}
+		})
+	}
+}
