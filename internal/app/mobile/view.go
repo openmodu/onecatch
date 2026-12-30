@@ -1202,13 +1202,18 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 				)
 		}
 		if a.hasProject(g.id) && wide {
-			section.Child(row().Gap(2).Child(
-				header.Grow().W(el.Dp(0)),
-				toolbarIconButton(cx, "plus", "在 "+g.name+" 新建任务", false, func() {
+			addBtn := el.Div().Size(el.Dp(44)).NoShrink().Rounded(22).Center().
+				Name("在 "+g.name+" 新建任务").
+				Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
+				OnClick(func() {
 					if !a.busy {
 						a.openOrFocusCompose(g.id)
 					}
-				}),
+				}).
+				Child(tabletIcon(cx, "plus", 15, ui.muted))
+			section.Child(row().Gap(2).Child(
+				header.Grow().W(el.Dp(0)),
+				addBtn,
 			))
 		} else {
 			section.Child(header)
