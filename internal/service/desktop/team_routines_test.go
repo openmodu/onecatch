@@ -217,8 +217,13 @@ func TestNoopCoachCreation(t *testing.T) {
 				t.Fatal("no requests")
 			}
 			first := <-runner.seen
-			if first.Workspace != a.routines.Data() || !strings.Contains(first.Prompt, "needs_decision") {
-				t.Fatal("wrong prompt or working directory")
+			wantDir, err := filepath.EvalSymlinks(a.routines.Data())
+			must(err)
+			if first.Workspace != wantDir {
+				t.Fatalf("coach workspace = %q, want %q", first.Workspace, wantDir)
+			}
+			if !strings.Contains(first.Prompt, "needs_decision") {
+				t.Fatal("coach prompt missing needs_decision")
 			}
 			if answer != "chat" {
 				if len(runner.seen) == 0 {

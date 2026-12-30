@@ -16,7 +16,11 @@ func TestDshWebLoginAndRouting(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fallback fixture")
 	}
-	home, ws := t.TempDir(), t.TempDir()
+	home, workspace := t.TempDir(), t.TempDir()
+	ws, err := filepath.EvalSymlinks(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", home)
 	var prompts atomic.Int32
 	var requestID string
@@ -143,7 +147,7 @@ done
 		t.Fatal(err)
 	}
 	engine := NewEngine(Config{Binaries: map[string]string{"dsh": stub}})
-	req := Request{Runtime: RuntimeDsh, Workspace: ws, Environment: []string{"HOME=" + home}, Sandbox: SandboxReadOnly, Prompt: "only this turn", LocalImages: []string{testAgentImage(t)}}
+	req := Request{Runtime: RuntimeDsh, Workspace: workspace, Environment: []string{"HOME=" + home}, Sandbox: SandboxReadOnly, Prompt: "only this turn", LocalImages: []string{testAgentImage(t)}}
 	var text string
 	var received bool
 	result, err := engine.Run(ctx, req, func(e Event) {
@@ -163,7 +167,7 @@ done
 	if _, err = engine.Run(ctx, req, nil); err == nil || prompts.Load() != 1 {
 		t.Fatal("wrong workspace was accepted")
 	}
-	req.Workspace = ws
+	req.Workspace = workspace
 	if _, err = engine.Run(ctx, req, nil); err == nil || prompts.Load() != 2 {
 		t.Fatal("expected rejected prompt")
 	}

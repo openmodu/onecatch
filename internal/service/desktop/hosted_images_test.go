@@ -27,11 +27,13 @@ func TestPhoneReadsConversationImagesWithPairedCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	app.runtimes.engine = agentrun.NewEngine(agentrun.Config{ModuIntegration: "cli", Binaries: map[string]string{"modu": binary}})
-	root := t.TempDir()
-	workspace, err := app.AddWorkspace(ctx, AddWorkspaceInput{Path: root})
+	workspace, err := app.AddWorkspace(ctx, AddWorkspaceInput{Path: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Absolute image references use the registered workspace root, which
+	// resolves aliases such as /var on macOS.
+	root := workspace.Path
 	png, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
 	imagePath := filepath.Join(root, "photo with space.png")
 	outside := filepath.Join(t.TempDir(), "outside.png")
