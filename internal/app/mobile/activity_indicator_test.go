@@ -223,10 +223,10 @@ func TestActiveProcessOrbitalActivityIndicator(t *testing.T) {
 		if err != nil {
 			t.Fatalf("decode idle png: %v", err)
 		}
-		// Right 24x24 slot: [maxX-34, maxX-10] x [minY+10, minY+34]
+		// Right 28x28 concentric slot: [maxX-36, maxX-8] x [minY+8, minY+36]
 		diffPixels := 0
-		for y := titleEl.Y + 10; y < titleEl.Y+34; y++ {
-			for x := titleEl.X + titleEl.Width - 34; x < titleEl.X+titleEl.Width-10; x++ {
+		for y := titleEl.Y + 8; y < titleEl.Y+36; y++ {
+			for x := titleEl.X + titleEl.Width - 36; x < titleEl.X+titleEl.Width-8; x++ {
 				if imgA.At(x, y) != imgB.At(x, y) {
 					diffPixels++
 				}

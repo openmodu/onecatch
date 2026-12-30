@@ -561,7 +561,7 @@ func (a *client) teamDetailHeader(cx *el.Context, view string, wide bool) *el.Di
 		}
 		titlePill.Child(textCol)
 		if liveActive {
-			titlePill.Pr(10).Child(titleActivityGlyph(cx, liveAct))
+			titlePill.Pr(8).Child(titleActivityGlyph(cx, liveAct))
 		}
 
 		right := row().Gap(8).NoShrink()
@@ -596,7 +596,7 @@ func (a *client) teamDetailHeader(cx *el.Context, view string, wide bool) *el.Di
 	}
 	titlePill.Child(textCol)
 	if liveActive {
-		titlePill.Pr(10).Child(titleActivityGlyph(cx, liveAct))
+		titlePill.Pr(8).Child(titleActivityGlyph(cx, liveAct))
 	}
 
 	bar := row().Gap(8).Px(12).H(el.Dp(conversationHeaderHeight)).NoShrink().Child(
@@ -1744,7 +1744,7 @@ func (a *client) teamSessionHeader(cx *el.Context, wide bool) el.Element {
 			),
 		)
 		if liveActive {
-			titleCol.Pr(10).Child(titleActivityGlyph(cx, liveAct))
+			titleCol.Pr(8).Child(titleActivityGlyph(cx, liveAct))
 		}
 		left := row().Gap(8).NoShrink().Child(
 			a.teamGlassSidebarToggle(cx),
@@ -1788,7 +1788,7 @@ func (a *client) teamSessionHeader(cx *el.Context, wide bool) el.Element {
 		),
 	)
 	if liveActive {
-		titleCol.Pr(10).Child(titleActivityGlyph(cx, liveAct))
+		titleCol.Pr(8).Child(titleActivityGlyph(cx, liveAct))
 	}
 	backBtn := circle("返回").OnClick(a.teamBack).Child(assets.Lucide(cx, "chevron-left", 19, ui.ink))
 	rightBtn := circle("会话操作").OnClick(openActions).Child(assets.Lucide(cx, "ellipsis", 19, ui.ink))

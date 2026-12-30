@@ -2,12 +2,16 @@ package mobile
 
 import (
 	"encoding/json"
+	"image"
+	"image/color"
 	"math"
 	"strings"
 	"time"
 
 	"github.com/dyike/keel/gio/f32"
 	"github.com/dyike/keel/gio/op"
+	"github.com/dyike/keel/gio/op/clip"
+	"github.com/dyike/keel/gio/op/paint"
 	"github.com/dyike/keel/ui/core"
 	"github.com/dyike/keel/ui/el"
 	"github.com/openmodu/onecatch/internal/app/keel/assets"
@@ -182,23 +186,48 @@ func conversationActiveActivity(status, errMsg string, messages []message) (agen
 	}
 }
 
-// agentActivityGlyph renders a compact 22x22dp orbital spinner with a centered
-// semantic icon showing what the agent is actively doing.
+// agentActivityGlyph renders a compact 24x24dp high-contrast orbital spinner
+// with a centered semantic icon showing what the agent is actively doing.
 func agentActivityGlyph(cx *el.Context, innerIcon, label string, active bool) el.Element {
-	return agentActivityGlyphSized(cx, innerIcon, label, 22, active)
+	return agentActivityGlyphSized(cx, innerIcon, label, 24, active)
 }
 
-// titleActivityGlyph renders a 24x24dp concentric orbital activity indicator
+// titleActivityGlyph renders a 28x28dp concentric orbital activity indicator
 // sized to sit flush on the right side of the 44dp (R=22) floating top title
-// capsule (10dp top/bottom/right inset: 12dp inner radius + 10dp = 22dp).
+// capsule (8dp top/bottom/right inset: 14dp inner radius + 8dp = 22dp).
 func titleActivityGlyph(cx *el.Context, act agentActivity) el.Element {
-	return agentActivityGlyphSized(cx, act.icon, act.label, 24, true)
+	return agentActivityGlyphSized(cx, act.icon, act.label, 28, true)
 }
 
-// agentActivityGlyphSized renders a size x size orbital spinner with a centered
-// semantic icon. Invalidation runs at ~15fps (66ms) ONLY while
-// active && !ReducedMotion(), stopping completely with zero idle redraws once
-// settled.
+func activityRingColors() (bg, track, arc, head, icon color.NRGBA) {
+	if ui.dark {
+		return color.NRGBA{R: 0x18, G: 0x3b, B: 0x3c, A: 240},
+			color.NRGBA{R: 0x5e, G: 0xd6, B: 0xcf, A: 72},
+			color.NRGBA{R: 0x45, G: 0xd1, B: 0xc9, A: 255},
+			color.NRGBA{R: 0x9b, G: 0xf5, B: 0xf0, A: 255},
+			color.NRGBA{R: 0xa6, G: 0xf0, B: 0xeb, A: 255}
+	}
+	return color.NRGBA{R: 0xd5, G: 0xeb, B: 0xe9, A: 245},
+		color.NRGBA{R: 0x10, G: 0x54, B: 0x52, A: 64},
+		color.NRGBA{R: 0x0d, G: 0x5c, B: 0x59, A: 255},
+		color.NRGBA{R: 0x08, G: 0x42, B: 0x40, A: 255},
+		color.NRGBA{R: 0x0b, G: 0x47, B: 0x45, A: 255}
+}
+
+func fillDot(ops *op.Ops, center f32.Point, radius float32, clr color.NRGBA) {
+	r := int(math.Ceil(float64(radius)))
+	if r < 1 {
+		r = 1
+	}
+	cx := int(math.Round(float64(center.X)))
+	cy := int(math.Round(float64(center.Y)))
+	paint.FillShape(ops, clr, clip.Ellipse(image.Rect(cx-r, cy-r, cx+r, cy+r)).Op(ops))
+}
+
+// agentActivityGlyphSized renders a size x size high-contrast vector orbital
+// spinner (full subtle track + bold 145-degree rotating arc with rounded head)
+// framing a centered semantic icon. Invalidation runs at ~30fps (33ms) ONLY
+// while active && !ReducedMotion(), stopping completely once settled.
 func agentActivityGlyphSized(cx *el.Context, innerIcon, label string, sizeDp float32, active bool) el.Element {
 	if innerIcon == "" {
 		innerIcon = "brain-circuit"
@@ -207,28 +236,62 @@ func agentActivityGlyphSized(cx *el.Context, innerIcon, label string, sizeDp flo
 		label = "处理中"
 	}
 	if sizeDp <= 0 {
-		sizeDp = 22
+		sizeDp = 24
 	}
-	innerSize := sizeDp * 0.5
-	outer := el.Div().Size(el.Dp(sizeDp)).Center().Decorate(func(gtx core.C, draw func()) {
-		if !active || el.ReducedMotion() {
-			draw()
+	bgClr, trackClr, arcClr, headClr, iconClr := activityRingColors()
+	innerSize := sizeDp * 0.50
+
+	ring := el.Div().Absolute().Left(0).Top(0).Right(0).Bottom(0).Decorate(func(gtx core.C, draw func()) {
+		draw()
+		size := gtx.Constraints.Max
+		if size.X <= 0 || size.Y <= 0 {
 			return
 		}
-		if gtx.Enabled() {
-			gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(66 * time.Millisecond)})
-		}
-		size := gtx.Constraints.Max
 		center := f32.Pt(float32(size.X)*0.5, float32(size.Y)*0.5)
-		angle := float32(math.Mod(float64(gtx.Now.UnixNano())/1e9*2*math.Pi*0.95, 2*math.Pi))
-		t := op.Affine(f32.Affine2D{}.Rotate(center, angle)).Push(gtx.Ops)
-		draw()
-		t.Pop()
-	}).Child(assets.Lucide(cx, "loader-circle", sizeDp, ui.accent))
+		strokeW := float32(gtx.Dp(2.6))
+		if strokeW < 2.5 {
+			strokeW = 2.5
+		}
+		radius := min(center.X, center.Y) - strokeW*0.5 - 0.5
+		if radius <= 2 {
+			return
+		}
+
+		// Full circular track anchors the ring clearly against Liquid Glass.
+		var trackPath clip.Path
+		trackPath.Begin(gtx.Ops)
+		trackPath.MoveTo(f32.Pt(center.X+radius, center.Y))
+		trackPath.ArcTo(center, center, math.Pi)
+		trackPath.ArcTo(center, center, math.Pi)
+		paint.FillShape(gtx.Ops, trackClr, clip.Stroke{Path: trackPath.End(), Width: strokeW}.Op())
+
+		angle := float32(-math.Pi / 2)
+		if active && !el.ReducedMotion() {
+			if gtx.Enabled() {
+				gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(33 * time.Millisecond)})
+			}
+			angle = float32(math.Mod(float64(gtx.Now.UnixNano())/1e9*2*math.Pi*1.15, 2*math.Pi))
+		}
+		const sweep = float32(2.53) // ~145 degrees: unmistakable rotating gap
+		sx := center.X + radius*float32(math.Cos(float64(angle)))
+		sy := center.Y + radius*float32(math.Sin(float64(angle)))
+		ex := center.X + radius*float32(math.Cos(float64(angle+sweep)))
+		ey := center.Y + radius*float32(math.Sin(float64(angle+sweep)))
+
+		var arcPath clip.Path
+		arcPath.Begin(gtx.Ops)
+		arcPath.MoveTo(f32.Pt(sx, sy))
+		arcPath.ArcTo(center, center, sweep)
+		paint.FillShape(gtx.Ops, arcClr, clip.Stroke{Path: arcPath.End(), Width: strokeW}.Op())
+
+		// Rounded tail cap and crisp highlighted head dot for immediate motion tracking.
+		fillDot(gtx.Ops, f32.Pt(sx, sy), strokeW*0.48, arcClr)
+		fillDot(gtx.Ops, f32.Pt(ex, ey), strokeW*0.58, headClr)
+	})
 
 	inner := el.Div().Absolute().Left(0).Top(0).Right(0).Bottom(0).Center().
-		Child(assets.Lucide(cx, innerIcon, innerSize, ui.accentInk))
+		Child(assets.Lucide(cx, innerIcon, innerSize, iconClr))
 
-	return el.Div().Name(label).Size(el.Dp(sizeDp)).Rounded(sizeDp/2).Bg(ui.accentSoft).NoShrink().Center().
-		Child(outer, inner)
+	return el.Div().Name(label).Size(el.Dp(sizeDp)).Rounded(sizeDp/2).Bg(bgClr).NoShrink().Center().
+		Child(ring, inner)
 }

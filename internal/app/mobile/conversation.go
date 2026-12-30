@@ -2218,7 +2218,7 @@ func (a *client) conversationHeader(cx *el.Context) el.Element {
 		titleCol := conversationGlass(row().Grow().W(el.Dp(0)).H(el.Dp(44)).Gap(8).Rounded(22).Pl(15).Pr(15)).
 			Name("会话详情").OnClick(openStatus).Child(textCol)
 		if liveActive {
-			titleCol.Pr(10).Child(titleActivityGlyph(cx, liveAct))
+			titleCol.Pr(8).Child(titleActivityGlyph(cx, liveAct))
 		}
 		right := row().Gap(8).NoShrink()
 		if usage := usageForSession(a.run); !a.stale && !a.confirmStop && usage.total > 0 {
@@ -2248,7 +2248,7 @@ func (a *client) conversationHeader(cx *el.Context) el.Element {
 	titleCol := conversationGlass(row().Grow().W(el.Dp(0)).H(el.Dp(44)).Gap(8).Rounded(22).Pl(14).Pr(14)).
 		Name("会话详情").OnClick(openStatus).Child(textCol)
 	if liveActive {
-		titleCol.Pr(10).Child(titleActivityGlyph(cx, liveAct))
+		titleCol.Pr(8).Child(titleActivityGlyph(cx, liveAct))
 	}
 	bar.Child(
 		button("chevron-left", "返回", a.back),
