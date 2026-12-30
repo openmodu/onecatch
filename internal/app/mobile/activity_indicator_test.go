@@ -1,6 +1,8 @@
 package mobile
 
 import (
+	"bytes"
+	"image/png"
 	"os"
 	"path/filepath"
 	"testing"
@@ -87,44 +89,123 @@ func TestClassifyToolActivitySemantics(t *testing.T) {
 	}
 }
 
+func TestConversationActiveActivityStates(t *testing.T) {
+	act, ok := conversationActiveActivity("completed", "", nil)
+	if ok || act.icon != "" {
+		t.Fatalf("completed run should not be active: got %+v, %v", act, ok)
+	}
+	act, ok = conversationActiveActivity("running", "network error", nil)
+	if ok {
+		t.Fatalf("errored run should not be active: got %+v", act)
+	}
+	act, ok = conversationActiveActivity("running", "", nil)
+	if !ok || act.icon != "brain-circuit" || act.label != "思考中" {
+		t.Fatalf("running empty transcript = %+v, %v; want thinking", act, ok)
+	}
+	act, ok = conversationActiveActivity("running", "", []message{{streaming: true}})
+	if !ok || act.icon != "sparkles" || act.label != "回复中" {
+		t.Fatalf("streaming reply = %+v, %v; want replying", act, ok)
+	}
+	act, ok = conversationActiveActivity("queued", "", nil)
+	if !ok || act.icon != "clock" || act.label != "排队中" {
+		t.Fatalf("queued run = %+v, %v; want queued", act, ok)
+	}
+}
+
 func TestActiveProcessOrbitalActivityIndicator(t *testing.T) {
 	now := time.Now()
-	a := &client{
-		page:   conversation,
-		device: worker.Info{ID: "mac", Name: "MacBook Pro"},
-		host: mobile.HostSnapshot{
-			Projects: []worker.WorkspaceMapping{{ID: "p1", Name: "OneCatch"}},
-			Runtimes: map[string]bool{"codex": true},
-		},
-		run: mobile.RunView{
-			ID:          "r-activity",
-			WorkspaceID: "p1",
-			Runtime:     "codex",
-			Title:       "运行移动端回归测试",
-			Status:      "running",
-			Prompt:      "帮我跑一下移动端单元测试并检查脚本",
-			Events: []agentrun.Event{
-				{Kind: agentrun.KindReasoning, Text: "先定位移动端测试包，然后执行回归。", At: now.Add(-6 * time.Second)},
-				{Kind: agentrun.KindToolUse, StreamID: "t1", Text: `bash {"command":"bash scripts/check-env.sh","description":"检查构建环境脚本"}`, At: now.Add(-4 * time.Second)},
-				{Kind: agentrun.KindToolResult, StreamID: "t1", Text: "ok", Phase: agentrun.StreamEnd, At: now.Add(-3 * time.Second)},
-				{Kind: agentrun.KindToolUse, StreamID: "t2", Text: `run_command {"CommandLine":"go test ./internal/app/mobile -count=1","description":"运行移动端单元测试"}`, At: now.Add(-1 * time.Second)},
+	makeClient := func(status string) *client {
+		a := &client{
+			page:   conversation,
+			device: worker.Info{ID: "mac", Name: "MacBook Pro"},
+			host: mobile.HostSnapshot{
+				Projects: []worker.WorkspaceMapping{{ID: "p1", Name: "OneCatch"}},
+				Runtimes: map[string]bool{"codex": true},
 			},
-		},
+			run: mobile.RunView{
+				ID:          "r-activity",
+				WorkspaceID: "p1",
+				Runtime:     "codex",
+				Title:       "运行移动端回归测试",
+				Status:      status,
+				Prompt:      "帮我跑一下移动端单元测试并检查脚本",
+				Events: []agentrun.Event{
+					{Kind: agentrun.KindReasoning, Text: "先定位移动端测试包，然后执行回归。", At: now.Add(-6 * time.Second)},
+					{Kind: agentrun.KindToolUse, StreamID: "t1", Text: `bash {"command":"bash scripts/check-env.sh","description":"检查构建环境脚本"}`, At: now.Add(-4 * time.Second)},
+					{Kind: agentrun.KindToolResult, StreamID: "t1", Text: "ok", Phase: agentrun.StreamEnd, At: now.Add(-3 * time.Second)},
+					{Kind: agentrun.KindToolUse, StreamID: "t2", Text: `run_command {"CommandLine":"go test ./internal/app/mobile -count=1","description":"运行移动端单元测试"}`, At: now.Add(-1 * time.Second)},
+				},
+			},
+		}
+		a.scroll = kit.MessageScroller(nil, 92, a.row)
+		a.setMessages()
+		return a
 	}
-	a.scroll = kit.MessageScroller(nil, 92, a.row)
-	a.setMessages()
 
-	w := windowtest.New(t, window.Options{Width: 390, Height: 820, Content: el.Root(a)})
-	w.Want("运行单元测试 · 2 个工具")
-	w.Want("运行单元测试")
+	assertTitleRightGlyph := func(t *testing.T, width, height int, savePrefix string) {
+		t.Helper()
+		activeClient := makeClient("running")
+		wActive := windowtest.New(t, window.Options{Width: width, Height: height, Content: el.Root(activeClient)})
+		wActive.Want("运行单元测试 · 2 个工具")
+		wActive.Want("会话详情")
+		titleEl := wActive.Find("会话详情")
+		if titleEl.Width <= 60 || titleEl.Height != 44 {
+			t.Fatalf("unexpected title pill bounds: %+v", titleEl)
+		}
+		activePNG := wActive.Screenshot()
 
-	if dir := os.Getenv("ONECATCH_ACTIVITY_PREVIEW"); dir != "" {
-		_ = os.MkdirAll(dir, 0o755)
-		applyTheme(false)
-		_ = window.Screenshot(el.Root(a), 390, 820, filepath.Join(dir, "activity_light.png"))
-		applyTheme(true)
-		a.dark = true
-		_ = window.Screenshot(el.Root(a), 390, 820, filepath.Join(dir, "activity_dark.png"))
-		applyTheme(false)
+		// Tapping the title pill must still open the session status popover.
+		wActive.Click("会话详情")
+		if !activeClient.runMenu.open || activeClient.runMenu.mode != runMenuStatus {
+			t.Fatalf("clicking title pill with activity glyph did not open status menu")
+		}
+		activeClient.runMenu.open = false
+
+		idleClient := makeClient("completed")
+		wIdle := windowtest.New(t, window.Options{Width: width, Height: height, Content: el.Root(idleClient)})
+		wIdle.Want("会话详情")
+		wIdle.WantNot("运行单元测试")
+		idlePNG := wIdle.Screenshot()
+
+		// Verify the orbital indicator actually renders in the right-aligned
+		// concentric 24x24 slot inside the 44dp title pill when active.
+		imgA, err := png.Decode(bytes.NewReader(activePNG))
+		if err != nil {
+			t.Fatalf("decode active png: %v", err)
+		}
+		imgB, err := png.Decode(bytes.NewReader(idlePNG))
+		if err != nil {
+			t.Fatalf("decode idle png: %v", err)
+		}
+		// Right 24x24 slot: [maxX-34, maxX-10] x [minY+10, minY+34]
+		diffPixels := 0
+		for y := titleEl.Y + 10; y < titleEl.Y+34; y++ {
+			for x := titleEl.X + titleEl.Width - 34; x < titleEl.X+titleEl.Width-10; x++ {
+				if imgA.At(x, y) != imgB.At(x, y) {
+					diffPixels++
+				}
+			}
+		}
+		if diffPixels < 120 {
+			t.Fatalf("expected orbital glyph pixels in right side of title pill (%+v), got only %d changed pixels", titleEl, diffPixels)
+		}
+
+		if dir := os.Getenv("ONECATCH_ACTIVITY_PREVIEW"); dir != "" && savePrefix != "" {
+			_ = os.MkdirAll(dir, 0o755)
+			applyTheme(false)
+			_ = window.Screenshot(el.Root(activeClient), width, height, filepath.Join(dir, savePrefix+"_light.png"))
+			applyTheme(true)
+			activeClient.dark = true
+			_ = window.Screenshot(el.Root(activeClient), width, height, filepath.Join(dir, savePrefix+"_dark.png"))
+			applyTheme(false)
+		}
 	}
+
+	t.Run("phone-active", func(t *testing.T) {
+		assertTitleRightGlyph(t, 390, 820, "title_activity_phone")
+	})
+
+	t.Run("ipad-active", func(t *testing.T) {
+		assertTitleRightGlyph(t, 1024, 768, "title_activity_ipad")
+	})
 }

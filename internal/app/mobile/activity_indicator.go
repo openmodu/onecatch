@@ -121,21 +121,62 @@ func activeProcessActivity(m message) agentActivity {
 	return agentActivity{icon: "brain-circuit", label: "思考中"}
 }
 
+// conversationActiveActivity derives the current semantic activity for a live
+// conversation (workbench run, team session, or team job). Returns false when
+// the conversation is idle, paused, completed, or errored so idle headers draw
+// zero animation frames.
+func conversationActiveActivity(status, errMsg string, messages []message) (agentActivity, bool) {
+	if strings.TrimSpace(errMsg) != "" {
+		return agentActivity{}, false
+	}
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "running", "dispatching", "in_progress":
+		for i := len(messages) - 1; i >= 0; i-- {
+			m := messages[i]
+			if m.activeProcess {
+				return activeProcessActivity(m), true
+			}
+			if m.streaming {
+				return agentActivity{icon: "sparkles", label: "回复中"}, true
+			}
+		}
+		return agentActivity{icon: "brain-circuit", label: "思考中"}, true
+	case "queued", "pending":
+		return agentActivity{icon: "clock", label: "排队中"}, true
+	default:
+		return agentActivity{}, false
+	}
+}
+
 // agentActivityGlyph renders a compact 22x22dp orbital spinner with a centered
-// semantic icon showing what the agent is actively doing (thinking, running
-// unit tests, executing scripts, editing code, searching, etc.).
-//
-// Invalidation runs at ~15fps (66ms) ONLY while active && !ReducedMotion(),
-// keeping the tiny 22dp ring smooth while halving full-window GPU/Glass passes
-// on mobile GPUs and stopping completely with zero idle redraws once settled.
+// semantic icon showing what the agent is actively doing.
 func agentActivityGlyph(cx *el.Context, innerIcon, label string, active bool) el.Element {
+	return agentActivityGlyphSized(cx, innerIcon, label, 22, active)
+}
+
+// titleActivityGlyph renders a 24x24dp concentric orbital activity indicator
+// sized to sit flush on the right side of the 44dp (R=22) floating top title
+// capsule (10dp top/bottom/right inset: 12dp inner radius + 10dp = 22dp).
+func titleActivityGlyph(cx *el.Context, act agentActivity) el.Element {
+	return agentActivityGlyphSized(cx, act.icon, act.label, 24, true)
+}
+
+// agentActivityGlyphSized renders a size x size orbital spinner with a centered
+// semantic icon. Invalidation runs at ~15fps (66ms) ONLY while
+// active && !ReducedMotion(), stopping completely with zero idle redraws once
+// settled.
+func agentActivityGlyphSized(cx *el.Context, innerIcon, label string, sizeDp float32, active bool) el.Element {
 	if innerIcon == "" {
 		innerIcon = "brain-circuit"
 	}
 	if label == "" {
 		label = "处理中"
 	}
-	outer := el.Div().Size(el.Dp(22)).Center().Decorate(func(gtx core.C, draw func()) {
+	if sizeDp <= 0 {
+		sizeDp = 22
+	}
+	innerSize := sizeDp * 0.5
+	outer := el.Div().Size(el.Dp(sizeDp)).Center().Decorate(func(gtx core.C, draw func()) {
 		if !active || el.ReducedMotion() {
 			draw()
 			return
@@ -149,11 +190,11 @@ func agentActivityGlyph(cx *el.Context, innerIcon, label string, active bool) el
 		t := op.Affine(f32.Affine2D{}.Rotate(center, angle)).Push(gtx.Ops)
 		draw()
 		t.Pop()
-	}).Child(assets.Lucide(cx, "loader-circle", 22, ui.accent))
+	}).Child(assets.Lucide(cx, "loader-circle", sizeDp, ui.accent))
 
 	inner := el.Div().Absolute().Left(0).Top(0).Right(0).Bottom(0).Center().
-		Child(assets.Lucide(cx, innerIcon, 11, ui.accentInk))
+		Child(assets.Lucide(cx, innerIcon, innerSize, ui.accentInk))
 
-	return el.Div().Name(label).Size(el.Dp(22)).Rounded(11).Bg(ui.accentSoft).NoShrink().Center().
+	return el.Div().Name(label).Size(el.Dp(sizeDp)).Rounded(sizeDp/2).Bg(ui.accentSoft).NoShrink().Center().
 		Child(outer, inner)
 }

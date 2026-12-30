@@ -1384,7 +1384,8 @@ func (a *client) renderProcessToolCard(cx *el.Context, items []message, active, 
 		key := t.key
 		var leading el.Element = el.Div().Size(el.Dp(22)).NoShrink().Center().Child(assets.Lucide(cx, icon, 15, ui.muted))
 		if running {
-			leading = agentActivityGlyph(cx, act.icon, act.label, true)
+			leading = el.Div().Size(el.Dp(22)).Rounded(11).Bg(ui.accentSoft).NoShrink().Center().
+				Child(assets.Lucide(cx, act.icon, 12, ui.accentInk))
 		}
 		headRow := row().Name(title).Gap(8).MinH(el.Dp(38)).Px(11).Py(7).
 			Active(func(s *el.Style) { s.Bg(ui.subtle) }).
@@ -1475,7 +1476,10 @@ func (a *client) renderProcessGroup(cx *el.Context, m *message) el.Element {
 			a.expanded[key] = !open
 		})
 	if sum.active {
-		trigger.Child(agentActivityGlyph(cx, sum.activity.icon, sum.activity.label, true))
+		trigger.Child(
+			el.Div().Size(el.Dp(18)).Rounded(9).Bg(ui.accentSoft).NoShrink().Center().
+				Child(assets.Lucide(cx, sum.activity.icon, 11, ui.accentInk)),
+		)
 	}
 	labelClr := ui.muted
 	if sum.active {
@@ -2034,6 +2038,10 @@ func (a *client) conversationHeader(cx *el.Context) el.Element {
 		}
 	}
 	status, fg, _ := statusMeta(a.run.Status)
+	liveAct, liveActive := conversationActiveActivity(a.run.Status, a.run.Error, a.messages)
+	if liveActive && liveAct.label != "" {
+		status = liveAct.label
+	}
 	width, _ := a.usableSize(cx)
 	wide := a.usesWorkspaceShell(width)
 
@@ -2066,12 +2074,15 @@ func (a *client) conversationHeader(cx *el.Context) el.Element {
 			}
 			a.toggleSidebar(width)
 		})
-		titleCol := conversationGlass(el.Div().Grow().W(el.Dp(0)).H(el.Dp(44)).Gap(1).Justify(el.Center).Rounded(22).Px(15)).
-			Name("会话详情").OnClick(openStatus).
-			Child(
-				el.Text(title(a.run)).Weight(font.SemiBold).MaxLines(1).TextSize(subSize+1).TextColor(ui.ink),
-				meta,
-			)
+		textCol := el.Div().Grow().W(el.Dp(0)).Gap(1).Justify(el.Center).Child(
+			el.Text(title(a.run)).Weight(font.SemiBold).MaxLines(1).TextSize(subSize+1).TextColor(ui.ink),
+			meta,
+		)
+		titleCol := conversationGlass(row().Grow().W(el.Dp(0)).H(el.Dp(44)).Gap(8).Rounded(22).Pl(15).Pr(15)).
+			Name("会话详情").OnClick(openStatus).Child(textCol)
+		if liveActive {
+			titleCol.Pr(10).Child(titleActivityGlyph(cx, liveAct))
+		}
 		right := row().Gap(8).NoShrink()
 		if usage := usageForSession(a.run); !a.stale && !a.confirmStop && usage.total > 0 {
 			right.Child(a.tabletSessionStatusChip(cx, usage, dw < 520))
@@ -2093,11 +2104,18 @@ func (a *client) conversationHeader(cx *el.Context) el.Element {
 			Grow().W(el.Dp(0)).MaxLines(1).TextSize(microSize).TextColor(ui.muted),
 	)
 	bar := row().Gap(8).Px(12).H(el.Dp(conversationHeaderHeight)).NoShrink()
-	titleCol := conversationGlass(el.Div().Grow().W(el.Dp(0)).H(el.Dp(44)).Gap(1).Justify(el.Center).Rounded(22).Px(14))
+	textCol := el.Div().Grow().W(el.Dp(0)).Gap(1).Justify(el.Center).Child(
+		el.Text(title(a.run)).Medium().MaxLines(1).TextSize(subSize+1).TextColor(ui.ink),
+		meta,
+	)
+	titleCol := conversationGlass(row().Grow().W(el.Dp(0)).H(el.Dp(44)).Gap(8).Rounded(22).Pl(14).Pr(14)).
+		Name("会话详情").OnClick(openStatus).Child(textCol)
+	if liveActive {
+		titleCol.Pr(10).Child(titleActivityGlyph(cx, liveAct))
+	}
 	bar.Child(
 		button("chevron-left", "返回", a.back),
-		titleCol.Name("会话详情").OnClick(openStatus).Child(
-			el.Text(title(a.run)).Medium().MaxLines(1).TextSize(subSize+1).TextColor(ui.ink), meta),
+		titleCol,
 		button("ellipsis", "会话操作", openActions),
 	)
 	return bar

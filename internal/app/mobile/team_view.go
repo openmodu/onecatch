@@ -400,7 +400,7 @@ func (a *client) renderTeamPhoneTabs(cx *el.Context, active string) el.Element {
 		if sel {
 			fg = ui.accentInk
 		}
-		pill := row().ID("team-tab-"+id).Name(label).Gap(4).MinH(el.Dp(32)).Px(11).Rounded(16).NoShrink().
+		pill := row().ID("team-tab-" + id).Name(label).Gap(4).MinH(el.Dp(32)).Px(11).Rounded(16).NoShrink().
 			OnClick(func() { a.openTeamView(id) }).
 			Child(el.Text(label).TextSize(captionSize).Weight(func() font.Weight {
 				if sel {
@@ -513,9 +513,31 @@ func (a *client) teamDetailSubtitle(view string) (dot color.NRGBA, status, meta 
 	}
 }
 
+func (a *client) teamDetailActiveActivity(view string) (agentActivity, bool) {
+	switch view {
+	case "job":
+		if j, ok := a.findTeamJob(a.team.jobID); ok {
+			var msgs []message
+			if a.team.session.jobID == j.ID {
+				msgs = a.team.session.messages
+			}
+			return conversationActiveActivity(j.Status, "", msgs)
+		}
+	case "channel", "":
+		if a.team.chatting {
+			return agentActivity{icon: "brain-circuit", label: "思考中"}, true
+		}
+	}
+	return agentActivity{}, false
+}
+
 func (a *client) teamDetailHeader(cx *el.Context, view string, wide bool) *el.DivEl {
 	titleText := a.teamViewTitle(view)
 	dot, status, metaSuffix := a.teamDetailSubtitle(view)
+	liveAct, liveActive := a.teamDetailActiveActivity(view)
+	if liveActive && liveAct.label != "" {
+		status = liveAct.label
+	}
 
 	if wide {
 		left := row().Gap(8).NoShrink().Child(a.teamGlassSidebarToggle(cx))
@@ -538,6 +560,9 @@ func (a *client) teamDetailHeader(cx *el.Context, view string, wide bool) *el.Di
 			}
 		}
 		titlePill.Child(textCol)
+		if liveActive {
+			titlePill.Pr(10).Child(titleActivityGlyph(cx, liveAct))
+		}
 
 		right := row().Gap(8).NoShrink()
 		if view == "job" {
@@ -570,6 +595,9 @@ func (a *client) teamDetailHeader(cx *el.Context, view string, wide bool) *el.Di
 		}
 	}
 	titlePill.Child(textCol)
+	if liveActive {
+		titlePill.Pr(10).Child(titleActivityGlyph(cx, liveAct))
+	}
 
 	bar := row().Gap(8).Px(12).H(el.Dp(conversationHeaderHeight)).NoShrink().Child(
 		a.teamGlassCircle(cx, false, "chevron-left", "返回", a.teamBack),
@@ -656,7 +684,7 @@ func (a *client) renderTeamDetail(cx *el.Context, root *el.DivEl, wide bool) {
 				padX = a.detailInsetX(cx, conversationReadingMaxW, 20)
 			}
 			bodyArea.Child(
-				el.Div().Absolute().Top(topInset-2).Left(padX).Right(padX).Child(
+				el.Div().Absolute().Top(topInset - 2).Left(padX).Right(padX).Child(
 					a.errorBannerText(cx, a.team.err, func() { a.team.err = "" }),
 				),
 			)
@@ -814,10 +842,18 @@ func (a *client) renderTeamChannel(cx *el.Context, root *el.DivEl, wide bool, to
 		}
 	}
 	if a.team.chatting {
+		var thinkingGlyph el.Element
+		if wide {
+			// Wide layout already animates the orbital indicator inside the top title pill.
+			thinkingGlyph = el.Div().Size(el.Dp(20)).Rounded(10).Bg(ui.accentSoft).NoShrink().Center().
+				Child(assets.Lucide(cx, "brain-circuit", 11, ui.accentInk))
+		} else {
+			thinkingGlyph = agentActivityGlyph(cx, "brain-circuit", "思考中", true)
+		}
 		list.Child(row().Gap(10).Px(2).Py(4).Child(
 			assets.TeamAvatar(cx, "团队助手", 28),
 			row().Gap(8).Px(12).Py(8).Rounded(14).Bg(ui.surface).Border(1, ui.seam).Child(
-				agentActivityGlyph(cx, "brain-circuit", "思考中", true),
+				thinkingGlyph,
 				el.Text("正在思考并安排任务…").TextSize(subSize).TextColor(ui.muted),
 			),
 		))
@@ -1221,7 +1257,7 @@ func (a *client) renderTeamBriefing(cx *el.Context, root *el.DivEl, wide bool, t
 				),
 			)
 			if strings.TrimSpace(b.Why) != "" {
-				c.Child(el.Text("标注原因："+b.Why).TextSize(captionSize).Medium().TextColor(ui.warning).LineHeight(1.4))
+				c.Child(el.Text("标注原因：" + b.Why).TextSize(captionSize).Medium().TextColor(ui.warning).LineHeight(1.4))
 			}
 			if displayText := formatTeamFeedDisplayText(item.Text); displayText != "" {
 				doc := a.teamMarkdownDoc("brief/"+item.ID, displayText)
@@ -1421,7 +1457,7 @@ func (a *client) renderTeamTopic(cx *el.Context, root *el.DivEl, wide bool, topI
 		padX = a.detailInsetX(cx, conversationReadingMaxW, 20)
 	}
 	slug := a.team.topicSlug
-	list := el.Div().ID("team-topic-"+slug).Grow().H(el.Dp(0)).ScrollY().Px(padX).Pt(topInset).Pb(14).Gap(12)
+	list := el.Div().ID("team-topic-" + slug).Grow().H(el.Dp(0)).ScrollY().Px(padX).Pt(topInset).Pb(14).Gap(12)
 
 	var matched []domain.FeedItem
 	for _, item := range a.team.snapshot.State.Feed {
@@ -1464,7 +1500,7 @@ func (a *client) renderTeamJobDetail(cx *el.Context, root *el.DivEl, wide bool, 
 	if statusLabel == job.Status {
 		statusLabel = teamJobStatusLabel(job.Status)
 	}
-	list := el.Div().ID("team-job-"+job.ID).Grow().H(el.Dp(0)).ScrollY().Px(padX).Pt(topInset + 4).Pb(16).Gap(16)
+	list := el.Div().ID("team-job-" + job.ID).Grow().H(el.Dp(0)).ScrollY().Px(padX).Pt(topInset + 4).Pb(16).Gap(16)
 
 	// Clean header metadata & status with role portrait.
 	memberName := a.teamMemberForJob(job)
@@ -1662,6 +1698,10 @@ func (a *client) teamSessionHeader(cx *el.Context, wide bool) el.Element {
 	if statusText == statusRaw {
 		statusText = teamJobStatusLabel(statusRaw)
 	}
+	liveAct, liveActive := conversationActiveActivity(statusRaw, "", s.messages)
+	if liveActive && liveAct.label != "" {
+		statusText = liveAct.label
+	}
 	metaParts := []string{memberName}
 	if s.session.Harness != "" {
 		metaParts = append(metaParts, agentName(s.session.Harness))
@@ -1702,6 +1742,9 @@ func (a *client) teamSessionHeader(cx *el.Context, wide bool) el.Element {
 				meta,
 			),
 		)
+		if liveActive {
+			titleCol.Pr(10).Child(titleActivityGlyph(cx, liveAct))
+		}
 		left := row().Gap(8).NoShrink().Child(
 			a.teamGlassSidebarToggle(cx),
 			a.teamGlassCircle(cx, true, "chevron-left", "返回", a.teamBack),
@@ -1743,6 +1786,9 @@ func (a *client) teamSessionHeader(cx *el.Context, wide bool) el.Element {
 			meta,
 		),
 	)
+	if liveActive {
+		titleCol.Pr(10).Child(titleActivityGlyph(cx, liveAct))
+	}
 	backBtn := circle("返回").OnClick(a.teamBack).Child(assets.Lucide(cx, "chevron-left", 19, ui.ink))
 	rightBtn := circle("会话操作").OnClick(openActions).Child(assets.Lucide(cx, "ellipsis", 19, ui.ink))
 	return row().Gap(8).Px(12).H(el.Dp(conversationHeaderHeight)).NoShrink().Child(backBtn, titleCol, rightBtn)
@@ -2220,7 +2266,7 @@ func (a *client) renderTeamOverlay(cx *el.Context) el.Element {
 	case teamPickerUnlockGate:
 		gc := a.team.gateConfirm
 		preview := el.Div().P(10).Rounded(11).Bg(ui.canvas).Border(1, ui.seam).Child(
-			el.Text("将提交答复："+gc.answer).TextSize(captionSize).Medium().TextColor(ui.ink).MaxLines(2),
+			el.Text("将提交答复：" + gc.answer).TextSize(captionSize).Medium().TextColor(ui.ink).MaxLines(2),
 		)
 		return a.centerAlertDialog(
 			cx,
