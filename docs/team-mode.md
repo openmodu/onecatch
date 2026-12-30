@@ -13,11 +13,62 @@
 
 默认由桌面进程调度；有托盘时关闭窗口仍按原生命周期常驻，退出后可由已启用的独立服务继续调度。重开恢复例行计划和已持久化的 CI 等待。退出中断的 Agent 运行不会被悄悄重新执行，请先在团队详情核对结果。后台服务由用户按需安装。
 
+## 在服务器配置团队并连接手机
+
+服务器安装 Bun 和需要的 Agent CLI，用启动服务的系统账号完成登录。可在仓库根目录构建无界面版。以下命令使用同一数据目录，配置命令执行后退出，只有最后的 `serve` 会启动调度和手机服务。
+
+```bash
+go build -tags onecatch_headless,onecatch_worker -o onecatch ./cmd/app
+DATA="$HOME/.onecatch-server"
+./onecatch project add --data-dir "$DATA" /srv/my-project
+./onecatch project list --data-dir "$DATA"
+./onecatch team config --data-dir "$DATA" --autonomy onboarding --max-active 2
+./onecatch team member list --data-dir "$DATA"
+./onecatch team models --data-dir "$DATA" --harness trae
+```
+
+将下面的 `MODEL` 替换成上一步返回的 `models[].model`，将 `PROJECT` 替换为项目列表里的 ID。不同账号和版本的模型目录可能不同。成员配置允许手填模型 ID，保存时不会调用模型验证可用性。
+
+```bash
+MODEL='替换为模型 ID'
+PROJECT='替换为项目 ID'
+./onecatch team member set --data-dir "$DATA" --id lead --harness trae --model "$MODEL"
+./onecatch team member add --data-dir "$DATA" --id quality --name 质量检查 \
+  --profile '检查测试覆盖和回归风险，给出验证证据' --harness trae --model "$MODEL"
+./onecatch team goal add --data-dir "$DATA" --project "$PROJECT" --member quality \
+  --title '检查最近提交' --prompt '列出需要补充的测试' --sandbox read-only
+./onecatch team routine add --data-dir "$DATA" --name 项目日报 --project "$PROJECT" \
+  --every 'weekdays 18:00' --prompt '汇总当天的提交和待跟进问题' --harness trae --model "$MODEL"
+./onecatch team routine list --data-dir "$DATA"
+./onecatch serve --data-dir "$DATA" --pair
+```
+
+在可信局域网或私有 VPN 内，用 OneCatch 手机客户端输入服务器的 HTTPS 地址，核对证书指纹并输入一次性配对码，切换到「自主团队」。`serve` 默认监听所有接口的 9232 端口，并共享该目录的全部可见项目和任务。应限制可访问该端口的设备。后续启动可省略 `--pair`，无需另启 `team-daemon`。长期运行时让进程管理器使用相同的账号、数据目录和 PATH，避免将配对码写入长期日志。
+
+服务运行期间，可在服务器另一终端或 SSH 会话中设置同一个 `DATA` 后继续管理。手机可查看任务、发消息和处理审批。成员和规则配置使用服务器 CLI。
+
+```bash
+./onecatch team status --data-dir "$DATA"
+./onecatch team config --data-dir "$DATA" --autonomy assisted --max-active 3 --judge=false --auto-briefing=false
+./onecatch team member set --data-dir "$DATA" --id quality --enabled=false
+./onecatch team member set --data-dir "$DATA" --id lead --model=
+./onecatch team routine set --data-dir "$DATA" --name 项目日报 --every 'weekly FRI 17:00' --enabled=true
+./onecatch team routine set --data-dir "$DATA" --name 项目日报 --enabled=false
+./onecatch team goal list --data-dir "$DATA"
+./onecatch team pause --data-dir "$DATA"
+./onecatch team resume --data-dir "$DATA"
+```
+
+- 自主等级可选 `onboarding`（谨慎）、`assisted`（辅助）、`autonomous`（自主）。`pause` 停止新增派发，已运行任务继续执行。
+- 指定成员的目标在派发时读取成员的 Harness 和模型。例行任务有独立的配置。新建规则默认沿用协调员的 Harness，模型默认由该 Harness 决定。成员和规则切换 Harness 时会清空旧模型，也可同时用 `--model` 指定新模型。用 `--model=` 恢复默认。
+- `routine add` 新建并启用规则，省略项目时在团队目录执行。`routine set` 按名称更新，支持 `--prompt`、`--project`、`--harness`、`--model`、`--every` 和 `--enabled`。修改写入团队的 `settings.json`，保留原 TOML。规则按服务器本地时区执行。内置的用量统计等纯代码任务不会调用模型。
+- 命令输出 JSON，使用 `onecatch team --help` 或 `onecatch team routine set --help` 查看选项。
+
 ## 例行任务
 
 例行任务使用 [Noop e58cbdf](https://github.com/huacnlee/noop/tree/e58cbdf130dfb0d5e63db6e87ff0f2d2f0f5b2b8) 的模板和调度代码。需要本机 Bun，应用会查找 PATH 和 `~/.bun/bin/bun`。首次打开例行任务页面或后台调度时，在 OneCatch 数据目录的 `team/noop/data` 初始化独立配置。不会导入或改写 `~/.noop`。旧版周期目标继续由原团队调度器管理，可在「全部任务」查看和停用。
 
-新安装默认启用 7 条配置规则和 3 条内置规则。列表显示规则名、角色、说明、运行时间和开关。时间下拉包含 15 分钟、30 分钟、1 小时、2 小时、6 小时、每天，以及当前配置的特殊时间。修改立即保存至 `settings.json`，按名称覆盖 `config.toml`。未显式设置 `enabled = false` 的规则默认启用。固定时间按本机时钟计算，首次仅在计划时间后的一小时内触发，之后按上次执行时间判断补跑。
+新安装包含 7 条配置规则和 3 条内置规则，默认均关闭。列表显示规则名、角色、说明、运行时间和开关。时间下拉包含 15 分钟、30 分钟、1 小时、2 小时、6 小时、每天，以及当前配置的特殊时间。修改立即保存至 `settings.json`，按名称覆盖 `config.toml`。未显式设置 `enabled = false` 的规则默认启用。固定时间按本机时钟计算，首次仅在计划时间后的一小时内触发，之后按上次执行时间判断补跑。
 
 **启动前请了解默认行为。** 规则可能调用已配置的模型并消耗额度。`learn-ceo` 每天 04:00 扫描本机 Claude 和 Codex 历史，在 `team/noop/learn` 生成脱敏摘要交给学徒，脱敏无法保证去除所有隐私内容。`security-check` 每周检查本机，`usage-report` 由代码计算并发到主会话，`discord-digest` 仅在 Discord 已启用且有变化时触发。需要原版 CLI 的命令仍须本机有对应工具。
 

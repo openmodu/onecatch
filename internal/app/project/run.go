@@ -73,13 +73,13 @@ func run(ctx context.Context, cmd string, args []string, in io.Reader, out, stde
 	}
 	if cmd == "project list" {
 		w := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
-		fmt.Fprintln(w, "项目\t路径")
+		fmt.Fprintln(w, "项目\t路径\tID")
 		for _, p := range projects {
 			path := p.Path
 			if p.RemoteFS != nil {
 				path = p.RemoteFS.Host + ":" + path
 			}
-			fmt.Fprintf(w, "%s\t%s\n", p.Name, path)
+			fmt.Fprintf(w, "%s\t%s\t%s\n", p.Name, path, p.ID)
 		}
 		return w.Flush()
 	}

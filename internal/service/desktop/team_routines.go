@@ -125,12 +125,20 @@ func (a *Service) routineContext(j domain.Job) string {
 	return "\n" + string(profile) + "\n" + j.Context
 }
 
+func (a *Service) validateRoutineProject(ctx context.Context, id string) error {
+	if id == "" {
+		return nil
+	}
+	w, err := a.store.Repos.Tasks.GetWorkspace(ctx, id)
+	if err != nil || w.Hidden || w.RemoteFS != nil || !routineDirectoryExists(w.Path) {
+		return errors.New("所选项目不可用，请选择有效的本地项目")
+	}
+	return nil
+}
+
 func (a *Service) CreateTeamRoutine(ctx context.Context, input nooproutines.CreateInput) ([]nooproutines.Rule, error) {
-	if input.WorkspaceID != "" {
-		w, err := a.store.Repos.Tasks.GetWorkspace(ctx, input.WorkspaceID)
-		if err != nil || w.Hidden || w.RemoteFS != nil || !routineDirectoryExists(w.Path) {
-			return nil, errors.New("所选项目不可用，请选择有效的本地项目")
-		}
+	if err := a.validateRoutineProject(ctx, input.WorkspaceID); err != nil {
+		return nil, err
 	}
 	if input.Harness == "" {
 		state, err := a.TeamSnapshot(ctx)
@@ -157,4 +165,36 @@ func (a *Service) CreateTeamRoutine(ctx context.Context, input nooproutines.Crea
 func routineDirectoryExists(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.IsDir()
+}
+
+// UpdateTeamRoutine uses the effective schedule, including built-ins and local overrides.
+func (a *Service) UpdateTeamRoutine(ctx context.Context, name string, p nooproutines.RulePatch) error {
+	if p.WorkspaceID != nil {
+		if err := a.validateRoutineProject(ctx, *p.WorkspaceID); err != nil {
+			return err
+		}
+	}
+	rows, err := a.TeamRoutines(ctx)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if row.Name != name {
+			continue
+		}
+		if p.Harness != "" {
+			settings, err := a.settings.Get(ctx)
+			if err != nil {
+				return err
+			}
+			if !agentrun.Runtime(p.Harness).Valid() || !settings.HarnessEnabled(p.Harness) {
+				return errors.New("请选择已启用的 Harness")
+			}
+			if p.Harness != row.Harness && p.Model == nil {
+				p.Model = new(string)
+			}
+		}
+		return a.routines.Update(ctx, name, p)
+	}
+	return errors.New("找不到例行任务")
 }

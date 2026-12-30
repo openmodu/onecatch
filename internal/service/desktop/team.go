@@ -462,6 +462,10 @@ func (a *Service) SetTeamAutoBriefing(ctx context.Context, on bool) error {
 	return a.team.SetAutoBriefing(ctx, on)
 }
 
+func (a *Service) UpdateTeamPolicy(ctx context.Context, patch teamuc.PolicyPatch) error {
+	return a.team.UpdatePolicy(ctx, patch)
+}
+
 func (a *Service) ConfigureTeam(ctx context.Context, autonomy string, maxActive int) error {
 	return a.team.Configure(ctx, autonomy, maxActive)
 }
@@ -528,4 +532,8 @@ func (a *Service) PostTeamMessage(ctx context.Context, id, text string) error {
 
 func (a *Service) SetTeamRoutineCadence(ctx context.Context, id string, minutes int, calendar string) error {
 	return a.team.SetRoutineCadence(ctx, id, minutes, calendar)
+}
+
+func (a *Service) SaveTeamMemberIf(ctx context.Context, m, previous domain.Member) error {
+	return a.team.SaveMemberIf(ctx, m, previous)
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/openmodu/onecatch/internal/app/phonehost"
 	"github.com/openmodu/onecatch/internal/app/project"
 	"github.com/openmodu/onecatch/internal/app/shell"
+	"github.com/openmodu/onecatch/internal/app/teamcli"
 	"github.com/openmodu/onecatch/internal/app/teamdaemon"
 	"github.com/openmodu/onecatch/internal/app/updatehelper"
 	"github.com/openmodu/onecatch/internal/app/worker"
@@ -53,7 +54,7 @@ func Run() bool {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-	case "serve", "team-daemon", "team-doctor":
+	case "serve", "team", "team-daemon", "team-doctor":
 		attachConsole()
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -61,6 +62,8 @@ func Run() bool {
 		switch os.Args[1] {
 		case "serve":
 			err = phonehost.Run(ctx, os.Args[2:], os.Stdout, os.Stderr)
+		case "team":
+			err = teamcli.Run(ctx, os.Args[2:], os.Stdout, os.Stderr)
 		case "team-doctor":
 			err = teamdaemon.Doctor(ctx, os.Args[2:], os.Stdout, os.Stderr)
 		case "team-daemon":
@@ -76,7 +79,7 @@ func Run() bool {
 		worker.Run()
 	case "--help", "-h":
 		attachConsole()
-		fmt.Fprintln(os.Stdout, "Usage: onecatch [config | project | serve | worker | team-daemon | team-doctor] [options]\n\nonecatch config          Configure permissions and default Agent\nonecatch project --help  Add, list or remove projects\nonecatch serve --help    Phone access\nonecatch worker --help   Remote execution")
+		fmt.Fprintln(os.Stdout, "Usage: onecatch [config | project | serve | worker | team | team-daemon | team-doctor] [options]\n\nonecatch config          Configure permissions and default Agent\nonecatch project --help  Add, list or remove projects\nonecatch team --help     Configure the autonomous team, members, goals and routines\nonecatch serve --help    Phone access and team scheduler\nonecatch worker --help   Remote execution")
 	default:
 		return false
 	}

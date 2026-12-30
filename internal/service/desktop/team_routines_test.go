@@ -292,8 +292,10 @@ func TestProjectRoutineDispatch(t *testing.T) {
 	if _, err := a.CreateTeamRoutine(ctx, nooproutines.CreateInput{Name: "missing", Prompt: "check", Every: "15m", WorkspaceID: "missing"}); err == nil {
 		t.Fatal("unknown project accepted")
 	}
-	_, err = a.CreateTeamRoutine(ctx, nooproutines.CreateInput{Name: "check-project", Prompt: "check", Every: "15m", WorkspaceID: w.ID, Harness: "codex", Model: "model-probe"})
+	_, err = a.CreateTeamRoutine(ctx, nooproutines.CreateInput{Name: "check-project", Prompt: "check", Every: "15m", WorkspaceID: w.ID, Harness: "trae", Model: "old-model"})
 	must(err)
+	model := "model-probe"
+	must(a.UpdateTeamRoutine(ctx, "check-project", nooproutines.RulePatch{Harness: "codex", Model: &model}))
 	rows, err = a.TeamRoutines(ctx)
 	must(err)
 	found := false

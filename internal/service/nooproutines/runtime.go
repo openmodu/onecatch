@@ -187,11 +187,35 @@ func (r *Runtime) invoke(ctx context.Context, operation any, write bool) ([]byte
 
 // Patch only the changed field, preserving other local settings and TOML defaults.
 func (r *Runtime) Patch(ctx context.Context, name, every string, on *bool) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	if name == "" || (on == nil) == (every == "") {
 		return errors.New("无效的例行任务设置")
 	}
+	return r.Update(ctx, name, RulePatch{Every: every, Enabled: on})
+}
+
+// RulePatch applies settings.json overrides without rewriting the owner's TOML.
+type RulePatch struct {
+	Every               string
+	Enabled             *bool
+	Harness             string
+	Model               *string
+	Prompt, WorkspaceID *string
+}
+
+func (r *Runtime) Update(ctx context.Context, name string, p RulePatch) error {
+	if name == "" || p == (RulePatch{}) {
+		return errors.New("无效的例行任务设置")
+	}
+	if p.Prompt != nil && (strings.TrimSpace(*p.Prompt) == "" || len(*p.Prompt) > 90000) {
+		return errors.New("请填写有效的任务内容，最多 90000 字节")
+	}
+	if p.Every != "" {
+		if err := validateEvery(p.Every); err != nil {
+			return err
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if err := r.initialize(); err != nil {
 		return err
 	}
@@ -218,10 +242,23 @@ func (r *Runtime) Patch(ctx context.Context, name, every string, on *bool) error
 		row = map[string]any{}
 		routines[name] = row
 	}
-	if on != nil {
-		row["enabled"] = *on
-	} else {
-		row["every"] = every
+	if p.Enabled != nil {
+		row["enabled"] = *p.Enabled
+	}
+	if p.Every != "" {
+		row["every"] = p.Every
+	}
+	if p.Harness != "" {
+		row["cli"] = p.Harness
+	}
+	if p.Model != nil {
+		row["model"] = *p.Model
+	}
+	if p.Prompt != nil {
+		row["prompt"] = strings.TrimSpace(*p.Prompt)
+	}
+	if p.WorkspaceID != nil {
+		row["repo"] = *p.WorkspaceID
 	}
 	return localfile.WriteJSONAtomic(path, obj)
 }
@@ -249,12 +286,8 @@ func (r *Runtime) Create(ctx context.Context, input CreateInput) ([]Rule, error)
 	if len(prompt) > 90000 {
 		return nil, errors.New("任务内容过长，请缩短后重试")
 	}
-	switch input.Every {
-	case "15m", "30m", "1h", "2h", "6h", "1d":
-	default:
-		if team.CalendarMinutes(input.Every) == 0 {
-			return nil, errors.New("请使用 24 小时制填写时间，如 09:00")
-		}
+	if err := validateEvery(input.Every); err != nil {
+		return nil, err
 	}
 	b, err := r.invoke(ctx, map[string]any{"create": input}, true)
 	if err != nil {
@@ -271,4 +304,15 @@ func (r *Runtime) Create(ctx context.Context, input CreateInput) ([]Rule, error)
 		return nil, errors.New(out.Error)
 	}
 	return out.Rows, nil
+}
+
+func validateEvery(every string) error {
+	switch every {
+	case "15m", "30m", "1h", "2h", "6h", "1d":
+	default:
+		if team.CalendarMinutes(every) == 0 {
+			return errors.New("请使用支持的间隔或计划时间，如 30m、daily 09:00")
+		}
+	}
+	return nil
 }

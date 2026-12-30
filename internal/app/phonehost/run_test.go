@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/openmodu/onecatch/internal/app/project"
+	"github.com/openmodu/onecatch/internal/app/teamcli"
 	"github.com/openmodu/onecatch/internal/service/mobile"
 )
 
@@ -79,6 +80,20 @@ func TestServePhone(t *testing.T) {
 				if err := project.Run(ctx, []string{"add", "--data-dir", root, second}, strings.NewReader(""), io.Discard, io.Discard); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if attempt == 0 {
+				for _, args := range [][]string{{"member", "set", "--id", "lead", "--harness", "trae", "--model", "server-model"}, {"config", "--max-active", "4"}} {
+					if err := teamcli.Run(ctx, append(args, "--data-dir", root), io.Discard, io.Discard); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			snap, err := phone.TeamSnapshot(ctx, id)
+			if err != nil || snap.State.MaxActive != 4 || len(snap.State.Members) == 0 || snap.State.Members[0].Model != "server-model" || snap.State.Members[0].Harness != "trae" {
+				t.Fatalf("team after pairing/restart: %+v, %v", snap.State, err)
+			}
+			if err := phone.PauseTeam(ctx, id, true); err != nil {
+				t.Fatal(err)
 			}
 			if err := project.Config(ctx, []string{"--data-dir", root}, strings.NewReader("1\nclaude\n"), io.Discard, io.Discard); err != nil {
 				t.Fatal(err)

@@ -26,11 +26,7 @@ const chiefOfStaffBriefingPrompt = `执行一次只读项目巡检，为老板�
 6. 老板在决策卡回复所选编号后，在恢复轮次中直接返回 verdict="delegate" 并在 team.followups 为每个选中项创建自包含子任务（指定合适的 memberId，如 lead / engineer / reviewer / researcher），不做额外实现。`
 
 func (u *Usecase) SetAutoBriefing(ctx context.Context, on bool) error {
-	return u.change(ctx, func(s *domain.State) error {
-		s.AutoBriefing = on
-		u.audit(s, "briefing.policy", "team", strings.TrimSpace(map[bool]string{true: "enabled", false: "disabled"}[on]))
-		return nil
-	})
+	return u.UpdatePolicy(ctx, PolicyPatch{AutoBriefing: &on})
 }
 
 // RequestBriefing queues an on-demand read-only Chief of Staff scan for the given workspace.

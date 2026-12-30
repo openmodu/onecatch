@@ -29,17 +29,53 @@ func stableID(prefix, value string) string {
 	return fmt.Sprintf("%s_%x", prefix, sha256.Sum256([]byte(value)))[:len(prefix)+25]
 }
 func (u *Usecase) Configure(ctx context.Context, autonomy string, maxActive int) error {
-	if !slices.Contains([]string{"onboarding", "assisted", "autonomous"}, autonomy) || maxActive < 1 || maxActive > 16 {
+	return u.UpdatePolicy(ctx, PolicyPatch{Autonomy: &autonomy, MaxActive: &maxActive})
+}
+
+// PolicyPatch leaves omitted settings untouched, even when another process updates the team.
+type PolicyPatch struct {
+	Autonomy            *string
+	MaxActive           *int
+	Judge, AutoBriefing *bool
+}
+
+func (u *Usecase) UpdatePolicy(ctx context.Context, p PolicyPatch) error {
+	if p.Autonomy != nil && !slices.Contains([]string{"onboarding", "assisted", "autonomous"}, *p.Autonomy) ||
+		p.MaxActive != nil && (*p.MaxActive < 1 || *p.MaxActive > 16) {
 		return errors.New("无效的自主等级或并发上限")
 	}
 	return u.change(ctx, func(s *domain.State) error {
-		s.Autonomy = autonomy
-		s.MaxActive = maxActive
-		u.audit(s, "policy", "team", fmt.Sprintf("autonomy=%s maxActive=%d", autonomy, maxActive))
+		if p.Autonomy != nil {
+			s.Autonomy = *p.Autonomy
+		}
+		if p.MaxActive != nil {
+			s.MaxActive = *p.MaxActive
+		}
+		if p.Autonomy != nil || p.MaxActive != nil {
+			u.audit(s, "policy", "team", fmt.Sprintf("autonomy=%s maxActive=%d", s.Autonomy, s.MaxActive))
+		}
+		if p.Judge != nil {
+			s.JudgeEnabled = *p.Judge
+			u.audit(s, "judge.settings", "team", fmt.Sprint(s.JudgeEnabled))
+		}
+		if p.AutoBriefing != nil {
+			s.AutoBriefing = *p.AutoBriefing
+			u.audit(s, "briefing.policy", "team", map[bool]string{true: "enabled", false: "disabled"}[s.AutoBriefing])
+		}
 		return nil
 	})
 }
+
 func (u *Usecase) SaveMember(ctx context.Context, m domain.Member) error {
+	return u.saveMember(ctx, m, nil)
+}
+
+// SaveMemberIf checks the previous value inside the team transaction. A zero
+// previous member means the ID must be new.
+func (u *Usecase) SaveMemberIf(ctx context.Context, m, previous domain.Member) error {
+	return u.saveMember(ctx, m, &previous)
+}
+func (u *Usecase) saveMember(ctx context.Context, m domain.Member, previous *domain.Member) error {
 	m.Name = strings.TrimSpace(m.Name)
 	m.Profile = strings.TrimSpace(m.Profile)
 	if m.Name == "" || m.Harness == "" || len(m.Profile) > 16000 {
@@ -51,10 +87,16 @@ func (u *Usecase) SaveMember(ctx context.Context, m domain.Member) error {
 		}
 		for i, old := range s.Members {
 			if old.ID == m.ID {
+				if previous != nil && old != *previous {
+					return errors.New("成员已变更，请刷新后重试")
+				}
 				s.Members[i] = m
 				u.audit(s, "member.updated", m.ID, m.Name)
 				return nil
 			}
+		}
+		if previous != nil && previous.ID != "" {
+			return errors.New("成员已不存在")
 		}
 		if len(s.Members) >= 32 {
 			return errors.New("成员数已达 32")
@@ -531,11 +573,7 @@ func choice(answer string) string {
 	return strings.ToLower(answer)
 }
 func (u *Usecase) SetJudge(ctx context.Context, enabled bool) error {
-	return u.change(ctx, func(s *domain.State) error {
-		s.JudgeEnabled = enabled
-		u.audit(s, "judge.settings", "team", fmt.Sprint(enabled))
-		return nil
-	})
+	return u.UpdatePolicy(ctx, PolicyPatch{Judge: &enabled})
 }
 
 func validateMember(s domain.State, j domain.Job) error {

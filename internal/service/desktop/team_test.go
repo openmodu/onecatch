@@ -495,3 +495,48 @@ func TestTeamDecisionRoundTripWithoutWorkbenchDefinitions(t *testing.T) {
 		t.Fatalf("created workbench tasks: %v, %v", items, err)
 	}
 }
+
+func TestTeamMemberModelAtDispatch(t *testing.T) {
+	a := newTeamTestApp(t)
+	ctx := t.Context()
+	if err := a.InitializeSettings(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w, err := a.AddWorkspace(ctx, AddWorkspaceInput{Path: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = a.CreateTeamGoal(ctx, domain.Job{Title: "check", Prompt: "inspect", MemberID: "engineer", WorkspaceID: w.ID, WorkflowID: "team_goal", Sandbox: "read-only"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := a.TeamSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, old := range st.Members {
+		if old.ID != "engineer" {
+			continue
+		}
+		m := old
+		m.Harness = "trae"
+		m.Model = "dispatch-model"
+		if err := a.SaveTeamMemberIf(ctx, m, old); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.SaveTeamMemberIf(ctx, old, old); err == nil {
+			t.Fatal("stale member change overwrote newer settings")
+		}
+	}
+	if err := a.team.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	st, err = a.TeamSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := waitTeamSession(t, a, st.Jobs[0].TaskID, "completed")
+	if session.Model != "dispatch-model" || session.Harness != "trae" {
+		t.Fatalf("got %s %s", session.Harness, session.Model)
+	}
+}
