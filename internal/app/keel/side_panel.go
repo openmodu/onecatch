@@ -13,13 +13,18 @@ import (
 	"strings"
 )
 
+const (
+	sidePanelInset  = 8
+	sidePanelBorder = 1
+)
+
 func (a *app) sidePanelCard(cx *el.Context, content el.Element) el.Element {
 	inner := el.Div().WFull().HFull().Bg(theme.Surface).Rounded(13).Decorate(func(gtx core.C, draw func()) {
 		defer clip.UniformRRect(image.Rectangle{Max: gtx.Constraints.Max}, gtx.Dp(13)).Push(gtx.Ops).Pop()
 		draw()
 	}).Child(content)
-	return el.Div().W(el.Dp(a.inspectorWidth(cx))).HFull().NoShrink().P(8).Pl(0).Child(
-		el.Div().WFull().HFull().P(1).Rounded(14).Bg(cardBorderColor).Child(inner),
+	return el.Div().W(el.Dp(a.inspectorWidth(cx))).HFull().NoShrink().P(sidePanelInset).Pl(0).Child(
+		el.Div().WFull().HFull().P(sidePanelBorder).Rounded(14).Bg(cardBorderColor).Child(inner),
 	)
 }
 
@@ -29,9 +34,9 @@ func (a *app) panelHeader(cx *el.Context, title string) *el.DivEl {
 		bar.Child(el.Text(title).TextSize(13).TextColor(theme.Muted))
 	}
 	if runtime.GOOS == "darwin" && (a.workbench.Maximized || a.terminal.Maximized) && a.sidebarCollapsed(cx) {
-		// The panel starts after the 12dp resize seam and 8dp top inset.
-		// Match the main title bar in window coordinates.
-		bar.Pl(macSidebarToggleLeft - inspectorSeamWidth).H(el.Dp(mainTitleBarHeight - 16))
+		// Align with the window title bar from inside the inset card border.
+		bar.Pl(macSidebarToggleLeft - inspectorSeamWidth - sidePanelBorder).
+			H(el.Dp(mainTitleBarHeight - 2*(sidePanelInset+sidePanelBorder)))
 	}
 	return bar
 }
