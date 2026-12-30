@@ -299,3 +299,11 @@ Gio 全套、依赖边界、OneCatch 界面与入口测试、GPU/Metal/headless 
 - 探针的尺寸变化由程序发起，不等同于用户拖动窗口边缘的实时缩放。拖动缩放、真实 OneCatch 对话的加载与滚动、选区和文字都还没有在客户端中验证。
 - 帧间隔只覆盖应用收到帧事件的时间，不是端到端显示延迟。
 - 补丁通过 [Keel PR #26](https://github.com/dyike/keel/pull/26) 合入，发布为 [v0.2.8](https://github.com/dyike/keel/releases/tag/v0.2.8)。OneCatch 的依赖升级见 [#56](https://github.com/openmodu/onecatch/pull/56)；验证时用的 `go.work` 已删除。
+
+## 2026-12-31 iPad 首次加载团队侧栏图标时闪退
+
+用户在 iPad 上点击「自主团队」遇到两次闪退，设备上未找到对应的崩溃报告。iPad mini 模拟器使用离线团队缓存，从有草稿的会话打开侧栏，点「自主团队」后复现了 `SIGSEGV`。栈从 `renderTeamSidebar` 的工作主题行经过 `tabletIcon`，落在 Keel v0.6.22 的 `platformSystemSymbol` 退出时执行的 `NSAutoreleasePool drain`。该行首次加载的是 `number` 图标，命中图标缓存后不会再调用这个接口。
+
+在临时 Keel 副本中记录创建和释放时的 `NSThread`，并主动让出调度，观察到两次线程身份不同。OneCatch 在 iOS 上用 `runtime.LockOSThread` 包住单次 `window.SystemSymbol` 调用，让自动释放池在原线程释放，返回后立即解锁。相同探针连续加载 300 次通过。正式代码仍依赖 Keel v0.6.22。
+
+`TestTabletTeamSwitchWithColdSymbols` 从空图标缓存进入团队侧栏，旋转后返回工作台，检查会话和草稿。非 iOS 平台只会走备用图标路径。用未加探针的发布依赖在 iPad mini 模拟器重跑原点按和旋转流程通过。交替使用两份团队缓存，另做了 8 次冷启动，每次都成功进入「自主团队」。模拟器复现无法确认真机两次退出都由这个原因导致。

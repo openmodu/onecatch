@@ -4,6 +4,7 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
+	"runtime"
 
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/kit"
@@ -51,12 +52,22 @@ type symbolKey struct {
 // Only used with fixed toolbar sizes and palette colors, under the frame lock.
 var symbols = map[symbolKey]*kit.ImageView{}
 
+func loadTabletSymbol(name string, pixels int) (image.Image, bool) {
+	if runtime.GOOS == "ios" {
+		// Keel v0.6.22 creates an NSAutoreleasePool and drains it on return.
+		// The goroutine must stay on the pool's thread across PNG decoding.
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+	}
+	return window.SystemSymbol(name, pixels)
+}
+
 func tabletIcon(cx *el.Context, name string, size float32, tint color.NRGBA) el.Element {
 	key := symbolKey{name, size, tint}
 	view, ok := symbols[key]
 	if !ok {
 		if system := systemSymbols[name]; system != "" {
-			if mask, ok := window.SystemSymbol(system, int(size*3)); ok && mask != nil {
+			if mask, ok := loadTabletSymbol(system, int(size*3)); ok && mask != nil {
 				b := mask.Bounds()
 				tinted := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
 				draw.DrawMask(tinted, tinted.Bounds(), image.NewUniform(tint), image.Point{}, mask, b.Min, draw.Src)

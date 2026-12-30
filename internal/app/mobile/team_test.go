@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/dyike/keel/ui/el"
+	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/window"
 	"github.com/dyike/keel/ui/window/windowtest"
 	domain "github.com/openmodu/onecatch/internal/domain/team"
@@ -157,6 +158,29 @@ func TestPhonePlanAModeSwitcherAndTeamViews(t *testing.T) {
 	w.Want("查看执行日志")
 	w.Click("返回")
 	w.Want("幕僚长巡检")
+}
+
+func TestTabletTeamSwitchWithColdSymbols(t *testing.T) {
+	a := teamTestClient(t)
+	a.page, a.run, a.draft = conversation, a.host.Runs[0], "保留草稿"
+	a.scroll = kit.MessageScroller(nil, 92, a.row)
+	a.setMessages()
+	// The first render of a team topic loads the native number symbol on iOS.
+	// A warm cache from another test would skip that path.
+	previous := symbols
+	symbols = make(map[symbolKey]*kit.ImageView)
+	t.Cleanup(func() { symbols = previous })
+	w := windowtest.New(t, window.Options{Width: 744, Height: 1133, Content: &mobileRoot{a, el.Root(a)}})
+	w.Click("展开会话列表")
+	w.Click("自主团队")
+	w.Want("# 移动端自主团队")
+	w.Want("团队指令")
+	w.Resize(1133, 744)
+	w.Click("工作台")
+	w.Want("追加指令")
+	if a.draft != "保留草稿" || a.run.ID != "r1" {
+		t.Fatal("switching back lost the conversation or draft")
+	}
 }
 
 func TestTabletModeSwitcherAndTeamSplitView(t *testing.T) {
