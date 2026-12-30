@@ -15,6 +15,10 @@ type fleetExecutor struct {
 }
 
 func (e *fleetExecutor) Validate(context.Context, domain.Job) error { return nil }
+func (e *fleetExecutor) Cancel(_ context.Context, id string, _ *int) error {
+	e.rows[id] = Observation{Status: "cancelled", RunID: id}
+	return nil
+}
 func (e *fleetExecutor) Prepare(_ context.Context, j domain.Job) (string, error) {
 	e.prepared = append(e.prepared, j)
 	id := fmt.Sprint(len(e.prepared))

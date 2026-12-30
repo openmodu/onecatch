@@ -10,6 +10,7 @@ import (
 	"github.com/dyike/keel/ui/theme"
 	uiassets "github.com/openmodu/onecatch/internal/app/keel/assets"
 	"github.com/openmodu/onecatch/internal/domain/team"
+	"github.com/openmodu/onecatch/internal/domain/workflows"
 	"github.com/openmodu/onecatch/internal/service/teamrun"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
@@ -86,6 +87,7 @@ func (a *app) openTeamTask(id string) {
 	a.team.log = teamLog{}
 	if teamrun.IsSession(id) {
 		c.runID = id
+		c.team.pending = &teamPendingList{refresh: a.pollTeamConversation}
 		a.pollTeamConversation()
 		return
 	}
@@ -241,6 +243,9 @@ func (a *app) teamConversation(cx *el.Context) el.Element {
 		if log.err != "" {
 			root.Child(teamDesktopAlertBanner(cx, "triangle-alert", log.err))
 		}
+		if a.team.err != "" {
+			root.Child(teamDesktopAlertBanner(cx, "triangle-alert", a.team.err))
+		}
 		if log.title == "" {
 			return root
 		}
@@ -256,6 +261,9 @@ func (a *app) teamConversation(cx *el.Context) el.Element {
 		}
 		if log.status == "ready" {
 			return root
+		}
+		if c.team.pending != nil {
+			return root.Child(c.pendingInstructionList(cx), a.teamFollowUp(cx, c.runID, nil))
 		}
 		return root.Child(a.teamFollowUp(cx, c.runID, log.waiting))
 	}
@@ -275,7 +283,33 @@ func (a *app) teamConversation(cx *el.Context) el.Element {
 	return root.Child(teamDesktopInfoBanner(cx, "history", "旧版团队会话 · 只读"))
 }
 
+// Only the child conversation owns this list. Keep it separate from the
+// workbench run detail and refresh it even when no log entries were appended.
+type teamPendingList struct {
+	items   []workflows.Instruction
+	refresh func()
+}
+
+func (p *teamPendingList) sync(s teamrun.Session) bool {
+	var items []workflows.Instruction
+	for i, turn := range s.Pending {
+		if id := s.PendingID(i); id != "" {
+			items = append(items, workflows.Instruction{
+				ID: id, Content: turn.Instruction, Attachments: turn.Attachments,
+				CreatedAt: turn.At, Status: workflows.InstructionPending,
+			})
+		}
+	}
+	if reflect.DeepEqual(p.items, items) {
+		return false
+	}
+	p.items = items
+	return true
+}
+
 type teamLog struct {
+	jobID                                string
+	attempt                              int
 	offset, seq                          int64
 	title, status, summary, err          string
 	workspaceID, harness, model, sandbox string
@@ -319,7 +353,9 @@ func (a *app) pollTeamConversation() {
 				l.waiting = waiting
 				changed = true
 			}
-			changed = changed || l.err != "" || session.Status != l.status || l.summary != session.Summary || l.workspaceID != session.WorkspaceID || l.harness != session.Harness || l.model != session.Model
+			changed = changed || l.err != "" || session.Status != l.status || l.summary != session.Summary || l.workspaceID != session.WorkspaceID || l.harness != session.Harness || l.model != session.Model || l.attempt != session.Attempt
+			changed = c.team.pending.sync(session) || changed
+			l.jobID, l.attempt = session.JobID, session.Attempt
 			l.err, l.title, l.status, l.summary, l.offset = "", session.Title, session.Status, session.Summary, next
 			l.workspaceID, l.harness, l.model, l.sandbox = session.WorkspaceID, session.Harness, session.Model, session.Sandbox
 			for _, r := range records {

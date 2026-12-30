@@ -25,6 +25,11 @@ type teamBridge struct {
 	Token string
 }
 
+type teamCancelRequest struct {
+	ID      string
+	Attempt int
+}
+
 func (a *Service) ServeTeamReplies(ctx context.Context) (func(), error) {
 	release, err := workspacelock.New(filepath.Join(a.DataRoot(), "locks")).Acquire(ctx, "team-daemon", a.DataRoot(), "team-daemon")
 	if err != nil {
@@ -61,6 +66,13 @@ func (a *Service) ServeTeamReplies(ctx context.Context) (func(), error) {
 		case "/health":
 			w.WriteHeader(http.StatusOK)
 			return
+		case "/cancel":
+			var in teamCancelRequest
+			if err = dec.Decode(&in); err == nil {
+				// The caller holds the scheduler lock. Only signal the local
+				// queue, never re-enter the scheduler or forward again.
+				err = a.teamQueue.Cancel(r.Context(), in.ID, in.Attempt)
+			}
 		case "/permission":
 			var in PermissionDecisionInput
 			if err = dec.Decode(&in); err == nil {

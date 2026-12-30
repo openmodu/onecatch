@@ -461,8 +461,12 @@ func (a *client) topInspectorPopover(cx *el.Context, key string, body *el.DivEl,
 func (a *client) bottomSheet(cx *el.Context, key string, body *el.DivEl, closeSheet func()) el.Element {
 	safe := a.safeInsets()
 	width, height := a.usableSize(cx)
+	// Anchor the queued editor above the keyboard. Resizing the viewport
+	// must not shift the input during selection or caret scrubbing.
+	fixedTop := key == "queued"
+	busy := a.busy || fixedTop && a.inTeamMode() && a.team.busy
 	dismiss := func() {
-		if !a.busy {
+		if !busy {
 			closeSheet()
 		}
 	}
@@ -483,7 +487,13 @@ func (a *client) bottomSheet(cx *el.Context, key string, body *el.DivEl, closeSh
 		if height > 0 {
 			dialog.MaxH(el.Dp(max(200, height-36)))
 		}
-		topGutter := el.Div().Grow().WFull().OnClick(dismiss)
+		topGutter := el.Div().WFull().OnClick(dismiss)
+		if fixedTop {
+			topGutter.H(el.Dp(24)).NoShrink()
+			dialog.Translate(0, 0)
+		} else {
+			topGutter.Grow()
+		}
 		botGutter := el.Div().Grow().WFull().OnClick(dismiss)
 		leftGutter := el.Div().Grow().W(el.Dp(0)).OnClick(dismiss)
 		rightGutter := el.Div().Grow().W(el.Dp(0)).OnClick(dismiss)
@@ -521,6 +531,9 @@ func (a *client) bottomSheet(cx *el.Context, key string, body *el.DivEl, closeSh
 		}
 	}
 	enterSlide := (1 - enter) * min(float32(280), max(float32(160), height*0.36))
+	if fixedTop {
+		enterSlide = 0
+	}
 	dragFade := max(0, 1-offset/max(1, height))
 	scrim := color.NRGBA{A: 92}
 	if ui.dark {
@@ -538,13 +551,18 @@ func (a *client) bottomSheet(cx *el.Context, key string, body *el.DivEl, closeSh
 		Translate(0, offset+enterSlide).Child(handle, body)
 	sensor := el.Div().Absolute().Top(0).Left(0).Right(0).H(el.Dp(40)).Name("下拉关闭").
 		OnDrag(func(e el.DragEvent) {
-			if !a.busy || m.dragging {
+			if !busy || m.dragging {
 				m.drag(e)
 			}
 		}).
 		DragAccept(func(dx, dy float32) bool { return dy > 0 && dy > dx && dy > -dx })
-	return overlay.Child(
-		el.Div().Grow().OnClick(dismiss),
-		el.Div().Mx(sideInset).Mb(bottomInset).Child(panel, sensor),
-	)
+	card := el.Div().Mx(sideInset).Mb(bottomInset).Child(panel, sensor)
+	if fixedTop {
+		return overlay.Justify(el.Start).Child(
+			el.Div().H(el.Dp(safe.Top+24)).NoShrink().OnClick(dismiss),
+			card.NoShrink(),
+			el.Div().Grow().OnClick(dismiss),
+		)
+	}
+	return overlay.Child(el.Div().Grow().OnClick(dismiss), card)
 }

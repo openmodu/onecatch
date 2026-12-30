@@ -110,5 +110,9 @@ func Validate(j Job) error {
 }
 
 func Busy(status string) bool {
-	return status == "delegated" || status == "input" || status == "waiting" || status == "dispatching" || status == "ready" || status == "queued" || status == "running" || status == "paused"
+	return status == "delegated" || status == "input" || status == "waiting" || status == "dispatching" || status == "ready" || status == "queued" || status == "running" || status == "cancelling" || status == "paused"
+}
+
+func CanCancel(status string) bool {
+	return Busy(status) && status != "dispatching" && status != "cancelling"
 }

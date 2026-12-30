@@ -50,7 +50,9 @@ type TeamDecisionAnswerInput struct {
 }
 
 type TeamJobActionInput struct {
-	Action string `json:"action"`
+	Action  string `json:"action"`
+	TaskID  string `json:"taskId,omitempty"`
+	Attempt *int   `json:"attempt,omitempty"`
 }
 
 type TeamJobMessageInput struct {
@@ -93,8 +95,9 @@ type SharedTeam interface {
 	AnswerDecision(ctx context.Context, id, answer string, unlockGates bool) error
 	RespondPermission(ctx context.Context, runID, requestID, decision string) error
 	CreateJob(ctx context.Context, job domainteam.Job) (domainteam.Job, error)
-	JobAction(ctx context.Context, id, action string) error
+	JobAction(ctx context.Context, id string, input TeamJobActionInput) error
 	SubmitJobMessage(ctx context.Context, taskID, text string, images []UploadedImage) error
+	ChangePending(ctx context.Context, taskID string, change teamrun.PendingChange) error
 	SetJobSandbox(ctx context.Context, jobID, taskID, sandbox string) error
 	Session(ctx context.Context, taskID string, offset int64) (TeamSessionView, error)
 	BriefingFeedback(ctx context.Context, feedID string, useful bool) error
@@ -140,7 +143,7 @@ func (s *Server) sharedTeamHandler(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/team/jobs/") && strings.HasSuffix(r.URL.Path, "/action"):
 		var input TeamJobActionInput
 		if err = decodeTeamBody(r, &input); err == nil {
-			err = s.sharedTeam.JobAction(r.Context(), r.PathValue("jobID"), input.Action)
+			err = s.sharedTeam.JobAction(r.Context(), r.PathValue("jobID"), input)
 		}
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/team/jobs/") && strings.HasSuffix(r.URL.Path, "/message"):
 		var input TeamJobMessageInput
@@ -151,6 +154,11 @@ func (s *Server) sharedTeamHandler(w http.ResponseWriter, r *http.Request) {
 		var input TeamJobSandboxInput
 		if err = decodeTeamBody(r, &input); err == nil {
 			err = s.sharedTeam.SetJobSandbox(r.Context(), r.PathValue("jobID"), input.TaskID, input.Sandbox)
+		}
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/team/sessions/") && strings.HasSuffix(r.URL.Path, "/pending"):
+		var input teamrun.PendingChange
+		if err = decodeTeamBodyLimit(r, &input, 2<<20); err == nil {
+			err = s.sharedTeam.ChangePending(r.Context(), r.PathValue("taskID"), input)
 		}
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/team/sessions/"):
 		var offset int64
@@ -265,9 +273,11 @@ func (c *Client) CreateTeamJob(ctx context.Context, config Config, job domaintea
 }
 
 func (c *Client) TeamJobAction(ctx context.Context, config Config, jobID, action string) error {
-	return c.do(ctx, config, http.MethodPost, "/v1/team/jobs/"+url.PathEscape(jobID)+"/action", TeamJobActionInput{
-		Action: action,
-	}, nil)
+	return c.SubmitTeamJobAction(ctx, config, jobID, TeamJobActionInput{Action: action})
+}
+
+func (c *Client) SubmitTeamJobAction(ctx context.Context, config Config, jobID string, input TeamJobActionInput) error {
+	return c.do(ctx, config, http.MethodPost, "/v1/team/jobs/"+url.PathEscape(jobID)+"/action", input, nil)
 }
 
 func (c *Client) SubmitTeamJobMessage(ctx context.Context, config Config, taskID, text string, images ...UploadedImage) error {
@@ -275,6 +285,10 @@ func (c *Client) SubmitTeamJobMessage(ctx context.Context, config Config, taskID
 		Text:   text,
 		Images: images,
 	}, nil)
+}
+
+func (c *Client) ChangeTeamPending(ctx context.Context, config Config, taskID string, change teamrun.PendingChange) error {
+	return c.do(ctx, config, http.MethodPost, "/v1/team/sessions/"+url.PathEscape(taskID)+"/pending", change, nil)
 }
 
 func (c *Client) SetTeamJobSandbox(ctx context.Context, config Config, jobID, taskID, sandbox string) error {

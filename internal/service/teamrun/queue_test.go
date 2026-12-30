@@ -260,3 +260,49 @@ func TestTeamSessionPersistsStartedBeforeTurnEnds(t *testing.T) {
 		t.Fatalf("resume=%q", resume)
 	}
 }
+
+func TestCancelQueuedAndWaitingTeamSessions(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	q := New(ctx, root, nil, func(int) int { return 0 })
+	defer q.Close()
+	for _, status := range []string{"ready", "queued", "paused", "waiting", "delegated", "cancelling"} {
+		t.Run(status, func(t *testing.T) {
+			id := prepare(t, q, status)
+			if status != "ready" {
+				if err := q.Enqueue(ctx, id, "", false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s, err := q.Read(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.Status = status
+			s.Reports = []team.ReportEvent{{Key: "old"}}
+			if err := q.save(s); err != nil {
+				t.Fatal(err)
+			}
+			if err := q.Cancel(ctx, id, 1); err == nil {
+				t.Fatal("accepted a stale turn")
+			}
+			if err := q.Cancel(ctx, id, 0); err != nil {
+				t.Fatal(err)
+			}
+			// A shutdown during cancellation must not become a failed task
+			// eligible for automatic repair on reopening the queue.
+			reopened := New(ctx, root, nil, nil)
+			defer reopened.Close()
+			if err := reopened.Pump(ctx); err != nil {
+				t.Fatal(err)
+			}
+			end, err := reopened.Read(id)
+			if err != nil || end.Status != "cancelled" || len(end.Pending) != 0 || len(end.Reports) != 0 || end.Attempt != 0 {
+				t.Fatalf("cancelled session: %+v, %v", end, err)
+			}
+			if _, err := os.Stat(q.marker(id)); !os.IsNotExist(err) {
+				t.Fatalf("pending marker remains: %v", err)
+			}
+		})
+	}
+}

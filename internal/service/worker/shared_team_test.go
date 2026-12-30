@@ -52,8 +52,11 @@ func (s *stubSharedTeam) CreateJob(_ context.Context, job domainteam.Job) (domai
 	job.ID = "job-created"
 	return job, nil
 }
-func (s *stubSharedTeam) JobAction(_ context.Context, id, action string) error {
-	s.jobActionID, s.jobAction = id, action
+func (s *stubSharedTeam) JobAction(_ context.Context, id string, input TeamJobActionInput) error {
+	s.jobActionID, s.jobAction = id, input.Action
+	return nil
+}
+func (s *stubSharedTeam) ChangePending(context.Context, string, teamrun.PendingChange) error {
 	return nil
 }
 func (s *stubSharedTeam) SubmitJobMessage(_ context.Context, taskID, text string, images []UploadedImage) error {
@@ -67,8 +70,8 @@ func (s *stubSharedTeam) SetJobSandbox(_ context.Context, jobID, taskID, sandbox
 func (s *stubSharedTeam) Session(_ context.Context, taskID string, offset int64) (TeamSessionView, error) {
 	big := strings.Repeat("x", MaxSharedEventText+500)
 	return TeamSessionView{
-		Session: teamrun.Session{ID: taskID, Title: "Check CI", Status: "running"},
-		Records: TrimTeamSessionRecords([]teamrun.Record{{Turn: 1, Event: agentrun.Event{Kind: agentrun.KindToolResult, Text: big}}}),
+		Session:    teamrun.Session{ID: taskID, Title: "Check CI", Status: "running"},
+		Records:    TrimTeamSessionRecords([]teamrun.Record{{Turn: 1, Event: agentrun.Event{Kind: agentrun.KindToolResult, Text: big}}}),
 		NextOffset: offset + 128,
 	}, nil
 }

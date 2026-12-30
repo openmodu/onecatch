@@ -22,6 +22,7 @@ type Observation struct {
 	Reports                []domain.ReportEvent
 }
 type Executor interface {
+	Cancel(ctx context.Context, taskID string, attempt *int) error
 	Resume(context.Context, string, string) error
 	PollWait(context.Context, string) (bool, error)
 	Validate(context.Context, domain.Job) error
@@ -103,11 +104,24 @@ func (u *Usecase) Pause(ctx context.Context, paused bool) error {
 	return u.change(ctx, func(s *domain.State) error { s.Paused = paused; return nil })
 }
 func (u *Usecase) Action(ctx context.Context, id, action string) error {
+	return u.action(ctx, id, action, "", nil)
+}
+
+// Cancel targets the session visible to the user. An overview only knows the
+// dispatch ID, while an open conversation can also identify the exact turn.
+func (u *Usecase) Cancel(ctx context.Context, id, taskID string, attempt *int) error {
+	return u.action(ctx, id, "cancel", taskID, attempt)
+}
+
+func (u *Usecase) action(ctx context.Context, id, action, taskID string, attempt *int) error {
 	return u.change(ctx, func(s *domain.State) error {
 		for i := range s.Jobs {
 			j := &s.Jobs[i]
 			if j.ID != id {
 				continue
+			}
+			if taskID != "" && j.TaskID != taskID {
+				return errors.New("任务会话已变化，请刷新后再取消")
 			}
 			// A user may have resumed a session since the last polling pass.
 			// Re-read it before accepting a second dispatch or removing its goal.
@@ -120,7 +134,47 @@ func (u *Usecase) Action(ctx context.Context, id, action string) error {
 					return err
 				}
 			}
+			// Older phones use cancel for the "ignore proposal" button too.
+			if action == "cancel" && j.Status == "proposed" {
+				action = "reject"
+			}
 			switch action {
+			case "cancel":
+				if j.TaskID == "" {
+					if j.Status != "scheduled" {
+						return errors.New("没有可取消的团队任务")
+					}
+					j.Status, j.Summary = "cancelled", "任务已取消"
+				} else {
+					// The conversation can have a new turn even if the scheduler
+					// still shows a previous result. Consult the execution owner.
+					if err := u.executor.Cancel(ctx, j.TaskID, attempt); err != nil {
+						return err
+					}
+					o, err := u.executor.Inspect(ctx, j.TaskID)
+					if err != nil {
+						return err
+					}
+					if o.Status != "cancelling" && o.Status != "cancelled" {
+						return errors.New("任务状态已变化，请刷新后重试")
+					}
+					if j.Status == o.Status {
+						return nil
+					}
+					j.Status, j.Summary, j.RunID = o.Status, o.Summary, o.RunID
+					for k := range s.Decisions {
+						if d := &s.Decisions[k]; d.TaskID == j.TaskID && !d.Applied {
+							d.Closed = true
+						}
+					}
+				}
+				j.Error, j.StallNotified, j.LastActivityAt = "", false, u.now().UTC()
+				// Skip a missed interval rather than immediately restarting the
+				// cancelled dispatch. Keep future scheduled runs enabled.
+				if j.IntervalMinutes > 0 && !j.NextRun.After(j.LastActivityAt) {
+					j.NextRun = j.NextScheduledTime(j.LastActivityAt)
+				}
+				u.audit(s, "task."+j.Status, j.ID, j.Title)
 			case "approve":
 				if j.Status != "proposed" {
 					return errors.New("此目标不是待批准提案")
@@ -337,13 +391,13 @@ func (u *Usecase) Tick(ctx context.Context) error {
 			j.NextCheck = u.now().UTC().Add(time.Duration(minutes) * time.Minute)
 			dirty = true
 		}
-		due := j.Status == "scheduled" || j.Status == "completed" && j.IntervalMinutes > 0
+		due := j.Status == "scheduled" || (j.Status == "completed" || j.Status == "cancelled") && j.IntervalMinutes > 0
 		if s.Paused || !j.Enabled || !due || j.NextRun.After(u.now()) || pendingChildren(s, *j) {
 			continue
 		}
 		active := 0
 		for _, other := range s.Jobs {
-			if other.Status == "running" || other.Status == "queued" || other.Status == "input" || other.Status == "dispatching" {
+			if other.Status == "running" || other.Status == "cancelling" || other.Status == "queued" || other.Status == "input" || other.Status == "dispatching" {
 				active++
 			}
 		}

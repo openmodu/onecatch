@@ -17,6 +17,14 @@ import (
 	"github.com/openmodu/onecatch/internal/service/worker"
 )
 
+func teamStatusMeta(status string) (string, color.NRGBA) {
+	label, fg, _ := statusMeta(status)
+	if label == status || status == "cancelled" {
+		label = teamJobStatusLabel(status)
+	}
+	return label, fg
+}
+
 func liquidGlassTrack(surface *el.DivEl) *el.DivEl {
 	tint := color.NRGBA{R: 120, G: 120, B: 128, A: 30}
 	if ui.dark {
@@ -478,10 +486,7 @@ func (a *client) teamDetailSubtitle(view string) (dot color.NRGBA, status, meta 
 		return ui.accentInk, "工作主题", "· 主题归档频道"
 	case "job":
 		if j, ok := a.findTeamJob(a.team.jobID); ok {
-			stLabel, stFg, _ := statusMeta(j.Status)
-			if stLabel == j.Status {
-				stLabel = teamJobStatusLabel(j.Status)
-			}
+			stLabel, stFg := teamStatusMeta(j.Status)
 			parts := []string{a.teamMemberForJob(j), a.projectName(j.WorkspaceID)}
 			if j.Harness != "" {
 				parts = append(parts, agentName(j.Harness))
@@ -1184,7 +1189,7 @@ func (a *client) renderTeamDecisionCard(cx *el.Context, d domain.Decision) el.El
 
 func (a *client) renderTeamProposalCard(cx *el.Context, j domain.Job) el.Element {
 	ignoreBtn := secondaryButton("忽略", nil).Grow().W(el.Dp(0))
-	a.attachReliableTap(cx, "team-prop-cancel-"+j.ID, ignoreBtn, a.team.busy, func() { a.teamJobAction(j.ID, "cancel", "已取消提案") })
+	a.attachReliableTap(cx, "team-prop-cancel-"+j.ID, ignoreBtn, a.team.busy, func() { a.teamJobAction(j.ID, "reject", "已忽略提案") })
 	approveBtn := primaryButton("批准执行", nil, a.team.busy).MinH(el.Dp(44)).Grow().W(el.Dp(0))
 	a.attachReliableTap(cx, "team-prop-approve-"+j.ID, approveBtn, a.team.busy, func() { a.teamJobAction(j.ID, "approve", "已批准执行") })
 	memberName := a.teamMemberForJob(j)
@@ -1497,10 +1502,7 @@ func (a *client) renderTeamJobDetail(cx *el.Context, root *el.DivEl, wide bool, 
 		return nil
 	}
 
-	statusLabel, statusFg, _ := statusMeta(job.Status)
-	if statusLabel == job.Status {
-		statusLabel = teamJobStatusLabel(job.Status)
-	}
+	statusLabel, statusFg := teamStatusMeta(job.Status)
 	list := el.Div().ID("team-job-" + job.ID).Grow().H(el.Dp(0)).ScrollY().Px(padX).Pt(topInset + 4).Pb(16).Gap(16)
 
 	// Clean header metadata & status with role portrait.
@@ -1530,8 +1532,8 @@ func (a *client) renderTeamJobDetail(cx *el.Context, root *el.DivEl, wide bool, 
 	// row where labels wrap awkwardly. Put the primary CTA on its own clean row
 	// when multiple secondary actions are present.
 	var secondaryBtns []el.Element
-	switch job.Status {
-	case "failed", "cancelled", "completed":
+	switch {
+	case job.Status == "failed" || job.Status == "cancelled" || job.Status == "completed":
 		rerunBtn := secondaryButton("重新执行", nil).Grow().W(el.Dp(0))
 		a.attachReliableTap(cx, "team-job-rerun-"+job.ID, rerunBtn, a.team.busy, func() { a.teamJobAction(job.ID, "run", "已重新排队执行") })
 		secondaryBtns = append(secondaryBtns, rerunBtn)
@@ -1540,9 +1542,9 @@ func (a *client) renderTeamJobDetail(cx *el.Context, root *el.DivEl, wide bool, 
 			a.attachReliableTap(cx, "team-job-repair-"+job.ID, repairBtn, a.team.busy, func() { a.teamJobAction(job.ID, "repair", "已启动项目诊修") })
 			secondaryBtns = append(secondaryBtns, repairBtn)
 		}
-	case "running", "queued", "ready", "waiting", "delegated":
+	case domain.CanCancel(job.Status):
 		cancelBtn := dangerButton("取消任务", nil).MinH(el.Dp(44)).Grow().W(el.Dp(0))
-		a.attachReliableTap(cx, "team-job-cancel-"+job.ID, cancelBtn, a.team.busy, func() { a.teamJobAction(job.ID, "cancel", "已取消任务") })
+		a.attachReliableTap(cx, "team-job-cancel-"+job.ID, cancelBtn, a.team.busy, func() { a.teamJobAction(job.ID, "cancel", "已提交取消请求") })
 		secondaryBtns = append(secondaryBtns, cancelBtn)
 	}
 	if job.TaskID != "" {
@@ -1644,6 +1646,11 @@ func (a *client) renderTeamJobFollowUpBar(cx *el.Context, job domain.Job, wide b
 	if a.team.view == "session" && a.team.session.taskID == job.TaskID && a.team.session.session.Status != "" {
 		status = a.team.session.session.Status
 	}
+	send := func() { a.sendTeamJobFollowUp(job) }
+	if status == "cancelling" {
+		// Keep the draft editable while the old turn releases its lease.
+		send = nil
+	}
 	return a.renderReplyDock(cx, replyDockConfig{
 		id:          "team-job-follow-" + job.ID,
 		key:         "team-job-" + job.ID,
@@ -1664,8 +1671,8 @@ func (a *client) renderTeamJobFollowUpBar(cx *el.Context, job domain.Job, wide b
 		leftActive:  len(pendingImgs) > 0,
 		onLeft:      func() { a.pickTeamJobImages(job.ID) },
 		onAccess:    func() { a.openTeamJobSandboxPicker(job) },
-		onSend:      func() { a.sendTeamJobFollowUp(job) },
-		onStop:      func() { a.teamJobAction(job.ID, "cancel", "已取消任务") },
+		onSend:      send,
+		onStop:      func() { a.teamJobAction(job.ID, "cancel", "已提交取消请求") },
 	})
 }
 
@@ -1695,10 +1702,7 @@ func (a *client) teamSessionHeader(cx *el.Context, wide bool) el.Element {
 			statusRaw = job.Status
 		}
 	}
-	statusText, fg, _ := statusMeta(statusRaw)
-	if statusText == statusRaw {
-		statusText = teamJobStatusLabel(statusRaw)
-	}
+	statusText, fg := teamStatusMeta(statusRaw)
 	liveAct, liveActive := conversationActiveActivity(statusRaw, "", s.messages)
 	if liveAct.label != "" {
 		statusText = liveAct.label
@@ -1885,13 +1889,13 @@ func (a *client) renderTeamSessionLog(cx *el.Context, root *el.DivEl, wide bool)
 	// focus never shifts Keel's state key on the focused reply TextArea.
 	job, hasJob := a.findTeamJob(cmp.Or(s.jobID, a.team.jobID))
 	followFocused := hasJob && cx.Focused("team-job-follow-"+job.ID)
-	showErr := s.err != "" && len(s.messages) > 0 && !followFocused
+	showErr := (s.actionErr != "" || s.err != "" && len(s.messages) > 0) && !followFocused
 	showFailed := s.session.Status == "failed" && strings.TrimSpace(s.session.Summary) != "" && !followFocused
 	noticeSlot := el.Div().NoShrink().Hidden(!showErr && !showFailed)
 	if showErr || showFailed {
 		noticeSlot.Px(padX).Pt(4).Gap(4)
 		if showErr {
-			noticeSlot.Child(a.errorBannerText(cx, s.err, func() { s.err = "" }))
+			noticeSlot.Child(a.errorBannerText(cx, cmp.Or(s.actionErr, s.err), func() { s.actionErr, s.err = "", "" }))
 		}
 		if showFailed {
 			displaySummary := formatTeamFeedDisplayText(s.session.Summary)
@@ -2056,10 +2060,7 @@ func (a *client) renderTeamOverlay(cx *el.Context) el.Element {
 				statusRaw = job.Status
 			}
 		}
-		statusLabel, statusFg, _ := statusMeta(statusRaw)
-		if statusLabel == statusRaw {
-			statusLabel = teamJobStatusLabel(statusRaw)
-		}
+		statusLabel, statusFg := teamStatusMeta(statusRaw)
 		hdr := row().Gap(8).Child(
 			el.Text("会话详情").Bold().TextSize(navTitleSize).TextColor(ui.ink).Grow(),
 			row().Gap(5).NoShrink().Child(
@@ -2183,7 +2184,7 @@ func (a *client) renderTeamOverlay(cx *el.Context) el.Element {
 				fg:       accessFg,
 				chevron:  true,
 				active:   accessOpen,
-				disabled: a.team.busy || statusRaw == "running",
+				disabled: a.team.busy || statusRaw == "running" || statusRaw == "cancelling",
 				onClick: func() {
 					if accessOpen {
 						a.team.picker = teamPickerSessionActions
@@ -2204,7 +2205,7 @@ func (a *client) renderTeamOverlay(cx *el.Context) el.Element {
 			},
 		})
 		if hasJob {
-			if statusRaw == "running" || statusRaw == "queued" || statusRaw == "waiting" {
+			if domain.CanCancel(statusRaw) {
 				items = append(items, pullDownMenuItem{
 					label:       "取消任务",
 					icon:        "square",
@@ -2212,7 +2213,7 @@ func (a *client) renderTeamOverlay(cx *el.Context) el.Element {
 					disabled:    a.team.busy,
 					onClick: func() {
 						closeSheet()
-						a.teamJobAction(job.ID, "cancel", "已取消任务")
+						a.teamJobAction(job.ID, "cancel", "已提交取消请求")
 					},
 				})
 			} else if statusRaw == "failed" || statusRaw == "cancelled" {
@@ -2223,7 +2224,7 @@ func (a *client) renderTeamOverlay(cx *el.Context) el.Element {
 					disabled: a.team.busy,
 					onClick: func() {
 						closeSheet()
-						a.teamJobAction(job.ID, "retry", "已重新派发任务")
+						a.teamJobAction(job.ID, "run", "已重新排队执行")
 					},
 				})
 			}

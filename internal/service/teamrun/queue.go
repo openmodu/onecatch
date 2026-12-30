@@ -32,11 +32,18 @@ type Queue struct {
 	mu                   sync.Mutex
 	closed               bool
 	wg                   sync.WaitGroup
+	// Registered at admission and removed at completion, both under locked.
+	running map[string]context.CancelFunc
 }
 
 func New(ctx context.Context, root string, engine Engine, capacity func(int) int) *Queue {
 	dir := filepath.Join(root, "team")
-	return &Queue{root: dir, ctx: ctx, engine: engine, capacity: capacity, config: repoteam.New(root), transactions: repoteam.New(dir), leases: workspacelock.New(filepath.Join(dir, "leases"))}
+	return &Queue{
+		root: dir, ctx: ctx, engine: engine, capacity: capacity,
+		config: repoteam.New(root), transactions: repoteam.New(dir),
+		leases:  workspacelock.New(filepath.Join(dir, "leases")),
+		running: make(map[string]context.CancelFunc),
+	}
 }
 
 func (q *Queue) Close() {
@@ -182,11 +189,23 @@ func (q *Queue) Enqueue(ctx context.Context, id, instruction string, override bo
 	return q.EnqueueWithAttachments(ctx, id, instruction, nil, override)
 }
 
+func (q *Queue) EnqueueSystem(ctx context.Context, id, instruction string, override bool) error {
+	// Scheduler wake-ups and approval decisions are not editable user messages.
+	return q.enqueue(ctx, id, instruction, nil, override, true)
+}
+
 func (q *Queue) EnqueueWithAttachments(ctx context.Context, id, instruction string, attachments []string, override bool) error {
+	return q.enqueue(ctx, id, instruction, attachments, override, false)
+}
+
+func (q *Queue) enqueue(ctx context.Context, id, instruction string, attachments []string, override, system bool) error {
 	err := q.locked(ctx, func() error {
 		s, err := q.Read(id)
 		if err != nil {
 			return err
+		}
+		if s.Status == "cancelling" {
+			return errors.New("正在取消任务，请等任务停止后再追加指令")
 		}
 		if instruction == "" && len(attachments) == 0 {
 			if s.Status != "ready" {
@@ -202,11 +221,12 @@ func (q *Queue) EnqueueWithAttachments(ctx context.Context, id, instruction stri
 			if override && s.Status != "paused" {
 				return errors.New("决定已失效")
 			}
-			next := Turn{Instruction: instruction, Attachments: append([]string(nil), attachments...), Override: override, At: time.Now().UTC()}
+			next := Turn{ID: rand.Text(), System: system, Instruction: instruction, Attachments: append([]string(nil), attachments...), Override: override, At: time.Now().UTC()}
 			if s.Status == "running" || s.Status == "queued" {
 				s.Pending = append(s.Pending, next)
 			} else {
 				// Resolve a pause before delivering messages queued during the preceding turn.
+				s.BeforeQueue = s.Status
 				s.Pending = append([]Turn{next}, s.Pending...)
 			}
 		}
@@ -226,6 +246,50 @@ func (q *Queue) EnqueueWithAttachments(ctx context.Context, id, instruction stri
 	return nil
 }
 
+var ErrNotLocal = errors.New("当前进程未持有此团队任务，请检查团队后台服务")
+
+// Cancel stops this dispatch, including any queued follow-ups. Only the
+// lease owner may signal a running agent. Its lease still counts against
+// capacity until Run returns, even if shutdown takes several seconds.
+func (q *Queue) Cancel(ctx context.Context, id string, attempt int) error {
+	return q.locked(ctx, func() error {
+		s, err := q.Read(id)
+		if err != nil {
+			return err
+		}
+		if s.Attempt != attempt {
+			return errors.New("任务轮次已变化，请刷新后再取消")
+		}
+		switch s.Status {
+		case "cancelled", "cancelling":
+			return nil
+		case "running":
+			stop := q.running[id]
+			if stop == nil {
+				return ErrNotLocal
+			}
+			s.Status, s.Summary = "cancelling", "正在取消任务"
+			s.Pending = nil
+			if err := q.save(s); err != nil {
+				return err
+			}
+			stop()
+			return nil
+		case "ready", "queued", "waiting", "paused", "delegated":
+			s.cancel()
+			if err := q.save(s); err != nil {
+				return err
+			}
+			if err := os.Remove(q.marker(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			return nil
+		default:
+			return errors.New("任务已结束，无法取消")
+		}
+	})
+}
+
 func (q *Queue) SetSandbox(ctx context.Context, id, sandbox string) error {
 	sandbox = strings.TrimSpace(sandbox)
 	if sandbox != "read-only" && sandbox != "workspace-write" {
@@ -236,7 +300,7 @@ func (q *Queue) SetSandbox(ctx context.Context, id, sandbox string) error {
 		if err != nil {
 			return err
 		}
-		if s.Status == "running" {
+		if s.Status == "running" || s.Status == "cancelling" {
 			return errors.New("请先等待当前轮次结束后再切换权限")
 		}
 		if s.Sandbox == sandbox {
@@ -283,7 +347,7 @@ func (q *Queue) Pump(ctx context.Context) error {
 				return err
 			}
 			switch s.Status {
-			case "running":
+			case "running", "cancelling":
 				release, err := q.leases.Acquire(ctx, id, q.root, id)
 				if errors.Is(err, workspacelock.ErrLocked) {
 					limit--
@@ -294,10 +358,14 @@ func (q *Queue) Pump(ctx context.Context) error {
 				}
 				_ = release()
 				// Replaying after a crash could repeat side effects.
-				s.Status = "failed"
-				s.Summary = "执行被中断，请核对已有变更后再继续"
-				if len(s.Pending) > 0 {
-					s.Pending = s.Pending[1:]
+				if s.Status == "cancelling" {
+					s.cancel()
+				} else {
+					s.Status = "failed"
+					s.Summary = "执行被中断，请核对已有变更后再继续"
+					if len(s.Pending) > 0 {
+						s.Pending = s.Pending[1:]
+					}
 				}
 				if err = q.save(s); err != nil {
 					return err
@@ -325,6 +393,7 @@ func (q *Queue) Pump(ctx context.Context) error {
 				return err
 			}
 			s.Status = "running"
+			s.BeforeQueue = ""
 			s.Attempt++
 			if s.Attempt > 1 {
 				s.History = append(s.History, team.FeedItem{ID: fmt.Sprintf("turn/%s/%d", s.ID, s.Attempt), Kind: "owner", Text: s.Pending[0].Instruction, At: s.Pending[0].At})
@@ -336,18 +405,21 @@ func (q *Queue) Pump(ctx context.Context) error {
 				return err
 			}
 			limit--
+			runCtx, stop := context.WithCancel(q.ctx)
+			q.running[s.ID] = stop
 			q.wg.Add(1)
 			go func() {
 				defer q.wg.Done()
 				defer release()
-				q.execute(s, config.ExtraGates)
+				defer stop()
+				q.execute(runCtx, s, config.ExtraGates)
 			}()
 		}
 		return nil
 	})
 }
 
-func (q *Queue) execute(s Session, extra []string) {
+func (q *Queue) execute(ctx context.Context, s Session, extra []string) {
 	req, err := s.request(extra)
 	var result agentrun.Result
 	if err == nil {
@@ -406,10 +478,10 @@ func (q *Queue) execute(s Session, extra []string) {
 				logErr = enc.Encode(Record{s.Attempt, owner, e})
 			}
 			write(true, agentrun.Event{Kind: agentrun.KindMessage, Text: s.Pending[0].Instruction, Attachments: s.Pending[0].Attachments, At: s.Pending[0].At})
-			if logErr == nil {
-				result, err = q.engine.Run(q.ctx, req, func(e agentrun.Event) { write(false, e) })
+			if logErr == nil && ctx.Err() == nil {
+				result, err = q.engine.Run(ctx, req, func(e agentrun.Event) { write(false, e) })
 			}
-			if !hasMessage && result.FinalMessage != "" {
+			if ctx.Err() == nil && !hasMessage && result.FinalMessage != "" {
 				write(false, agentrun.Event{Kind: agentrun.KindMessage, Text: result.FinalMessage})
 			}
 			err = errors.Join(err, logErr, f.Close())
@@ -417,19 +489,22 @@ func (q *Queue) execute(s Session, extra []string) {
 	}
 	// New owner messages may have arrived while the agent was running.
 	_ = q.locked(context.Background(), func() error {
+		delete(q.running, s.ID)
 		current, readErr := q.Read(s.ID)
 		if readErr != nil {
 			return readErr
 		}
 		current.finish(result, err)
+		if len(current.Pending) > 0 {
+			current.Pending = current.Pending[1:]
+			if len(current.Pending) > 0 && current.Status == "completed" {
+				current.Status = "queued"
+			}
+		}
 		current.History = append(current.History, team.FeedItem{ID: fmt.Sprintf("result/%s/%d", s.ID, s.Attempt), Kind: "result", Text: current.Summary, At: time.Now().UTC()})
 		// Keep the task preview bounded. The event log retains every turn.
 		if len(current.History) > 40 {
 			current.History = current.History[len(current.History)-40:]
-		}
-		current.Pending = current.Pending[1:]
-		if len(current.Pending) > 0 && current.Status == "completed" {
-			current.Status = "queued"
 		}
 		if saveErr := q.save(current); saveErr != nil {
 			return saveErr

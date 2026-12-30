@@ -7,6 +7,7 @@ import (
 	"time"
 
 	domainteam "github.com/openmodu/onecatch/internal/domain/team"
+	"github.com/openmodu/onecatch/internal/service/teamrun"
 	"github.com/openmodu/onecatch/internal/service/worker"
 )
 
@@ -25,7 +26,12 @@ func (t *testSharedTeam) RespondPermission(context.Context, string, string, stri
 func (t *testSharedTeam) CreateJob(_ context.Context, j domainteam.Job) (domainteam.Job, error) {
 	return j, nil
 }
-func (t *testSharedTeam) JobAction(context.Context, string, string) error { return nil }
+func (t *testSharedTeam) JobAction(context.Context, string, worker.TeamJobActionInput) error {
+	return nil
+}
+func (t *testSharedTeam) ChangePending(context.Context, string, teamrun.PendingChange) error {
+	return nil
+}
 func (t *testSharedTeam) SubmitJobMessage(context.Context, string, string, []worker.UploadedImage) error {
 	return nil
 }

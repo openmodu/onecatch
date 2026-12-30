@@ -672,3 +672,102 @@ func TestRoutineHarnessModelSelection(t *testing.T) {
 		t.Fatal("sent a UI sentinel to the runtime")
 	}
 }
+
+func TestTeamCancelControlForActiveConversation(t *testing.T) {
+	applyPalette(false)
+	a := teamTestApp(t)
+	a.ui.Preferences.Mode = "team"
+	a.ui.Preferences.Collapsed = true
+	j := domain.Job{ID: "team_1", TaskID: "ts_test", Title: "检查", Status: "running", Harness: "codex"}
+	a.team.snapshot.Jobs = []domain.Job{j}
+	a.team.jobID, a.team.view = j.ID, "job"
+	router, _, _ := alignmentRouter(el.Root(a), 1000, 800, 1)
+	if _, ok := alignmentButton(router.AppendSemantics(nil), "取消任务"); !ok {
+		t.Fatal("missing job cancel control")
+	}
+	c := newConversation(a.ctx, a.backend)
+	c.taskID, c.runID = j.TaskID, j.TaskID
+	a.team.detail = c
+	defer a.closeTeamTask()
+	a.team.log = teamLog{jobID: j.ID, title: j.Title, status: "running", attempt: 1}
+	router, frame, _ := alignmentRouter(el.Root(a), 1000, 800, 1)
+	if _, ok := alignmentButton(router.AppendSemantics(nil), "取消任务"); !ok {
+		t.Fatal("missing conversation cancel control")
+	}
+	a.team.log.status = "cancelling"
+	frame()
+	if _, ok := alignmentButton(router.AppendSemantics(nil), "取消任务"); ok {
+		t.Fatal("cancel control remained active while stopping")
+	}
+}
+
+func TestTeamPendingConversationControls(t *testing.T) {
+	applyPalette(false)
+	a := teamTestApp(t)
+	a.ui.Preferences.Mode, a.team.view = "team", "job"
+	a.runID, a.prompt = "workbench", "工作台草稿"
+	q := teamrun.New(a.ctx, a.backend.service.DataRoot(), nil, func(int) int { return 0 })
+	defer q.Close()
+	id, err := q.Prepare(domain.Job{ID: "job", WorkspaceID: "project", Title: "Team", Prompt: "初始任务", WorkflowID: "single_agent", Harness: "codex", Sandbox: "read-only"}, t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Enqueue(a.ctx, id, "", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.EnqueueWithAttachments(a.ctx, id, "追加测试", nil, false); err != nil {
+		t.Fatal(err)
+	}
+	updates := make(chan func(), 10)
+	a.postUpdate = func(f func()) { updates <- f }
+	a.openTeamTask(id)
+	defer a.closeTeamTask()
+	c := a.team.detail
+	drain := func() {
+		t.Helper()
+		select {
+		case f := <-updates:
+			f()
+		case <-time.After(3 * time.Second):
+			t.Fatal("missing queued team update")
+		}
+		if c.errorText != "" || a.team.log.err != "" {
+			t.Fatal(c.errorText, a.team.log.err)
+		}
+	}
+	drain()
+	a.team.threads[id].draft = "独立草稿"
+	router, frame, click := alignmentRouter(el.Root(a), 1100, 900, 1)
+	press := func(label string) {
+		t.Helper()
+		frame()
+		button, ok := alignmentButton(router.AppendSemantics(nil), label)
+		if !ok {
+			t.Fatalf("missing %s", label)
+		}
+		click(button.Bounds)
+		frame()
+	}
+	press("复制待发送消息")
+	if _, data, ok := router.WriteClipboard(); !ok || string(data) != "追加测试" {
+		t.Fatalf("unexpected clipboard %q", data)
+	}
+	press("编辑后续消息")
+	if c.instructionEdit.Content != "追加测试" {
+		t.Fatal("wrong editor")
+	}
+	c.instructionEdit.Content = "更新后的指令"
+	press("保存修改")
+	drain()
+	drain()
+	if got := c.team.pending.items; len(got) != 1 || got[0].Content != "更新后的指令" {
+		t.Fatalf("pending update = %+v", got)
+	}
+	press("删除后续消息")
+	drain()
+	drain()
+	s, err := q.Read(id)
+	if err != nil || len(s.Pending) != 1 || s.Pending[0].Instruction != "初始任务" || len(c.team.pending.items) != 0 || a.team.threads[id].draft != "独立草稿" || a.runID != "workbench" || a.prompt != "工作台草稿" {
+		t.Fatalf("wrong recall state: %+v %v", s, err)
+	}
+}

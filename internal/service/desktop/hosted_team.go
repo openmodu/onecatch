@@ -99,11 +99,18 @@ func (h *hostedTeam) CreateJob(ctx context.Context, job domain.Job) (domain.Job,
 	return h.app.CreateTeamGoal(ctx, job)
 }
 
-func (h *hostedTeam) JobAction(ctx context.Context, id, action string) error {
+func (h *hostedTeam) JobAction(ctx context.Context, id string, input worker.TeamJobActionInput) error {
 	id = strings.TrimSpace(id)
-	action = strings.TrimSpace(action)
+	action := strings.TrimSpace(input.Action)
+	if action == "cancel" {
+		return h.app.CancelTeamJob(ctx, id, input.TaskID, input.Attempt)
+	}
 	if action == "repair" {
 		return h.app.RepairTeamGoal(ctx, id)
+	}
+	// Older phones send "retry" from the cancelled session's menu.
+	if action == "retry" {
+		action = "run"
 	}
 	return h.app.TeamGoalAction(ctx, id, action)
 }
@@ -151,6 +158,10 @@ func (h *hostedTeam) SubmitJobMessage(ctx context.Context, taskID, text string, 
 		}
 	}
 	return h.app.SubmitTeamMessageWithAttachments(ctx, taskID, text, stored)
+}
+
+func (h *hostedTeam) ChangePending(ctx context.Context, taskID string, change teamrun.PendingChange) error {
+	return h.app.ChangeTeamPending(ctx, taskID, change)
 }
 
 func (h *hostedTeam) SetJobSandbox(ctx context.Context, jobID, taskID, sandbox string) error {

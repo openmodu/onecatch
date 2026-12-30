@@ -45,6 +45,8 @@ func Lookup(id string) (Policy, error) {
 }
 
 type Turn struct {
+	ID          string `json:",omitempty"`
+	System      bool   `json:",omitempty"`
 	Instruction string
 	Attachments []string `json:",omitempty"`
 	Override    bool
@@ -64,6 +66,7 @@ type Session struct {
 	Attempt                         int
 	Usage                           agentrun.Usage `json:",omitempty"`
 	Pending                         []Turn
+	BeforeQueue                     string `json:",omitempty"`
 	Reports                         []team.ReportEvent
 	Wait                            *githubwait.WaitCondition
 	Created, Updated                time.Time
@@ -119,8 +122,13 @@ func (s Session) request(extra []string) (agentrun.Request, error) {
 	return req, nil
 }
 
+func (s *Session) cancel() {
+	s.Status, s.Summary = "cancelled", "任务已取消"
+	s.BeforeQueue = ""
+	s.Pending, s.Reports, s.Wait = nil, nil, nil
+}
+
 func (s *Session) finish(result agentrun.Result, runErr error) {
-	s.Status = "failed"
 	s.Wait = nil
 	s.Reports = nil
 	if result.SessionID != "" {
@@ -133,6 +141,13 @@ func (s *Session) finish(result agentrun.Result, runErr error) {
 		s.Usage.OutputTokens += u.OutputTokens
 		s.Usage.ReasoningOutputTokens += u.ReasoningOutputTokens
 	}
+	// Keep the native thread and usage, but never apply a late verdict or
+	// trigger automatic repairs for a turn explicitly stopped by its owner.
+	if s.Status == "cancelling" {
+		s.cancel()
+		return
+	}
+	s.Status = "failed"
 	if runErr != nil {
 		s.Summary = runErr.Error()
 		return

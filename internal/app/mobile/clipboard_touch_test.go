@@ -20,6 +20,7 @@ import (
 	"github.com/dyike/keel/ui/theme"
 	domain "github.com/openmodu/onecatch/internal/domain/team"
 	"github.com/openmodu/onecatch/internal/service/mobile"
+	"github.com/openmodu/onecatch/internal/service/teamrun"
 	"github.com/openmodu/onecatch/internal/service/worker"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
@@ -121,6 +122,30 @@ func TestAndroidConversationMessageLongPressCopyWithRetainFrames(t *testing.T) {
 	}
 	a.scroll = kit.MessageScroller(nil, 92, a.row)
 	a.setMessages()
+
+	checkMessageLongPressCopy(t, a)
+}
+
+func TestTeamPendingAndSentMessageCopy(t *testing.T) {
+	locale.Apply(locale.Chinese())
+	a := teamTestClient(t)
+	a.mode = "team"
+	a.openTeamJob("j1")
+	s := &a.team.session
+	s.session = teamrun.Session{ID: s.taskID, Status: "running", Attempt: 1, Pending: []teamrun.Turn{
+		{Instruction: "用户消息测试复制功能"},
+		{ID: "q1", Instruction: "后续任务\t保留制表符"},
+	}}
+	s.records = []teamrun.Record{
+		{Turn: 1, Owner: true, Event: agentrun.Event{Kind: agentrun.KindMessage, Text: "用户消息测试复制功能"}},
+		{Turn: 1, Event: agentrun.Event{Kind: agentrun.KindMessage, Text: "助手回复 **Markdown** 复制测试"}},
+	}
+	a.syncTeamSessionMessages(true)
+	checkMessageLongPressCopy(t, a)
+}
+
+func checkMessageLongPressCopy(t *testing.T, a *client) {
+	t.Helper()
 
 	root := el.Root(a)
 	root.RetainFrames()
@@ -259,6 +284,26 @@ func TestAndroidConversationMessageLongPressCopyWithRetainFrames(t *testing.T) {
 	_, data, copied = router.WriteClipboard()
 	if !copied || string(data) != "助手回复 Markdown 复制测试" {
 		t.Fatalf("markdown corner-tap Copy wrote %q (copied=%v), want full markdown text", string(data), copied)
+	}
+	if a.inTeamMode() {
+		tap := func(label string) {
+			t.Helper()
+			frame()
+			pos, ok := findLabel(func(s string) bool { return strings.Contains(s, label) })
+			if !ok {
+				t.Fatalf("missing %q", label)
+			}
+			router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Touch, PointerID: 7, Position: pos})
+			frame()
+			router.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Touch, PointerID: 7, Position: pos})
+			frame()
+			frame()
+		}
+		tap("后续任务")
+		tap("复制待发送消息")
+		if _, data, copied := router.WriteClipboard(); !copied || string(data) != "后续任务\t保留制表符" {
+			t.Fatalf("pending copy wrote %q", data)
+		}
 	}
 }
 
@@ -431,11 +476,36 @@ func TestAllMobileInputsLongPressAndCaretScrub(t *testing.T) {
 			},
 		},
 		{
+			name:  "team-queued-edit",
+			label: "待发送消息内容",
+			w:     390, h: 812,
+			setup: func() *client { return teamQueuedEditorClient(t) },
+		},
+		{
+			name:  "tablet-team-queued-edit",
+			label: "待发送消息内容",
+			w:     1200, h: 800,
+			setup: func() *client { return teamQueuedEditorClient(t) },
+		},
+		{
 			name:  "pair-address",
 			label: "电脑地址",
 			w:     390, h: 812,
 			setup: func() *client {
 				return &client{page: pairing, address: "192.168.1.10:9232"}
+			},
+		},
+		{
+			name:  "team-session-cancelling",
+			label: "任务追加指令",
+			w:     390, h: 812,
+			setup: func() *client {
+				a := teamTestClient(t)
+				a.mode = "team"
+				a.openTeamJob("j1")
+				a.team.session.session.Status = "cancelling"
+				*a.teamDraftPtr(&a.team.jobFollowDrafts, "j1") = "保留尚未发送的草稿"
+				return a
 			},
 		},
 		{

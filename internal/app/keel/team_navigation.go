@@ -12,6 +12,7 @@ import (
 	"github.com/dyike/keel/ui/theme"
 	uiassets "github.com/openmodu/onecatch/internal/app/keel/assets"
 	domain "github.com/openmodu/onecatch/internal/domain/team"
+	"github.com/openmodu/onecatch/internal/service/teamrun"
 )
 
 func teamDot(c color.NRGBA) el.Element { return el.Div().NoShrink().Size(el.Dp(7)).Rounded(4).Bg(c) }
@@ -216,6 +217,10 @@ func (a *app) teamHeader(cx *el.Context, title string) el.Element {
 func (a *app) teamToolbar(cx *el.Context) el.Element {
 	s := &a.team
 	row := el.Div().Row().Gap(6).Items(el.Center).Pr(12)
+	if s.detail != nil && teamrun.IsSession(s.detail.taskID) && domain.CanCancel(s.log.status) && s.log.jobID != "" {
+		attempt := s.log.attempt
+		row.Child(a.teamCancelButton(cx, s.log.jobID, s.detail.taskID, &attempt))
+	}
 	if s.conversationJob() != nil {
 		label := "任务概览"
 		if s.overviewOpen {

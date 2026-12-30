@@ -22,6 +22,7 @@ import (
 )
 
 type teamState struct {
+	pending                                         *teamPendingList
 	log                                             teamLog
 	selection                                       markdown.SelectionGroup
 	selectable                                      []*markdown.Doc
@@ -514,7 +515,15 @@ func teamNeedsAttention(j domain.Job) bool {
 }
 
 func teamActiveJob(j domain.Job) bool {
-	return j.Status == "delegated" || j.Status == "running" || j.Status == "queued" || j.Status == "waiting" || j.Status == "dispatching"
+	return j.Status == "delegated" || j.Status == "running" || j.Status == "cancelling" || j.Status == "queued" || j.Status == "waiting" || j.Status == "dispatching"
+}
+
+func (a *app) teamCancelButton(cx *el.Context, jobID, taskID string, attempt *int) el.Element {
+	return teamActionBtn("取消任务", func() {
+		a.teamAction(func(ctx context.Context) error {
+			return a.backend.service.CancelTeamJob(ctx, jobID, taskID, attempt)
+		}, a.pollTeamConversation)
+	}, false).Loading(a.team.busy).Render(cx)
 }
 
 func teamStatus(j domain.Job) string {
@@ -548,6 +557,8 @@ func teamStatus(j domain.Job) string {
 		return "准备就绪"
 	case "running":
 		return "执行中"
+	case "cancelling":
+		return "取消中"
 	case "failed":
 		return "执行失败"
 	case "cancelled":
@@ -1544,6 +1555,9 @@ func (a *app) teamJobCard(cx *el.Context, j domain.Job) el.Element {
 		}
 		controls.Child(teamActionBtn(label, func() { a.openTeamJob(j) }, true).Render(cx))
 		controls.Child(button("任务概览", func() { a.openTeamJob(j); a.team.overviewOpen = true }, kit.ButtonGhost).Compact(true).Size(28).Render(cx))
+		if teamrun.IsSession(j.TaskID) && domain.CanCancel(j.Status) {
+			controls.Child(a.teamCancelButton(cx, j.ID, j.TaskID, nil))
+		}
 	} else {
 		controls.Child(teamActionBtn("任务详情", func() { a.openTeamJob(j) }, false).Render(cx))
 	}

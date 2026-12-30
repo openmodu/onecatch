@@ -55,6 +55,7 @@ type teamSessionState struct {
 	poll       *time.Timer
 	loading    bool
 	err        string
+	actionErr  string
 }
 
 type mobileTeamState struct {
@@ -122,6 +123,7 @@ func (a *client) teamCanGoBack() bool {
 func (a *client) teamBack() {
 	switch a.team.view {
 	case "session":
+		a.closeQueuedMenu()
 		a.team.session.stopPolling()
 		if a.team.session.fromJob {
 			a.team.view = "job"
@@ -147,6 +149,7 @@ func (a *client) switchMode(mode string) {
 	if a.page == conversation {
 		a.saveReplyDraft()
 	}
+	a.closeQueuedMenu()
 	a.mode = mode
 	a.prefs.Mode = mode
 	a.savePrefs()
@@ -171,6 +174,11 @@ func (a *client) switchMode(mode string) {
 
 func (a *client) resetTeamForHost(deviceID string) {
 	a.stopTeamPoll()
+	if a.inTeamMode() {
+		a.closeQueuedMenu()
+		a.closeQueuedEdit()
+		a.confirmRecallID, a.confirmRecallTaskID, a.confirmRecallText = "", "", ""
+	}
 	view := cmp.Or(a.team.view, "channel")
 	if view == "session" || view == "job" || view == "topic" {
 		view = cmp.Or(a.team.prevTab, "channel")
@@ -294,7 +302,7 @@ func sameTeamSnapshot(left, right worker.TeamSnapshot) bool {
 
 func teamExecutionActive(status string) bool {
 	switch status {
-	case "ready", "queued", "dispatching", "running":
+	case "ready", "queued", "dispatching", "running", "cancelling":
 		return true
 	}
 	return false
@@ -368,6 +376,7 @@ func (a *client) teamChannelUnreadCount(slug string) int {
 }
 
 func (a *client) openTeamView(view string) {
+	a.closeQueuedMenu()
 	a.team.session.stopPolling()
 	a.overlayDrawerOpen = false
 	if a.page == pairing || a.page == usage {
@@ -478,13 +487,16 @@ func teamSessionToRunView(sess teamrun.Session, records []teamrun.Record) mobile
 		if e.StreamID != "" {
 			e.StreamID = fmt.Sprintf("t%d:%s", rec.Turn, e.StreamID)
 		}
-		if e.StreamID != "" && (e.Kind == agentrun.KindMessage || e.Kind == agentrun.KindReasoning || e.Kind == agentrun.KindToolUse) {
+		if e.StreamID != "" && (e.Kind == agentrun.KindMessage || e.Kind == agentrun.KindReasoning || e.Kind == agentrun.KindToolUse || e.Kind == agentrun.KindFileChange) {
 			key := e.StreamID + ":" + string(e.Kind)
 			if idx, ok := streamIdx[key]; ok {
-				// Codex can supply arguments only on completion. Revise the
-				// original call so its result cannot leave a duplicate running.
-				if e.Kind == agentrun.KindToolUse {
+				// Codex can supply arguments or diffs only on completion. Revise the
+				// original entry so its completion cannot leave a duplicate running.
+				if e.Kind == agentrun.KindToolUse || e.Kind == agentrun.KindFileChange {
 					e.At = events[idx].At
+					if len(e.FileChanges) == 0 {
+						e.FileChanges = events[idx].FileChanges
+					}
 					events[idx] = e
 					continue
 				}
@@ -520,14 +532,15 @@ func teamSessionToRunView(sess teamrun.Session, records []teamrun.Record) mobile
 	}
 	var queued []worker.QueuedInstruction
 	if waiting := sess.WaitingTurns(); len(waiting) > 0 {
+		offset := len(sess.Pending) - len(waiting)
 		queued = make([]worker.QueuedInstruction, 0, len(waiting))
-		for _, turn := range waiting {
-			text := strings.TrimSpace(turn.Instruction)
-			if text == "" && len(turn.Attachments) == 0 {
+		for j, turn := range waiting {
+			if strings.TrimSpace(turn.Instruction) == "" && len(turn.Attachments) == 0 {
 				continue
 			}
 			queued = append(queued, worker.QueuedInstruction{
-				Text:        text,
+				ID:          sess.PendingID(offset + j),
+				Text:        turn.Instruction,
 				Attachments: turn.Attachments,
 				CreatedAt:   turn.At,
 			})
@@ -601,6 +614,9 @@ func (a *client) syncTeamSessionMessages(scrollToEnd bool) {
 	}
 	trackToolActivity(s.messages, built)
 	s.messages = built
+	if a.queuedMenuID != "" && !slices.ContainsFunc(built, func(m message) bool { return m.queueID == a.queuedMenuID }) {
+		a.closeQueuedMenu()
+	}
 	if keysChanged {
 		keys := make([]string, len(built))
 		for i := range built {
@@ -724,6 +740,11 @@ func (a *client) runTeamMutation(toast string, work func(ctx context.Context, de
 		return
 	}
 	deviceID := a.device.ID
+	var taskID string
+	if a.team.view == "session" {
+		taskID = a.team.session.taskID
+		a.team.session.actionErr = ""
+	}
 	a.team.busy = true
 	a.team.err = ""
 	go func() {
@@ -741,10 +762,18 @@ func (a *client) runTeamMutation(toast string, work func(ctx context.Context, de
 			}
 			a.team.busy = false
 			if err != nil {
-				a.team.err = describeTeamError(err)
+				if taskID != "" && a.team.view == "session" && a.team.session.taskID == taskID {
+					// A successful background read must not hide a rejected action.
+					a.team.session.actionErr = describeTeamError(err)
+				} else {
+					a.team.err = describeTeamError(err)
+				}
 				return true
 			}
 			if snapErr == nil {
+				// A read begun before the action may still be in flight.
+				a.team.gen++
+				a.team.inFlight, a.team.syncing = false, false
 				a.team.snapshot = snap
 				a.team.loaded = true
 			}
@@ -849,10 +878,65 @@ func (a *client) respondTeamPerm(p worker.TeamLivePermission, decision string) {
 	}, nil)
 }
 
-func (a *client) teamJobAction(jobID, action, toast string) {
+func (a *client) queuedTeamTask() string {
+	if a.inTeamMode() && a.team.view == "session" {
+		return a.team.session.taskID
+	}
+	return ""
+}
+
+func (a *client) changeTeamPending(taskID, id, original, text string, recall bool) {
+	if taskID != a.queuedTeamTask() {
+		return
+	}
+	change := teamrun.PendingChange{ID: id, Original: original, Text: text, Recall: recall}
+	toast := "已更新待发送消息"
+	if recall {
+		toast = "已撤回待发送消息"
+	}
 	a.runTeamMutation(toast, func(ctx context.Context, deviceID string) error {
-		return a.service.TeamJobAction(ctx, deviceID, jobID, action)
-	}, nil)
+		err := a.service.ChangeTeamPending(ctx, deviceID, taskID, change)
+		var remote worker.RemoteError
+		if errors.As(err, &remote) && (remote.Code == "worker_unsupported" || remote.Code == "shared_team_not_found") {
+			return errors.New("请更新并重启电脑端 OneCatch 后再编辑或撤回待发送消息")
+		}
+		return err
+	}, func() {
+		if taskID == a.queuedTeamTask() {
+			if a.queuedEdit.id == id {
+				a.closeQueuedEdit()
+			}
+			a.loadTeamSession()
+		}
+	})
+}
+
+func (a *client) teamJobAction(jobID, action, toast string) {
+	input := worker.TeamJobActionInput{Action: action}
+	if action == "cancel" {
+		if j, ok := a.findTeamJob(jobID); ok {
+			input.TaskID = j.TaskID
+		}
+		if s := &a.team.session; a.team.view == "session" && s.jobID == jobID {
+			input.TaskID = s.taskID
+			if s.session.ID == s.taskID {
+				attempt := s.session.Attempt
+				input.Attempt = &attempt
+			}
+		}
+	}
+	a.runTeamMutation(toast, func(ctx context.Context, deviceID string) error {
+		err := a.service.TeamJobAction(ctx, deviceID, jobID, input)
+		var remote worker.RemoteError
+		if action == "cancel" && errors.As(err, &remote) && (remote.Message == "unknown team action" || strings.Contains(remote.Message, "unknown field")) {
+			return errors.New("电脑端暂不支持取消任务，请更新并重启电脑端 OneCatch")
+		}
+		return err
+	}, func() {
+		if action == "cancel" && a.team.session.taskID == input.TaskID {
+			a.loadTeamSession()
+		}
+	})
 }
 
 func (a *client) teamDraftPtr(store *map[string]*string, id string) *string {
@@ -939,7 +1023,7 @@ func (a *client) openTeamJobSandboxPicker(job domain.Job) {
 	if a.team.view == "session" && a.team.session.taskID == job.TaskID && a.team.session.session.Status != "" {
 		status = a.team.session.session.Status
 	}
-	if status == "running" {
+	if status == "running" || status == "cancelling" {
 		a.showToast("运行中请等待当前轮次结束再切换权限")
 		return
 	}
@@ -1083,7 +1167,7 @@ func (a *client) teamJobBuckets() (running, queued, recent []domain.Job) {
 			continue
 		}
 		switch j.Status {
-		case "running", "dispatching":
+		case "running", "dispatching", "cancelling":
 			running = append(running, j)
 		case "ready", "queued", "scheduled", "delegated", "waiting":
 			if j.Enabled || domain.Busy(j.Status) {
@@ -1133,6 +1217,8 @@ func teamJobStatusLabel(status string) string {
 	switch status {
 	case "running":
 		return "运行中"
+	case "cancelling":
+		return "取消中"
 	case "dispatching":
 		return "派发中"
 	case "queued", "ready", "scheduled":

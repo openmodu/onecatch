@@ -461,4 +461,9 @@ func TestTeamFeishuReadUnreadReceipts(t *testing.T) {
 	ws.Want("已读")
 	ws.Want("未读")
 	ws.Want("修完后顺便跑一下 lint")
+	ws.Click("修完后顺便跑一下 lint")
+	ws.Want("编辑待发送消息")
+	ws.Want("复制待发送消息")
+	ws.Want("撤回待发送消息")
+	ws.WantNot("插队发送")
 }

@@ -39,6 +39,11 @@ type fakeExecutor struct {
 	ready                        bool
 }
 
+func (e *fakeExecutor) Cancel(context.Context, string, *int) error {
+	e.status = "cancelled"
+	return nil
+}
+
 func (e *fakeExecutor) Resume(context.Context, string, string) error {
 	e.status = "running"
 	return nil
@@ -315,5 +320,25 @@ func TestRoutineCalendarAndManualRun(t *testing.T) {
 	}
 	if u.SetRoutineCadence(ctx, id, 0, "") == nil || u.SetRoutineCadence(ctx, id, 60, domain.MondayMorning) == nil {
 		t.Fatal("invalid cadence accepted")
+	}
+}
+
+func TestTeamCancelPreservesFutureSchedule(t *testing.T) {
+	u, r, e, now, id := fixture(t, 60)
+	tick(t, u)
+	*now = now.Add(2 * time.Hour)
+	r.s.AutoRepair = true
+	r.s.Decisions = []domain.Decision{{TaskID: r.s.Jobs[0].TaskID}, {TaskID: "other"}}
+	if err := u.Action(t.Context(), id, "cancel"); err != nil {
+		t.Fatal(err)
+	}
+	tick(t, u)
+	if j := r.s.Jobs[0]; j.Status != "cancelled" || !j.Enabled || e.prepared != 1 || !r.s.Decisions[0].Closed || r.s.Decisions[1].Closed {
+		t.Fatalf("incorrect cancellation: %+v", j)
+	}
+	*now = now.Add(time.Hour)
+	tick(t, u)
+	if e.prepared != 2 {
+		t.Fatal("next scheduled dispatch was lost")
 	}
 }

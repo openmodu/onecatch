@@ -281,7 +281,7 @@ func (a *client) renderReplyAction(cx *el.Context, btn *el.DivEl, cfg replyDockC
 	}
 	hasDraft := draftText != "" || cfg.hasImages
 	stop := cfg.running && cfg.onStop != nil && !hasDraft
-	enabled := hasDraft && !cfg.busy
+	enabled := hasDraft && !cfg.busy && cfg.onSend != nil
 	halt := replyProgress(cx, &cfg.growth.stop, stop, replyFade)
 	ready := replyProgress(cx, &cfg.growth.ready, enabled, replyFade)
 	if stop {

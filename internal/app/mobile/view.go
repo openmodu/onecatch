@@ -250,6 +250,9 @@ func (a *client) Render(cx *el.Context) el.Element {
 			func() { a.confirmStop = false },
 		))
 	}
+	if a.queuedEdit.open {
+		root.Child(a.renderQueuedEditSheet(cx))
+	}
 	if a.confirmRecallID != "" {
 		recallID := a.confirmRecallID
 		msg := "撤回后该条待发送消息将不会发给 Agent。"
@@ -261,7 +264,7 @@ func (a *client) Render(cx *el.Context) el.Element {
 		}
 		clearRecall := func() {
 			a.confirmRecallID = ""
-			a.confirmRecallText = ""
+			a.confirmRecallText, a.confirmRecallTaskID = "", ""
 		}
 		root.Child(a.centerAlertDialog(
 			cx,
@@ -270,12 +273,9 @@ func (a *client) Render(cx *el.Context) el.Element {
 			msg,
 			nil,
 			alertAction{label: "取消", onClick: clearRecall},
-			alertAction{label: "撤回", bold: true, destructive: true, disabled: a.busy, onClick: func() { a.recallQueuedByID(recallID) }},
+			alertAction{label: "撤回", bold: true, destructive: true, disabled: a.queuedBusy(), onClick: func() { a.recallQueuedByID(recallID) }},
 			clearRecall,
 		))
-	}
-	if a.queuedEdit.open {
-		root.Child(a.renderQueuedEditSheet(cx))
 	}
 	if teamOverlay := a.renderTeamOverlay(cx); teamOverlay != nil {
 		root.Child(teamOverlay)
@@ -617,7 +617,7 @@ func (a *client) renderRunMenu(cx *el.Context) el.Element {
 }
 
 func (a *client) renderQueuedEditSheet(cx *el.Context) el.Element {
-	ready := strings.TrimSpace(a.queuedEdit.draft) != "" && !a.busy
+	ready := strings.TrimSpace(a.queuedEdit.draft) != "" && !a.queuedBusy()
 	removeBtn := row().Name("撤回消息").W(el.Dp(44)).H(el.Dp(44)).NoShrink().Rounded(12).Justify(el.Center).
 		Bg(ui.dangerSoft).Border(1, ui.dangerBorder).
 		Active(func(s *el.Style) { s.Bg(ui.dangerBorder) }).
@@ -644,11 +644,11 @@ func (a *client) renderQueuedEditSheet(cx *el.Context) el.Element {
 	}
 	queuedArea := a.attachPasteReader(el.TextArea().
 		ID(queuedID).Name("待发送消息内容").
-		Bind(&a.queuedEdit.draft).ReadOnly(a.busy).
+		Bind(&a.queuedEdit.draft).ReadOnly(a.queuedBusy()).
 		Placeholder("输入要发送给 Agent 的追加指令…").
 		TextSize(bodySize).TextColor(ui.ink).
 		H(el.Dp(textAreaH)).P(12).Rounded(12).Bg(ui.canvas).Border(1, ui.border).
-		FocusStyle(func(s *el.Style) { s.BorderColor(ui.accent).Bg(ui.surface) }), a.busy)
+		FocusStyle(func(s *el.Style) { s.BorderColor(ui.accent).Bg(ui.surface) }), a.queuedBusy())
 	queuedHdr := row().Gap(8).Child(
 		el.Text("编辑待发送消息").Bold().TextSize(navTitleSize).TextColor(ui.ink).Grow(),
 	)
@@ -664,6 +664,9 @@ func (a *client) renderQueuedEditSheet(cx *el.Context) el.Element {
 			saveQueuedBtn,
 		),
 	)
+	if a.queuedEdit.teamTaskID != "" && a.team.session.actionErr != "" {
+		sheet.Child(el.Text(a.team.session.actionErr).TextSize(captionSize).TextColor(ui.danger).LineHeight(1.3))
+	}
 	return a.bottomSheet(cx, "queued", sheet, a.closeQueuedEdit)
 }
 

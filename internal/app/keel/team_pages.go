@@ -343,6 +343,9 @@ func (a *app) teamJobPage(cx *el.Context) el.Element {
 		)
 		if j.TaskID != "" || j.RunID != "" {
 			titleRow.Child(teamActionBtn("查看对话", func() { a.openTeamJob(j) }, false).Render(cx))
+			if teamrun.IsSession(j.TaskID) && domain.CanCancel(j.Status) {
+				titleRow.Child(a.teamCancelButton(cx, j.ID, j.TaskID, nil))
+			}
 		}
 		headerBlock := el.Div().WFull().Gap(6).Child(titleRow)
 		if len(parts) > 0 {

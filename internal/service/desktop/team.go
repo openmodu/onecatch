@@ -119,6 +119,21 @@ func (e teamExecutor) Dispatch(ctx context.Context, id string) error {
 	return e.app.teamQueue.Enqueue(ctx, id, "", false)
 }
 
+func (e teamExecutor) Cancel(ctx context.Context, id string, attempt *int) error {
+	if attempt == nil {
+		s, err := e.app.teamQueue.Read(id)
+		if err != nil {
+			return err
+		}
+		attempt = &s.Attempt
+	}
+	err := e.app.teamQueue.Cancel(ctx, id, *attempt)
+	if errors.Is(err, teamrun.ErrNotLocal) {
+		return e.app.forwardTeamReply("cancel", teamCancelRequest{ID: id, Attempt: *attempt}, err)
+	}
+	return err
+}
+
 func (e teamExecutor) Inspect(ctx context.Context, id string) (teamuc.Observation, error) {
 	if !teamrun.IsSession(id) {
 		o, ok := e.app.legacyTeamTasks[id]
@@ -163,6 +178,10 @@ func (a *Service) SubmitTeamMessageWithAttachments(ctx context.Context, id, text
 		return errors.New("请填写指令或添加图片")
 	}
 	return a.teamQueue.EnqueueWithAttachments(ctx, id, text, attachments, false)
+}
+
+func (a *Service) ChangeTeamPending(ctx context.Context, taskID string, change teamrun.PendingChange) error {
+	return a.teamQueue.ChangePending(ctx, taskID, change)
 }
 
 func (a *Service) SetTeamSandbox(ctx context.Context, jobID, taskID, sandbox string) error {
@@ -265,6 +284,10 @@ func (a *Service) PauseTeam(ctx context.Context, paused bool) error { return a.t
 
 func (a *Service) TeamGoalAction(ctx context.Context, id, action string) error {
 	return a.team.Action(ctx, id, action)
+}
+
+func (a *Service) CancelTeamJob(ctx context.Context, id, taskID string, attempt *int) error {
+	return a.team.Cancel(ctx, id, taskID, attempt)
 }
 
 func (e teamExecutor) PollWait(ctx context.Context, id string) (bool, error) {
@@ -419,7 +442,7 @@ func (e teamExecutor) Resume(ctx context.Context, taskID, instruction string) er
 }
 
 func (e teamExecutor) ResumeWithGateOverride(ctx context.Context, taskID, instruction string, gateOverride bool, _ []string) error {
-	return e.app.teamQueue.Enqueue(ctx, taskID, instruction, gateOverride)
+	return e.app.teamQueue.EnqueueSystem(ctx, taskID, instruction, gateOverride)
 }
 
 func (a *Service) SaveTeamMember(ctx context.Context, m domain.Member) error {

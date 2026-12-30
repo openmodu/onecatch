@@ -476,3 +476,19 @@ go vet ./internal/repo/workflows ./internal/usecase/workflows ./internal/service
 Keel v0.6.22 默认的 Markdown 一级和二级标题分别为 24sp、20sp，正文为 15sp。团队对话在解析时将一级标题映射到 17sp 的样式，其他标题使用正文大小的粗体，再按聊天字号等比缩放。原始 Markdown、代码块与 JSON 保持不变。
 
 `TestTeamReportTypography` 在离屏布局中检查四档字号下主会话与任务结果正文的行高、标题层级及原文。跨消息选区和复制另由 `TestTeamCrossMessageSelectionAndFullCopy` 和 `TestTeamOutcomeCardRendersStructuredSectionsAndHidesRawJSON` 验证。尚未在安装客户端中验证。
+
+## 自主团队取消请求和会话状态（2026-12-30）
+
+手机「中断」和「取消任务」都会发送 `cancel`。修复前，`TestTeamCancelFromPhone` 在桌面直接运行和后台服务代跑两种情况下都收到 `unknown team action`。手机把拒绝原因写到团队页的错误字段，完整对话未显示。队列原先共用一个执行上下文，缺少停止单个会话的入口。
+
+打开的会话会提交任务、会话和轮次标识。队列只向对应执行器发出取消信号，保留运行名额直到退出。手机在「取消中」继续读取会话，进入「已取消」后停止快速轮询。操作错误在会话内单独显示，避免被成功的后台读取覆盖。取消期间保留输入焦点和草稿，暂时禁用发送。
+
+`TestTeamCancelButtons` 用配对测试服务验证两个入口、旧版电脑端提示和会话状态变化。`TestTeamCancelControlForActiveConversation` 检查桌面对话按钮。`TestCodexTeamCancelConformance` 使用本机 Codex CLI、隔离配置和本地模拟模型，核实取消后模型请求断开且原线程 ID 保留。全仓测试、相关竞态测试和 Pixel 8 上的独立 Android 测试通过，覆盖长按选区、滑动光标和键盘缩放。Pixel 8 已安装并核对安装包。电脑端只替换了程序文件，保留了原进程，未用已安装的两端取消真实任务。
+
+## 自主团队完整对话中待发送消息没有操作菜单（2026-12-30）
+
+手机的 `teamSessionToRunView` 只传文字、附件和时间。气泡收到空的 `queueID`，点击后不会打开菜单。修复前在 `TestTeamFeishuReadUnreadReceipts` 中点击未读气泡，找不到「编辑待发送消息」。电脑端的完整对话也只渲染已经写入日志的消息，缺少单条队列操作。
+
+用户追加的待发消息现在有持久化 ID。旧记录用入队时间识别，有歧义时拒绝操作。队列修改与派发共用事务锁，同时核对会话、消息 ID 和原文。已被领取或被另一端修改时保留编辑稿供复制。手机复用工作台气泡菜单和编辑框，提交到团队会话。编辑框顶部固定，保留下拉关闭。电脑端复用待发送列表，队列变化可独立刷新，无需重建正文文档。
+
+`TestTeamPendingMenuThroughPairedService` 通过配对测试服务读写临时队列，覆盖保存、撤回、冲突和草稿隔离。`TestTeamPendingAndSentMessageCopy` 检查待发送原文、已发送用户消息和 Markdown 回复的剪贴板内容。`TestTeamPendingConversationControls` 检查电脑端按钮和队列刷新。`TestTeamPendingEditRecallAndClaim` 验证同文消息、原附件、派发顺序和领取后的保护。全仓测试、相关竞态测试、静态检查和 Pixel 8 两轮独立 Android 测试通过。键盘缩放、长按、滑动光标和下拉关闭均有回归覆盖。电脑端保留正在运行的进程，未用已安装的两端操作用户的真实队列。

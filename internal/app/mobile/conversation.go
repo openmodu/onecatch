@@ -384,6 +384,8 @@ func transcript(r mobile.RunView) []message {
 		case agentrun.KindFileChange:
 			m.label = "文件变更"
 			m.body = formatFileChangeBody(e)
+			m.streaming = r.Status == "running" && e.Phase != "" && e.Phase != agentrun.StreamEnd
+			m.settled = e.Phase == "" || e.Phase == agentrun.StreamEnd
 		case agentrun.KindError:
 			m.label = "错误"
 		case agentrun.KindUserInputResolved:
@@ -1512,7 +1514,7 @@ func (a *client) renderProcessToolCard(cx *el.Context, items []message, active, 
 		if icon == "square-terminal" && act.icon != "" {
 			icon = act.icon
 		}
-		running := active && isTail && t.kind == agentrun.KindToolUse && !t.settled && !t.failed
+		running := active && isTail && (t.kind == agentrun.KindToolUse || (t.kind == agentrun.KindFileChange && t.streaming)) && !t.settled && !t.failed
 		caret := "chevron-right"
 		if open {
 			caret = "chevron-down"
@@ -1880,7 +1882,7 @@ func (a *client) messageRowFrom(cx *el.Context, msgs []message, i int) el.Elemen
 			shadow = theme.ElevationMd
 		}
 		toggleMenu := func() {
-			if a.busy || queueID == "" {
+			if a.queuedBusy() || queueID == "" {
 				return
 			}
 			if a.queuedMenuID == queueID {
@@ -1903,10 +1905,11 @@ func (a *client) messageRowFrom(cx *el.Context, msgs []message, i int) el.Elemen
 			bubble.Child(attGrid)
 		}
 		if bodyText != "" {
-			bubble.Child(
-				el.Text(bodyText).ID("msg-" + key).
-					TextSize(bodySize).TextColor(ui.ink).LineHeight(1.48),
-			)
+			label := el.Text(bodyText).ID("msg-" + key).TextSize(bodySize).TextColor(ui.ink).LineHeight(1.48)
+			if queueID == "" {
+				label.Selectable()
+			}
+			bubble.Child(label)
 		}
 		if queueID != "" {
 			bubble.Active(func(s *el.Style) { s.BorderColor(ui.accent) }).OnClick(toggleMenu)
@@ -1941,7 +1944,7 @@ func (a *client) messageRowFrom(cx *el.Context, msgs []message, i int) el.Elemen
 					fg:    ui.accentInk,
 					onClick: func() {
 						a.closeQueuedMenu()
-						if !a.busy {
+						if !a.queuedBusy() {
 							a.steerQueued(queueID)
 						}
 					},
@@ -1954,8 +1957,8 @@ func (a *client) messageRowFrom(cx *el.Context, msgs []message, i int) el.Elemen
 				fg:    ui.ink,
 				onClick: func() {
 					a.closeQueuedMenu()
-					if !a.busy {
-						a.openQueuedEdit(queueID, bodyText)
+					if !a.queuedBusy() {
+						a.openQueuedEdit(queueID, m.body)
 					}
 				},
 			})
@@ -1966,7 +1969,7 @@ func (a *client) messageRowFrom(cx *el.Context, msgs []message, i int) el.Elemen
 					label: "复制",
 					fg:    ui.ink,
 					onClick: func() {
-						el.WriteClipboard(bodyText)
+						el.WriteClipboard(m.body)
 						a.closeQueuedMenu()
 						a.showToast("已复制")
 					},
@@ -1979,9 +1982,10 @@ func (a *client) messageRowFrom(cx *el.Context, msgs []message, i int) el.Elemen
 				fg:    ui.danger,
 				onClick: func() {
 					a.closeQueuedMenu()
-					if !a.busy {
+					if !a.queuedBusy() {
 						a.confirmRecallID = queueID
-						a.confirmRecallText = bodyText
+						a.confirmRecallText = m.body
+						a.confirmRecallTaskID = a.queuedTeamTask()
 					}
 				},
 			})

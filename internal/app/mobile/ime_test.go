@@ -673,3 +673,65 @@ func TestTapOutsideDismissesKeyboardOnFirstTap(t *testing.T) {
 		})
 	}
 }
+
+func TestTeamCancellationKeepsDraftAcrossKeyboardResize(t *testing.T) {
+	a := teamTestClient(t)
+	a.mode = "team"
+	a.openTeamJob("j1")
+	a.team.session.session.Status = "cancelling"
+	draft := a.teamDraftPtr(&a.team.jobFollowDrafts, "j1")
+	*draft = "取消期间保留的草稿"
+	_, frame := focusTouchInput(t, "team-cancelling", "任务追加指令", a)
+	for _, h := range []int{812, 580, 420, 340, 340, 480, 812} {
+		if h == 340 {
+			a.team.session.session.Status = "cancelled"
+		}
+		if st := frame(h); st == input.TextInputClose || *draft != "取消期间保留的草稿" {
+			t.Fatalf("lost draft or focus at %d: %q, %v", h, *draft, st)
+		}
+	}
+}
+
+func teamQueuedEditorClient(t *testing.T) *client {
+	a := teamTestClient(t)
+	a.mode = "team"
+	a.openTeamJob("j1")
+	a.openQueuedEdit("q1", "编辑队列消息的光标与选区测试")
+	return a
+}
+
+func TestTeamPendingEditorKeyboardResize(t *testing.T) {
+	for _, width := range []int{390, 1200} {
+		a := teamQueuedEditorClient(t)
+		root := el.Root(a)
+		var router input.Router
+		var ops op.Ops
+		var top int
+		for i, h := range []int{812, 812, 600, 520, 455, 340, 340, 600, 812} {
+			ops.Reset()
+			root.Layout(layout.Context{Ops: &ops, Source: router.Source(), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Constraints: layout.Exact(image.Pt(width, h))})
+			router.Frame(&ops)
+			state := router.TextInputState()
+			if i == 1 && state != input.TextInputOpen || i > 1 && (state == input.TextInputClose || a.queuedEdit.focusPending) {
+				t.Fatalf("lost editor focus at %dx%d", width, h)
+			}
+			var bounds image.Rectangle
+			var walk func([]input.SemanticNode)
+			walk = func(nodes []input.SemanticNode) {
+				for _, n := range nodes {
+					if n.Desc.Label == "待发送消息内容" {
+						bounds = n.Desc.Bounds
+					}
+					walk(n.Children)
+				}
+			}
+			walk(router.AppendSemantics(nil))
+			if i == 0 {
+				top = bounds.Min.Y
+			}
+			if bounds.Empty() || bounds.Min.Y != top {
+				t.Fatalf("editor moved at %dx%d: expected top %d, got %v", width, h, top, bounds)
+			}
+		}
+	}
+}

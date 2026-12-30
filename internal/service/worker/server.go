@@ -249,6 +249,7 @@ func (s *Server) Handler() http.Handler {
 		"POST /v1/team/jobs/{jobID}/action",
 		"POST /v1/team/jobs/{jobID}/sandbox",
 		"POST /v1/team/jobs/{taskID}/message",
+		"POST /v1/team/sessions/{taskID}/pending",
 		"GET /v1/team/sessions/{taskID}",
 		"POST /v1/team/briefing/feedback",
 		"POST /v1/team/briefing/request",

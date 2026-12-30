@@ -27,6 +27,10 @@ type brainTestExecutor struct {
 }
 
 func (e *brainTestExecutor) Validate(context.Context, domain.Job) error { return nil }
+func (e *brainTestExecutor) Cancel(_ context.Context, id string, _ *int) error {
+	e.observed[id] = Observation{Status: "cancelled", RunID: id}
+	return nil
+}
 func (e *brainTestExecutor) Prepare(context.Context, domain.Job) (string, error) {
 	e.seq++
 	id := fmt.Sprintf("task_%d", e.seq)

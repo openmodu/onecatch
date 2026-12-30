@@ -60,6 +60,8 @@ type runMenuState struct {
 }
 
 type queuedEditState struct {
+	teamTaskID   string
+	original     string
 	open         bool
 	id           string
 	draft        string
@@ -103,6 +105,7 @@ type client struct {
 	busy, confirmStop       bool
 	queuedMenuID            string
 	confirmRecallID         string
+	confirmRecallTaskID     string
 	confirmRecallText       string
 	stale, dark             bool
 	composeSandbox          string
@@ -239,17 +242,17 @@ func (m *mobileRoot) dismissTopmostOverlay() bool {
 		a.composePicker = composePickerNone
 		return true
 	}
+	if a.confirmRecallID != "" {
+		a.confirmRecallID = ""
+		a.confirmRecallText, a.confirmRecallTaskID = "", ""
+		return true
+	}
 	if a.queuedEdit.open {
 		a.closeQueuedEdit()
 		return true
 	}
 	if a.runMenu.open {
 		a.closeRunMenu()
-		return true
-	}
-	if a.confirmRecallID != "" {
-		a.confirmRecallID = ""
-		a.confirmRecallText = ""
 		return true
 	}
 	if a.queuedMenuID != "" {
@@ -445,7 +448,7 @@ func (a *client) navigate(p screen) {
 	a.confirmStop = false
 	a.queuedMenuID = ""
 	a.confirmRecallID = ""
-	a.confirmRecallText = ""
+	a.confirmRecallText, a.confirmRecallTaskID = "", ""
 	a.stale = false
 	a.draft = ""
 	a.pendingImages = nil
@@ -1585,13 +1588,23 @@ func (a *client) deleteConversation() {
 	})
 }
 
+func (a *client) queuedBusy() bool {
+	return a.busy || a.inTeamMode() && a.team.busy
+}
+
 func (a *client) closeQueuedMenu() {
 	a.queuedMenuID = ""
 }
 
 func (a *client) openQueuedEdit(id, text string) {
 	a.queuedMenuID = ""
+	delete(a.taps, "queued-save")
+	if a.queuedTeamTask() != "" {
+		a.team.session.actionErr = ""
+	}
 	a.queuedEdit = queuedEditState{
+		teamTaskID:   a.queuedTeamTask(),
+		original:     text,
 		open:         true,
 		id:           id,
 		draft:        text,
@@ -1604,12 +1617,16 @@ func (a *client) closeQueuedEdit() {
 }
 
 func (a *client) saveQueuedEdit() {
-	if a.busy || !a.queuedEdit.open {
+	if a.queuedBusy() || !a.queuedEdit.open {
 		return
 	}
 	text := strings.TrimSpace(a.queuedEdit.draft)
 	if text == "" {
 		a.problem = "待发送消息内容不能为空"
+		return
+	}
+	if edit := a.queuedEdit; edit.teamTaskID != "" {
+		a.changeTeamPending(edit.teamTaskID, edit.id, edit.original, text, false)
 		return
 	}
 	run := a.run
@@ -1646,19 +1663,27 @@ func (a *client) steerQueued(id string) {
 }
 
 func (a *client) removeQueuedEdit() {
-	if a.busy || !a.queuedEdit.open {
+	if a.queuedBusy() || !a.queuedEdit.open {
+		return
+	}
+	if edit := a.queuedEdit; edit.teamTaskID != "" {
+		a.confirmRecallID, a.confirmRecallText, a.confirmRecallTaskID = edit.id, edit.original, edit.teamTaskID
 		return
 	}
 	a.recallQueuedByID(a.queuedEdit.id)
 }
 
 func (a *client) recallQueuedByID(instructionID string) {
-	if a.busy || strings.TrimSpace(instructionID) == "" {
+	if a.queuedBusy() || strings.TrimSpace(instructionID) == "" {
 		return
 	}
 	a.queuedMenuID = ""
-	a.confirmRecallID = ""
-	a.confirmRecallText = ""
+	taskID, original := a.confirmRecallTaskID, a.confirmRecallText
+	a.confirmRecallID, a.confirmRecallText, a.confirmRecallTaskID = "", "", ""
+	if taskID != "" {
+		a.changeTeamPending(taskID, instructionID, original, "", true)
+		return
+	}
 	if a.service == nil {
 		a.closeQueuedEdit()
 		return

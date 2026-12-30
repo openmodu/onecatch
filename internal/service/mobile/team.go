@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	domainteam "github.com/openmodu/onecatch/internal/domain/team"
+	"github.com/openmodu/onecatch/internal/service/teamrun"
 	"github.com/openmodu/onecatch/internal/service/worker"
 	"github.com/openmodu/onecatch/pkg/localfile"
 )
@@ -87,12 +88,12 @@ func (s *Service) CreateTeamJob(ctx context.Context, workerID string, job domain
 	return s.client.CreateTeamJob(ctx, config, job)
 }
 
-func (s *Service) TeamJobAction(ctx context.Context, workerID, jobID, action string) error {
+func (s *Service) TeamJobAction(ctx context.Context, workerID, jobID string, input worker.TeamJobActionInput) error {
 	config, err := s.enabledWorker(ctx, workerID)
 	if err != nil {
 		return err
 	}
-	return s.client.TeamJobAction(ctx, config, jobID, action)
+	return s.client.SubmitTeamJobAction(ctx, config, jobID, input)
 }
 
 func (s *Service) SubmitTeamJobMessage(ctx context.Context, workerID, taskID, text string, images ...worker.UploadedImage) error {
@@ -101,6 +102,14 @@ func (s *Service) SubmitTeamJobMessage(ctx context.Context, workerID, taskID, te
 		return err
 	}
 	return s.client.SubmitTeamJobMessage(ctx, config, taskID, text, images...)
+}
+
+func (s *Service) ChangeTeamPending(ctx context.Context, workerID, taskID string, change teamrun.PendingChange) error {
+	config, err := s.enabledWorker(ctx, workerID)
+	if err != nil {
+		return err
+	}
+	return s.client.ChangeTeamPending(ctx, config, taskID, change)
 }
 
 func (s *Service) SetTeamJobSandbox(ctx context.Context, workerID, jobID, taskID, sandbox string) error {
