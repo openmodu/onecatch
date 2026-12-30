@@ -141,19 +141,26 @@ func TestTabletUnifiedWorkspaceNavigationAndModals(t *testing.T) {
 	w.Want("任务内容")
 	w.Want("选择 Worktree 与分支")
 
-	// Opening a picker on tablet renders a centered modal without the phone drag handle.
-	w.Click("选择 Agent")
+	// Opening the unified runtime popover on tablet renders a floating popover
+	// without the phone drag handle, allowing Agent/Model/Effort switches in one flow.
+	w.Click("选择运行配置")
 	w.WantNot("下拉关闭")
-	// Tapping a non-interactive label inside the modal must not fall through to the backdrop.
 	w.Click("claude")
-	if a.harness != "claude" || a.composePicker != composePickerNone {
-		t.Fatalf("harness=%q picker=%v", a.harness, a.composePicker)
+	if a.harness != "claude" || a.composePicker != composePickerRuntime {
+		t.Fatalf("harness=%q picker=%v, want claude with runtime popover open", a.harness, a.composePicker)
 	}
-	w.Click("选择模型")
+	w.Click("自定义模型 ID")
 	w.Click("自定义模型 ID（可选）")
-	if a.composePicker != composePickerModel {
-		t.Fatalf("modal unexpectedly closed on interior click: picker=%v", a.composePicker)
+	if a.composePicker != composePickerRuntime {
+		t.Fatalf("popover unexpectedly closed on interior click: picker=%v", a.composePicker)
 	}
+	w.Click("关闭运行配置")
+	if a.composePicker != composePickerNone {
+		t.Fatalf("popover did not close on backdrop tap: picker=%v", a.composePicker)
+	}
+	// Centered modal pickers (such as Worktree/Project/Access) still close via button.
+	w.Click("选择项目")
+	w.WantNot("下拉关闭")
 	w.Click("关闭")
 	if a.composePicker != composePickerNone {
 		t.Fatalf("modal did not close on close button: picker=%v", a.composePicker)
@@ -227,21 +234,24 @@ func TestTabletTaskInputGrowsAboveSettings(t *testing.T) {
 	a := &client{page: compose, harness: "codex", project: "p1",
 		host: mobile.HostSnapshot{Projects: []worker.WorkspaceMapping{{ID: "p1", Name: "OneCatch"}}}}
 	w := windowtest.New(t, window.Options{Width: 834, Height: 1210, Content: &mobileRoot{a, el.Root(a)}})
-	field, clip, send := w.Find("任务内容"), w.Find("添加图片"), w.Find("开始任务")
-	if field.Height < 44 || field.Height > 50 || clip.X+clip.Width > field.X || field.X+field.Width > send.X {
-		t.Fatalf("expected a single row of controls: %v %v %v", clip, field, send)
+	proj, field, clip, send := w.Find("选择项目"), w.Find("任务内容"), w.Find("添加图片"), w.Find("开始任务")
+	if proj.Y+proj.Height > field.Y {
+		t.Fatalf("top context bar overlaps task field: proj=%v field=%v", proj, field)
 	}
-	a.draft = "一\n二\n三"
+	if field.Height < 110 || clip.Y < field.Y+field.Height || send.Y < field.Y+field.Height || clip.X >= send.X {
+		t.Fatalf("expected multi-line editor above embedded toolbar: field=%v clip=%v send=%v", field, clip, send)
+	}
+	a.draft = "一\n二\n三\n四\n五\n六\n七"
 	w.Resize(834, 740)
 	grown := w.Find("任务内容")
-	if grown.Y != field.Y || grown.Height < field.Height+30 {
+	if grown.Y != field.Y || grown.Height <= field.Height+20 {
 		t.Fatalf("task field should grow down: %v -> %v", field, grown)
 	}
-	if w.Find("选择项目").Y < grown.Y+grown.Height {
-		t.Fatal("settings overlap the draft")
+	if w.Find("开始任务").Y < grown.Y+grown.Height {
+		t.Fatal("embedded toolbar overlaps the grown draft")
 	}
 	w.Resize(1210, 380)
-	if w.Find("任务内容").Y != field.Y || a.draft != "一\n二\n三" {
+	if w.Find("任务内容").Y != field.Y || a.draft != "一\n二\n三\n四\n五\n六\n七" {
 		t.Fatal("keyboard or sidebar moved the task field or lost the draft")
 	}
 }

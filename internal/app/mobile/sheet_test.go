@@ -32,14 +32,15 @@ func TestSheetPullDown(t *testing.T) {
 			case "queued":
 				a.openQueuedEdit("msg", "draft")
 			default:
-				a.openRunMenu(a.run, true)
+				a.openRunMenu(a.run, kind == "status")
 				if kind == "status" {
 					a.runMenu.mode = runMenuStatus
 				}
 			}
 			router, frame := mobileTestFrames(a)
-			frame()
-			frame()
+			for range 16 {
+				frame()
+			}
 			pt, ok := findSemanticTextboxCenter(router, "下拉关闭")
 			if !ok {
 				t.Fatal("missing sheet handle")

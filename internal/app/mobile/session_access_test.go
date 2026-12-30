@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/dyike/keel/ui/kit"
+	"github.com/openmodu/onecatch/internal/domain/workspaces"
 	"github.com/openmodu/onecatch/internal/service/worker"
 )
 
@@ -96,4 +97,40 @@ func TestAccessMenuTracksRefreshedSession(t *testing.T) {
 	if a.composePicker != composePickerNone {
 		t.Fatal("cancelled conversation still offers access changes")
 	}
+}
+
+func TestComposeWorktreeVisualChangesWithMode(t *testing.T) {
+	a := &client{
+		composeOpts: worker.ComposeOptions{
+			CurrentBranch: "main",
+			Worktrees: []workspaces.Worktree{
+				{ContextID: "main", Branch: "main", Main: true},
+				{ContextID: "wt1", Branch: "feat/ui", Main: false},
+			},
+		},
+	}
+	check := func(name, wantIcon string, wantAccent bool) {
+		t.Helper()
+		icon, accent := a.composeWorktreeVisual()
+		if icon != wantIcon || accent != wantAccent {
+			t.Errorf("%s: got (%q, %v), want (%q, %v)", name, icon, accent, wantIcon, wantAccent)
+		}
+	}
+
+	check("default project dir", "compose-dir", false)
+	a.composeOpts.AutoWorktree = true
+	check("default auto worktree", "compose-worktree", true)
+	a.composeSandbox = "read-only"
+	check("read-only disables auto worktree", "compose-dir", false)
+	a.composeSandbox = ""
+	a.worktreeMode = "project"
+	check("explicit project dir", "compose-dir", false)
+	a.worktreeBranch = "feat/ui"
+	check("explicit git branch", "compose-branch", true)
+	a.worktreeMode, a.worktreeBranch = "new", ""
+	check("new worktree", "compose-worktree", true)
+	a.worktreeMode, a.worktreeID = "existing", "main"
+	check("existing main worktree", "compose-dir", false)
+	a.worktreeID = "wt1"
+	check("existing isolated worktree", "compose-worktree", true)
 }

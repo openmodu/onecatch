@@ -1774,7 +1774,13 @@ func conversationGlass(surface *el.DivEl) *el.DivEl {
 }
 
 func (a *client) conversationHeader(cx *el.Context) el.Element {
-	open := func() {
+	openStatus := func() {
+		if !a.busy {
+			a.openRunMenu(a.run, true)
+			a.runMenu.mode = runMenuStatus
+		}
+	}
+	openActions := func() {
 		if !a.busy {
 			a.openRunMenu(a.run, true)
 		}
@@ -1795,8 +1801,8 @@ func (a *client) conversationHeader(cx *el.Context) el.Element {
 		}
 		meta := row().Gap(5).Child(
 			el.Div().W(el.Dp(6)).H(el.Dp(6)).NoShrink().Rounded(3).Bg(fg),
-			el.Text(status).Medium().TextSize(captionSize).TextColor(fg).NoShrink(),
-			el.Text(subText).MaxLines(1).TextSize(captionSize).TextColor(ui.muted).Grow().W(el.Dp(0)),
+			el.Text(status).Medium().TextSize(microSize).TextColor(fg).NoShrink(),
+			el.Text(subText).MaxLines(1).TextSize(microSize).TextColor(ui.muted).Grow().W(el.Dp(0)),
 		)
 		glassCircle := func(iconName, label string, click func()) el.Element {
 			return conversationGlass(el.Div().Size(el.Dp(44)).Rounded(22).NoShrink().Center()).
@@ -1812,17 +1818,17 @@ func (a *client) conversationHeader(cx *el.Context) el.Element {
 			}
 			a.toggleSidebar(width)
 		})
-		titleCol := conversationGlass(el.Div().Grow().W(el.Dp(0)).MinH(el.Dp(50)).Gap(2).Justify(el.Center).Rounded(25).Px(16).Py(4)).
-			Name("会话详情").OnClick(open).
+		titleCol := conversationGlass(el.Div().Grow().W(el.Dp(0)).H(el.Dp(44)).Gap(1).Justify(el.Center).Rounded(22).Px(15)).
+			Name("会话详情").OnClick(openStatus).
 			Child(
-				el.Text(title(a.run)).Weight(font.SemiBold).MaxLines(1).TextSize(navTitleSize).TextColor(ui.ink),
+				el.Text(title(a.run)).Weight(font.SemiBold).MaxLines(1).TextSize(subSize+1).TextColor(ui.ink),
 				meta,
 			)
 		right := row().Gap(8).NoShrink()
 		if usage := usageForSession(a.run); !a.stale && !a.confirmStop && usage.total > 0 {
 			right.Child(a.tabletSessionStatusChip(cx, usage, dw < 520))
 		}
-		right.Child(glassCircle("ellipsis", "会话操作", open))
+		right.Child(glassCircle("ellipsis", "会话操作", openActions))
 		return row().Gap(8).Px(14).H(el.Dp(tabletHeaderHeight)).NoShrink().Child(toggleBtn, titleCol, right)
 	}
 
@@ -1839,17 +1845,13 @@ func (a *client) conversationHeader(cx *el.Context) el.Element {
 			Grow().W(el.Dp(0)).MaxLines(1).TextSize(microSize).TextColor(ui.muted),
 	)
 	bar := row().Gap(8).Px(12).H(el.Dp(conversationHeaderHeight)).NoShrink()
-	titleCol := conversationGlass(el.Div().Grow().W(el.Dp(0)).H(el.Dp(50)).Gap(2).Justify(el.Center).Rounded(25).Px(15))
+	titleCol := conversationGlass(el.Div().Grow().W(el.Dp(0)).H(el.Dp(44)).Gap(1).Justify(el.Center).Rounded(22).Px(14))
 	bar.Child(
 		button("chevron-left", "返回", a.back),
-		titleCol.Name("会话详情").OnClick(open).Child(
-			el.Text(title(a.run)).Medium().MaxLines(1).TextSize(taskTitleSize).TextColor(ui.ink), meta),
+		titleCol.Name("会话详情").OnClick(openStatus).Child(
+			el.Text(title(a.run)).Medium().MaxLines(1).TextSize(subSize+1).TextColor(ui.ink), meta),
+		button("ellipsis", "会话操作", openActions),
 	)
-	if a.busy {
-		bar.Child(circle("同步中").Child(syncIcon(cx, "loader-circle", true)))
-	} else {
-		bar.Child(button("ellipsis", "会话操作", open))
-	}
 	return bar
 }
 
@@ -1943,19 +1945,5 @@ func (a *client) renderConversation(cx *el.Context, root *el.DivEl) {
 		stepsSlot.Child(liveDock)
 	}
 	root.Child(stepsSlot, a.conversationNotice(cx, padX))
-
-	if a.run.Status == "running" && a.confirmStop {
-		confirmCard := el.Div().NoShrink().Bg(ui.canvas).Px(padX).Pt(4).Pb(14).Child(
-			row().Gap(10).Px(14).Py(11).Rounded(16).Bg(ui.dangerSoft).Border(1, ui.dangerBorder).Child(
-				assets.Lucide(cx, "triangle-alert", 17, ui.danger),
-				el.Text("中断当前任务？").Bold().TextSize(subSize).TextColor(ui.ink).Grow(),
-				secondaryButton("取消", func() { a.confirmStop = false }).MinH(el.Dp(38)).Px(12),
-				dangerButton("确认中断", func() { a.control("", "") }).MinH(el.Dp(38)),
-			),
-		)
-		root.Child(confirmCard)
-		return
-	}
-
 	root.Child(a.replyDock(cx, wide, padX))
 }

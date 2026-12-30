@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/dyike/keel/gio/font"
+	"github.com/dyike/keel/gio/io/key"
 	"github.com/dyike/keel/ui/core"
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/theme"
@@ -523,17 +524,17 @@ func (a *client) teamDetailHeader(cx *el.Context, view string, wide bool) *el.Di
 		}
 		meta := row().Gap(5).Child(
 			el.Div().W(el.Dp(6)).H(el.Dp(6)).NoShrink().Rounded(3).Bg(dot),
-			el.Text(status).Medium().TextSize(captionSize).TextColor(dot).NoShrink(),
-			el.Text(metaSuffix).MaxLines(1).TextSize(captionSize).TextColor(ui.muted).Grow().W(el.Dp(0)),
+			el.Text(status).Medium().TextSize(microSize).TextColor(dot).NoShrink(),
+			el.Text(metaSuffix).MaxLines(1).TextSize(microSize).TextColor(ui.muted).Grow().W(el.Dp(0)),
 		)
-		textCol := el.Div().Grow().W(el.Dp(0)).Gap(2).Justify(el.Center).Child(
-			el.Text(titleText).Weight(font.SemiBold).MaxLines(1).TextSize(navTitleSize).TextColor(ui.ink),
+		textCol := el.Div().Grow().W(el.Dp(0)).Gap(1).Justify(el.Center).Child(
+			el.Text(titleText).Weight(font.SemiBold).MaxLines(1).TextSize(subSize+1).TextColor(ui.ink),
 			meta,
 		)
-		titlePill := conversationGlass(row().Grow().W(el.Dp(0)).MinH(el.Dp(50)).Gap(10).Rounded(25).Px(16).Py(4))
+		titlePill := conversationGlass(row().Grow().W(el.Dp(0)).H(el.Dp(44)).Gap(9).Rounded(22).Px(15))
 		if view == "job" {
 			if j, ok := a.findTeamJob(a.team.jobID); ok {
-				titlePill.Pl(10).Child(assets.TeamAvatar(cx, a.teamMemberForJob(j), 30))
+				titlePill.Pl(9).Child(assets.TeamAvatar(cx, a.teamMemberForJob(j), 26))
 			}
 		}
 		titlePill.Child(textCol)
@@ -558,14 +559,14 @@ func (a *client) teamDetailHeader(cx *el.Context, view string, wide bool) *el.Di
 		el.Text(status).Medium().TextSize(microSize).TextColor(dot).NoShrink(),
 		el.Text(metaSuffix).MaxLines(1).TextSize(microSize).TextColor(ui.muted).Grow().W(el.Dp(0)),
 	)
-	textCol := el.Div().Grow().W(el.Dp(0)).Gap(2).Justify(el.Center).Child(
-		el.Text(titleText).Medium().MaxLines(1).TextSize(taskTitleSize).TextColor(ui.ink),
+	textCol := el.Div().Grow().W(el.Dp(0)).Gap(1).Justify(el.Center).Child(
+		el.Text(titleText).Medium().MaxLines(1).TextSize(subSize+1).TextColor(ui.ink),
 		meta,
 	)
-	titlePill := conversationGlass(row().Grow().W(el.Dp(0)).H(el.Dp(50)).Gap(9).Rounded(25).Px(14))
+	titlePill := conversationGlass(row().Grow().W(el.Dp(0)).H(el.Dp(44)).Gap(8).Rounded(22).Px(14))
 	if view == "job" {
 		if j, ok := a.findTeamJob(a.team.jobID); ok {
-			titlePill.Pl(10).Child(assets.TeamAvatar(cx, a.teamMemberForJob(j), 28))
+			titlePill.Pl(9).Child(assets.TeamAvatar(cx, a.teamMemberForJob(j), 26))
 		}
 	}
 	titlePill.Child(textCol)
@@ -1103,12 +1104,19 @@ func (a *client) renderTeamDecisionCard(cx *el.Context, d domain.Decision) el.El
 
 	draftPtr := a.teamDraftPtr(&a.team.decisionDrafts, d.ID)
 	inputID := "decision-draft-" + d.ID
-	inp := a.attachPasteReader(el.Input().ID(inputID).Name("自定义回复 "+d.ID).Bind(draftPtr).
-		Placeholder("输入自定义答复…").ReadOnly(a.team.busy).
-		WFull().H(el.Dp(36)).Px(10).TextSize(subSize).TextColor(ui.ink).
+	inp := a.attachPasteReader(el.TextArea().ID(inputID).Name("自定义回复 "+d.ID).Bind(draftPtr).
+		Placeholder("输入自定义答复…").ReadOnly(a.team.busy).AutoGrow(1, 3).
+		WFull().MinH(el.Dp(36)).Px(10).Py(8).TextSize(subSize).TextColor(ui.ink).
 		Bg(transparent()).Border(0, transparent()).
 		FocusStyle(func(s *el.Style) { s.Bg(transparent()).BorderColor(transparent()) }).
-		OnSubmit(func(v string) { a.requestAnswerDecision(d, v) }), a.team.busy)
+		CaptureKeys(string(key.NameReturn), string(key.NameEnter)).
+		OnKey(func(e el.KeyEvent) bool {
+			if e.Name == string(key.NameReturn) || e.Name == string(key.NameEnter) {
+				a.requestAnswerDecision(d, strings.TrimSpace(*draftPtr))
+				return true
+			}
+			return false
+		}).NoShrink(), a.team.busy)
 	canSubmit := !a.team.busy && strings.TrimSpace(*draftPtr) != ""
 	submitBtn := a.teamSendButton(cx, "decision-send-"+d.ID, inputID, "提交", false, a.team.busy, canSubmit, func() {
 		a.requestAnswerDecision(d, *draftPtr)
@@ -1607,6 +1615,21 @@ func (a *client) renderTeamJobFollowUpBar(cx *el.Context, job domain.Job, wide b
 	})
 }
 
+func teamPolicyLabel(policy string) string {
+	switch strings.TrimSpace(policy) {
+	case "team_worker":
+		return "自主执行"
+	case "single_agent":
+		return "单 Agent"
+	case "team_judge":
+		return "团队裁决"
+	case "team_briefing":
+		return "幕僚长巡检"
+	default:
+		return strings.TrimSpace(policy)
+	}
+}
+
 func (a *client) teamSessionHeader(cx *el.Context, wide bool) el.Element {
 	s := &a.team.session
 	titleText := cmp.Or(strings.TrimSpace(s.session.Title), strings.TrimSpace(s.jobTitle), "完整对话")
@@ -1629,24 +1652,36 @@ func (a *client) teamSessionHeader(cx *el.Context, wide bool) el.Element {
 	if s.session.WorkspaceID != "" {
 		metaParts = append(metaParts, a.projectName(s.session.WorkspaceID))
 	}
+	branch := strings.TrimSpace(s.session.Branch)
 	metaSuffix := "· " + strings.Join(metaParts, " · ")
 
+	openStatus := func() {
+		if !a.team.busy {
+			a.team.picker = teamPickerSessionStatus
+		}
+	}
+	openActions := func() {
+		if !a.team.busy {
+			a.team.picker = teamPickerSessionActions
+		}
+	}
+
 	if wide {
+		dw := a.detailPaneWidth(cx)
+		wideSuffix := metaSuffix
+		if branch != "" && dw >= 580 {
+			wideSuffix += " · " + branch
+		}
 		meta := row().Gap(5).Child(
 			el.Div().W(el.Dp(6)).H(el.Dp(6)).NoShrink().Rounded(3).Bg(fg),
-			el.Text(statusText).Medium().TextSize(captionSize).TextColor(fg).NoShrink(),
-			el.Text(metaSuffix).MaxLines(1).TextSize(captionSize).TextColor(ui.muted).Grow().W(el.Dp(0)),
+			el.Text(statusText).Medium().TextSize(microSize).TextColor(fg).NoShrink(),
+			el.Text(wideSuffix).MaxLines(1).TextSize(microSize).TextColor(ui.muted).Grow().W(el.Dp(0)),
 		)
-		titleCol := conversationGlass(row().Name(titleText).Grow().W(el.Dp(0)).MinH(el.Dp(50)).Gap(10).Rounded(25).Pl(10).Pr(16).Py(4)).
-			OnClick(func() {
-				if jobID := cmp.Or(s.jobID, a.team.jobID); jobID != "" {
-					a.team.jobID = jobID
-					a.team.view = "job"
-				}
-			}).Child(
-			assets.TeamAvatar(cx, memberName, 30),
-			el.Div().Grow().W(el.Dp(0)).Gap(2).Justify(el.Center).Child(
-				el.Text(titleText).Weight(font.SemiBold).MaxLines(1).TextSize(navTitleSize).TextColor(ui.ink),
+		titleCol := conversationGlass(row().Name("会话详情").Grow().W(el.Dp(0)).H(el.Dp(44)).Gap(9).Rounded(22).Pl(9).Pr(15)).
+			OnClick(openStatus).Child(
+			assets.TeamAvatar(cx, memberName, 26),
+			el.Div().Grow().W(el.Dp(0)).Gap(1).Justify(el.Center).Child(
+				el.Text(titleText).Weight(font.SemiBold).MaxLines(1).TextSize(subSize+1).TextColor(ui.ink),
 				meta,
 			),
 		)
@@ -1654,19 +1689,27 @@ func (a *client) teamSessionHeader(cx *el.Context, wide bool) el.Element {
 			a.teamGlassSidebarToggle(cx),
 			a.teamGlassCircle(cx, true, "chevron-left", "返回", a.teamBack),
 		)
-		refreshGlyph := tabletIcon(cx, "refresh-cw", 20, ui.ink)
-		if s.loading {
-			refreshGlyph = syncIcon(cx, "refresh-cw", true)
+		right := row().Gap(8).NoShrink()
+		if usage := usageFromAgentRun(s.session.Usage); usage.total > 0 {
+			chip := conversationGlass(row().Name("查看会话状态").Gap(5).H(el.Dp(44)).Px(14).Rounded(22).NoShrink()).
+				OnClick(openStatus).
+				Child(
+					assets.Lucide(cx, "chart-no-axes-column", 13, ui.accentInk),
+					el.Text(formatCompactTokens(usage.total)).Medium().TextSize(captionSize).TextColor(ui.ink),
+				)
+			if usage.InputTokens > 0 && dw >= 520 {
+				chip.Child(
+					el.Text("·").TextSize(captionSize).TextColor(ui.faint),
+					el.Text(usage.hitRate).Medium().TextSize(captionSize).TextColor(ui.accentInk),
+				)
+			}
+			right.Child(chip)
 		}
-		right := conversationGlass(el.Div().Size(el.Dp(44)).Rounded(22).NoShrink().Center()).
-			Name("刷新日志").Child(refreshGlyph)
-		if !s.loading {
-			right.OnClick(func() { a.loadTeamSession(true) })
-		}
+		right.Child(a.teamGlassCircle(cx, true, "ellipsis", "会话操作", openActions))
 		return row().Gap(8).Px(14).H(el.Dp(tabletHeaderHeight)).NoShrink().Child(left, titleCol, right)
 	}
 
-	// Mobile phone floating frosted-glass capsule header matching conversation.go.
+	// Mobile phone floating frosted-glass capsule header aligned with conversation.go.
 	circle := func(label string) *el.DivEl {
 		return conversationGlass(el.Div().W(el.Dp(44)).H(el.Dp(44)).Rounded(22).NoShrink().Center()).Name(label)
 	}
@@ -1675,25 +1718,17 @@ func (a *client) teamSessionHeader(cx *el.Context, wide bool) el.Element {
 		el.Text(statusText).Medium().TextSize(microSize).TextColor(fg).NoShrink(),
 		el.Text(metaSuffix).Grow().W(el.Dp(0)).MaxLines(1).TextSize(microSize).TextColor(ui.muted),
 	)
-	titleCol := conversationGlass(row().Name(titleText).Grow().W(el.Dp(0)).H(el.Dp(50)).Gap(9).Rounded(25).Pl(10).Pr(14)).
-		OnClick(func() {
-			if jobID := cmp.Or(s.jobID, a.team.jobID); jobID != "" {
-				a.team.jobID = jobID
-				a.team.view = "job"
-			}
-		}).Child(
-		assets.TeamAvatar(cx, memberName, 28),
-		el.Div().Grow().W(el.Dp(0)).Gap(2).Justify(el.Center).Child(
-			el.Text(titleText).Medium().MaxLines(1).TextSize(taskTitleSize).TextColor(ui.ink),
+	titleCol := conversationGlass(row().Name("会话详情").Grow().W(el.Dp(0)).H(el.Dp(44)).Gap(8).Rounded(22).Pl(9).Pr(14)).
+		OnClick(openStatus).Child(
+		assets.TeamAvatar(cx, memberName, 26),
+		el.Div().Grow().W(el.Dp(0)).Gap(1).Justify(el.Center).Child(
+			el.Text(titleText).Medium().MaxLines(1).TextSize(subSize+1).TextColor(ui.ink),
 			meta,
 		),
 	)
 	backBtn := circle("返回").OnClick(a.teamBack).Child(assets.Lucide(cx, "chevron-left", 19, ui.ink))
-	refreshBtn := circle("刷新日志").Child(syncIcon(cx, "refresh-cw", s.loading))
-	if !s.loading {
-		refreshBtn.OnClick(func() { a.loadTeamSession(true) })
-	}
-	return row().Gap(8).Px(12).H(el.Dp(conversationHeaderHeight)).NoShrink().Child(backBtn, titleCol, refreshBtn)
+	rightBtn := circle("会话操作").OnClick(openActions).Child(assets.Lucide(cx, "ellipsis", 19, ui.ink))
+	return row().Gap(8).Px(12).H(el.Dp(conversationHeaderHeight)).NoShrink().Child(backBtn, titleCol, rightBtn)
 }
 
 func (a *client) renderTeamSessionLog(cx *el.Context, root *el.DivEl, wide bool) {
@@ -1750,6 +1785,34 @@ func (a *client) renderTeamSessionLog(cx *el.Context, root *el.DivEl, wide bool)
 		root.Child(area)
 	} else {
 		scrollArea := el.Div().Grow().H(el.Dp(0)).Child(el.Div().WFull().HFull().Child(s.scroll.Render(cx)))
+		if !wide {
+			if usage := usageFromAgentRun(s.session.Usage); usage.total > 0 {
+				tint := ui.surface
+				tint.A = 116
+				if ui.dark {
+					tint.A = 158
+				}
+				pill := row().Name("查看会话状态").Px(11).Gap(5).MinH(el.Dp(32)).Rounded(16).
+					Glass().GlassClarity(0.55).GlassTint(tint).GlassSpecular(-0.4, -0.9).
+					Active(func(style *el.Style) { style.GlassBoost(0.35) }).
+					OnClick(func() { a.team.picker = teamPickerSessionStatus }).
+					Child(
+						assets.Lucide(cx, "chart-no-axes-column", 14, ui.accentInk),
+						el.Text("Token").TextSize(captionSize).TextColor(ui.muted),
+						el.Text(formatCompactTokens(usage.total)).Medium().TextSize(captionSize).TextColor(ui.ink),
+					)
+				if usage.InputTokens > 0 {
+					pill.Child(
+						el.Div().W(el.Dp(1)).H(el.Dp(12)).Mx(3).Bg(ui.border),
+						el.Text("缓存命中率").TextSize(captionSize).TextColor(ui.muted),
+						el.Text(usage.hitRate).Medium().TextSize(captionSize).TextColor(ui.accentInk),
+					)
+				}
+				scrollArea.Child(el.Div().Absolute().Left(0).Right(0).Bottom(3).Items(el.Center).Child(
+					pill.Child(assets.Lucide(cx, "chevron-right", 13, ui.faint)),
+				))
+			}
+		}
 		attachHeader(scrollArea)
 		root.Child(scrollArea)
 	}
@@ -1908,50 +1971,259 @@ func (a *client) renderTeamOverlay(cx *el.Context) el.Element {
 		if paused {
 			pauseLabel = "恢复团队调度"
 		}
-		sheet.Child(sheetHeader("团队操作"), rule())
-		actions := el.Div().Gap(4)
-		actionRow := func(icon, label string, fn func()) {
-			actions.Child(row().Name(label).Gap(12).MinH(el.Dp(48)).Px(12).Rounded(12).
-				Active(func(s *el.Style) { s.Bg(ui.subtle) }).
-				OnClick(func() { closeSheet(); fn() }).
-				Child(assets.Lucide(cx, icon, 18, ui.ink), el.Text(label).Medium().TextSize(bodySize).TextColor(ui.ink)))
+		items := []pullDownMenuItem{
+			{label: "发起幕僚长巡检", icon: "sparkles", onClick: func() { closeSheet(); a.triggerTeamBriefing() }},
+			{label: "全部标记已读", icon: "check", onClick: func() { closeSheet(); a.markTeamRead("") }},
+			{label: pauseLabel, icon: "clock", onClick: func() { closeSheet(); a.toggleTeamPause() }},
+			{label: "刷新自主团队", icon: "refresh-cw", onClick: func() { closeSheet(); a.refreshTeam(true) }},
 		}
-		actionRow("sparkles", "发起幕僚长巡检", a.triggerTeamBriefing)
-		actionRow("check", "全部标记已读", func() { a.markTeamRead("") })
-		actionRow("clock", pauseLabel, a.toggleTeamPause)
-		actionRow("refresh-cw", "刷新自主团队", func() { a.refreshTeam(true) })
-		sheet.Child(actions)
-		if !wideModal {
-			sheet.Child(secondaryButton("取消", closeSheet))
-		}
-		return a.bottomSheet(cx, "team-actions", sheet, closeSheet)
+		return a.topRightMenuPopover(cx, "team-actions", items, closeSheet)
 
-	case teamPickerUnlockGate:
-		gc := a.team.gateConfirm
+	case teamPickerSessionStatus:
+		s := &a.team.session
+		sess := s.session
+		job, hasJob := a.findTeamJob(cmp.Or(s.jobID, a.team.jobID))
+		titleText := cmp.Or(strings.TrimSpace(sess.Title), strings.TrimSpace(s.jobTitle), "完整对话")
+		statusRaw := cmp.Or(sess.Status, "running")
+		memberName := "团队助手"
+		if hasJob {
+			memberName = a.teamMemberForJob(job)
+			if sess.Status == "" {
+				statusRaw = job.Status
+			}
+		}
+		statusLabel, statusFg, _ := statusMeta(statusRaw)
+		if statusLabel == statusRaw {
+			statusLabel = teamJobStatusLabel(statusRaw)
+		}
 		hdr := row().Gap(8).Child(
-			assets.Lucide(cx, "triangle-alert", 19, ui.danger),
-			el.Text("确认临时解锁本次硬门控？").Bold().TextSize(navTitleSize).TextColor(ui.danger).Grow(),
+			el.Text("会话详情").Bold().TextSize(navTitleSize).TextColor(ui.ink).Grow(),
+			row().Gap(5).NoShrink().Child(
+				el.Div().W(el.Dp(6)).H(el.Dp(6)).Rounded(3).Bg(statusFg),
+				el.Text(statusLabel).Medium().TextSize(subSize).TextColor(statusFg),
+			),
 		)
 		if wideModal {
 			hdr.Child(modalCloseButton(cx, closeSheet))
 		}
-		confirmBtn := dangerButton("确认解锁并提交", nil).MinH(el.Dp(44)).Grow().W(el.Dp(0))
-		a.attachReliableTap(cx, "team-gate-confirm", confirmBtn, a.team.busy, func() {
-			a.submitAnswerDecision(gc.decisionID, gc.answer, true)
-		})
-		sheet.Child(
-			hdr,
-			el.Text("仅对本次答复紧接的一个 Agent 轮次放开常规门控（如推送主分支、合并 PR 或发包）。永久禁令与自定义禁令仍保持锁定。").
-				TextSize(subSize).TextColor(ui.muted).LineHeight(1.45),
-			el.Div().P(12).Rounded(12).Bg(ui.canvas).Border(1, ui.seam).Child(
-				el.Text("将提交答复："+gc.answer).TextSize(captionSize).Medium().TextColor(ui.ink),
-			),
-			row().Gap(10).Child(
-				secondaryButton("取消", closeSheet).Grow().W(el.Dp(0)),
-				confirmBtn,
-			),
+		metric := func(label, value string) el.Element {
+			return row().Gap(10).Child(
+				el.Text(label).TextSize(subSize).TextColor(ui.muted).NoShrink(),
+				el.Div().Grow().W(el.Dp(0)).Items(el.End).Child(
+					el.Text(value).Medium().TextSize(subSize).TextColor(ui.ink).MaxLines(1),
+				),
+			)
+		}
+		metaCard := el.Div().Rounded(12).Bg(ui.canvas).Border(1, ui.seam).P(14).Gap(9).Child(
+			el.Text(titleText).Bold().TextSize(subSize+1).TextColor(ui.ink).MaxLines(2),
+			rule(),
+			metric("执行成员", memberName),
 		)
-		return a.bottomSheet(cx, "team-unlock-gate", sheet, closeSheet)
+		if wsID := cmp.Or(sess.WorkspaceID, job.WorkspaceID); wsID != "" {
+			metaCard.Child(metric("项目", a.projectName(wsID)))
+		}
+		if harness := cmp.Or(sess.Harness, job.Harness); harness != "" {
+			metaCard.Child(metric("Agent", agentName(harness)))
+		}
+		if model := cmp.Or(strings.TrimSpace(sess.Model), strings.TrimSpace(job.Model)); model != "" {
+			metaCard.Child(metric("模型", model))
+		}
+		if sb := cmp.Or(sess.Sandbox, job.Sandbox); sb != "" {
+			metaCard.Child(metric("会话权限", runSandboxLabel(sb)))
+		}
+		if sess.Attempt > 0 {
+			metaCard.Child(metric("执行轮次", fmt.Sprintf("第 %d 轮", sess.Attempt)))
+		}
+		if p := teamPolicyLabel(sess.Policy); p != "" {
+			metaCard.Child(metric("执行策略", p))
+		}
+
+		body := el.Div().Gap(12).Child(hdr, metaCard)
+		if br := strings.TrimSpace(sess.Branch); br != "" {
+			copyBranch := br
+			body.Child(el.Div().Rounded(12).Bg(ui.canvas).Border(1, ui.seam).Child(
+				row().Gap(8).Px(12).Py(9).
+					Active(func(s *el.Style) { s.Bg(ui.subtle) }).
+					OnClick(func() {
+						el.WriteClipboard(copyBranch)
+						a.showToast("已复制分支")
+					}).
+					Child(
+						assets.Lucide(cx, "compose-branch", 14, ui.accentInk),
+						el.Text("分支").TextSize(microSize).TextColor(ui.muted).NoShrink(),
+						el.Text(br).Mono().TextSize(microSize).TextColor(ui.ink).MaxLines(1).Grow().W(el.Dp(0)),
+						assets.Lucide(cx, "copy", 13, ui.faint),
+					),
+			))
+		}
+		if summary := strings.TrimSpace(formatTeamFeedDisplayText(sess.Summary)); summary != "" {
+			body.Child(el.Div().Rounded(12).Bg(ui.canvas).Border(1, ui.seam).P(12).Gap(4).Child(
+				el.Text("最新摘要").TextSize(microSize).Medium().TextColor(ui.muted),
+				el.Text(summary).TextSize(captionSize).TextColor(ui.ink).LineHeight(1.42).MaxLines(4),
+			))
+		}
+		usage := usageFromAgentRun(sess.Usage)
+		if usage.total > 0 {
+			number := func(n int) string { return formatFullNumber(int64(n)) }
+			body.Child(el.Div().Rounded(12).Bg(ui.canvas).Border(1, ui.seam).P(14).Gap(9).Child(
+				metric("累计 Token", formatFullNumber(usage.total)),
+				metric("输入 Token", number(usage.InputTokens)),
+				metric("输出 Token", number(usage.OutputTokens)),
+				rule(),
+				metric("缓存命中率", usage.hitRate),
+				metric("缓存读取 / 写入", number(usage.CachedInputTokens)+" / "+number(usage.CacheCreationInputTokens)),
+				metric("推理输出", number(usage.ReasoningOutputTokens)),
+			))
+		} else {
+			body.Child(note("当前会话暂无 Token 用量数据。"))
+		}
+
+		_, vh := a.usableSize(cx)
+		if vh > 0 {
+			maxH := max(float32(140), vh-72)
+			sheet.MaxH(el.Dp(maxH)).ScrollY()
+			if wideModal {
+				sheet.Scrollbars(el.ScrollbarAlways)
+			}
+		}
+		sheet.Child(body)
+		if wideModal {
+			return a.topInspectorPopover(cx, "team-session-status", sheet, closeSheet)
+		}
+		sheet.Child(secondaryButton("关闭", closeSheet))
+		return a.bottomSheet(cx, "team-session-status", sheet, closeSheet)
+
+	case teamPickerSessionActions, teamPickerSessionSandbox:
+		s := &a.team.session
+		sess := s.session
+		job, hasJob := a.findTeamJob(cmp.Or(s.jobID, a.team.jobID))
+		statusRaw := cmp.Or(sess.Status, job.Status)
+		accessOpen := a.team.picker == teamPickerSessionSandbox
+		items := []pullDownMenuItem{}
+		if hasJob {
+			items = append(items, pullDownMenuItem{
+				label: "查看任务概览",
+				icon:  "file-text",
+				onClick: func() {
+					closeSheet()
+					a.team.jobID = job.ID
+					a.team.view = "job"
+				},
+			})
+			sb := a.effectiveTeamJobSandbox(job)
+			accessIcon, accessFg, _ := sandboxVisual(sb)
+			items = append(items, pullDownMenuItem{
+				label:    "会话权限",
+				sub:      runSandboxLabel(sb),
+				icon:     accessIcon,
+				fg:       accessFg,
+				chevron:  true,
+				active:   accessOpen,
+				disabled: a.team.busy || statusRaw == "running",
+				onClick: func() {
+					if accessOpen {
+						a.team.picker = teamPickerSessionActions
+					} else {
+						a.team.sandboxTargetJob = job
+						a.team.picker = teamPickerSessionSandbox
+					}
+				},
+			})
+		}
+		items = append(items, pullDownMenuItem{
+			label:    "刷新对话",
+			icon:     "refresh-cw",
+			disabled: s.loading,
+			onClick: func() {
+				closeSheet()
+				a.loadTeamSession(true)
+			},
+		})
+		if hasJob {
+			if statusRaw == "running" || statusRaw == "queued" || statusRaw == "waiting" {
+				items = append(items, pullDownMenuItem{
+					label:       "取消任务",
+					icon:        "square",
+					destructive: true,
+					disabled:    a.team.busy,
+					onClick: func() {
+						closeSheet()
+						a.teamJobAction(job.ID, "cancel", "已取消任务")
+					},
+				})
+			} else if statusRaw == "failed" || statusRaw == "cancelled" {
+				items = append(items, pullDownMenuItem{
+					label:    "重新执行",
+					icon:     "refresh-cw",
+					fg:       ui.accentInk,
+					disabled: a.team.busy,
+					onClick: func() {
+						closeSheet()
+						a.teamJobAction(job.ID, "retry", "已重新派发任务")
+					},
+				})
+			}
+		}
+
+		var sub *cascadingSubmenu
+		if accessOpen && hasJob {
+			target := a.team.sandboxTargetJob
+			if target.ID == "" {
+				target = job
+			}
+			cur := a.effectiveTeamJobSandbox(target)
+			subItems := make([]pullDownMenuItem, 0, 2)
+			for _, item := range []struct{ id, desc string }{
+				{"workspace-write", "允许在项目目录内修改文件与运行测试"},
+				{"read-only", "仅允许只读检查，不修改任何文件"},
+			} {
+				item := item
+				iconName, iconFg, _ := sandboxVisual(item.id)
+				subItems = append(subItems, pullDownMenuItem{
+					label:    runSandboxLabel(item.id),
+					sub:      item.desc,
+					icon:     iconName,
+					fg:       iconFg,
+					checked:  cur == item.id,
+					disabled: a.team.busy,
+					onClick: func() {
+						a.setTeamJobSandbox(target, item.id)
+					},
+				})
+			}
+			sub = &cascadingSubmenu{
+				key:           "team-session-sandbox",
+				anchorIndex:   1,
+				items:         subItems,
+				showSubtitles: wideModal,
+			}
+		}
+		return a.topRightCascadingMenu(cx, "team-session-actions", items, sub, closeSheet)
+
+	case teamPickerUnlockGate:
+		gc := a.team.gateConfirm
+		preview := el.Div().P(10).Rounded(11).Bg(ui.canvas).Border(1, ui.seam).Child(
+			el.Text("将提交答复："+gc.answer).TextSize(captionSize).Medium().TextColor(ui.ink).MaxLines(2),
+		)
+		return a.centerAlertDialog(
+			cx,
+			"team-unlock-gate",
+			"确认临时解锁本次硬门控？",
+			"仅对紧接的一个 Agent 轮次放开常规门控，永久禁令与自定义禁令仍保持锁定。",
+			preview,
+			alertAction{label: "取消", onClick: closeSheet},
+			alertAction{
+				label:       "确认解锁并提交",
+				bold:        true,
+				destructive: true,
+				disabled:    a.team.busy,
+				reliableKey: "team-gate-confirm",
+				onClick: func() {
+					a.submitAnswerDecision(gc.decisionID, gc.answer, true)
+				},
+			},
+			closeSheet,
+		)
 	}
 	return nil
 }

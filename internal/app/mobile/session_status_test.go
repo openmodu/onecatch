@@ -5,9 +5,14 @@ import (
 
 	"github.com/dyike/keel/gio/io/input"
 	"github.com/dyike/keel/gio/io/pointer"
+	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/kit"
+	"github.com/dyike/keel/ui/window"
+	"github.com/dyike/keel/ui/window/windowtest"
 
+	"github.com/openmodu/onecatch/internal/domain/workspaces"
 	"github.com/openmodu/onecatch/internal/service/mobile"
+	"github.com/openmodu/onecatch/internal/service/worker"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
 
@@ -96,4 +101,108 @@ func TestStatusAndLatestDoNotOverlap(t *testing.T) {
 	if latestBottom == 0 || latestBottom >= pillTop {
 		t.Fatalf("latest bottom %d status top %d", latestBottom, pillTop)
 	}
+}
+
+func TestConversationGlassHeaderUniformHeightAndSplitActions(t *testing.T) {
+	a := &client{
+		page:   conversation,
+		device: worker.Info{ID: "mac", Name: "MacBook Pro"},
+		host: mobile.HostSnapshot{
+			Projects: []worker.WorkspaceMapping{{ID: "p1", Name: "OneCatch"}},
+		},
+		run: mobile.RunView{
+			ID: "r1", ConversationID: "c1", WorkspaceID: "p1",
+			Title: "统一玻璃顶栏高度", Status: "succeeded", Runtime: "codex",
+			Model: "gpt-5.4", ReasoningEffort: "high", Sandbox: "workspace-write",
+			Branch:   "feat/glass-header",
+			Worktree: &workspaces.Worktree{Branch: "feat/glass-header", Path: "/tmp/wt/glass"},
+			Result:   &agentrun.Result{Usage: agentrun.Usage{InputTokens: 1000, CachedInputTokens: 700, OutputTokens: 200}},
+		},
+	}
+	a.scroll = kit.MessageScroller(nil, 92, a.row)
+	a.setMessages()
+
+	// Phone: back, title pill, and more button must share the exact 44dp height.
+	phone := windowtest.New(t, window.Options{Width: 390, Height: 812, Content: el.Root(a)})
+	for _, label := range []string{"返回", "会话详情", "会话操作"} {
+		b := phone.Find(label)
+		if b.Height != 44 {
+			t.Fatalf("phone %s height = %d, want 44", label, b.Height)
+		}
+	}
+	// Tapping title pill opens session status/details (not destructive actions).
+	phone.Click("会话详情")
+	if !a.runMenu.open || a.runMenu.mode != runMenuStatus {
+		t.Fatalf("title pill opened mode=%v open=%v, want runMenuStatus", a.runMenu.mode, a.runMenu.open)
+	}
+	phone.Want("feat/glass-header")
+	phone.Want("累计 Token")
+	phone.WantNot("删除会话")
+	phone.Click("关闭")
+
+	// Tapping ellipsis opens top-right pull-down menu (not a bottom sheet) and
+	// stays steady as ellipsis even while a send/sync marks a.busy.
+	a.busy = true
+	phone.Want("会话操作")
+	phone.WantNot("同步中")
+	a.busy = false
+	phone.Click("会话操作")
+	if !a.runMenu.open || a.runMenu.mode != runMenuActions {
+		t.Fatalf("ellipsis opened mode=%v open=%v, want runMenuActions", a.runMenu.mode, a.runMenu.open)
+	}
+	phone.Want("编辑标题")
+	phone.Want("删除会话")
+	phone.WantNot("下拉关闭")
+	if menu := phone.Find("编辑标题"); menu.Y > 140 {
+		t.Fatalf("pull-down menu should anchor near top-right header, got Y=%d", menu.Y)
+	}
+	// Tapping 会话权限 flies out a cascading tree submenu to the LEFT of the primary menu.
+	phone.Click("会话权限")
+	if a.runMenu.mode != runMenuAccess {
+		t.Fatalf("expected runMenuAccess cascading submenu, got %v", a.runMenu.mode)
+	}
+	phone.Want("只读访问")
+	phone.Want("工作区访问")
+	phone.Want("完全访问")
+	phone.Want("编辑标题") // Parent menu stays visible on the right.
+	phone.WantNot("下拉关闭")
+	parentRow, subRow := phone.Find("会话权限"), phone.Find("只读访问")
+	if subRow.X+subRow.Width > parentRow.X {
+		t.Fatalf("cascading submenu should fly out to the left of primary menu: sub=%+v parent=%+v", subRow, parentRow)
+	}
+	// Selecting a permission option collapses only the left flyout while keeping
+	// the primary top-right menu open.
+	phone.Click("只读访问")
+	if !a.runMenu.open || a.runMenu.mode != runMenuActions {
+		t.Fatalf("expected only submenu to collapse keeping primary menu open: open=%v mode=%v", a.runMenu.open, a.runMenu.mode)
+	}
+	phone.Want("编辑标题")
+	phone.WantNot("只读访问")
+	// Tapping 编辑标题 opens centered native alert and cancel closes it cleanly.
+	phone.Click("编辑标题")
+	if a.runMenu.mode != runMenuRename {
+		t.Fatalf("expected runMenuRename alert, got %v", a.runMenu.mode)
+	}
+	phone.Want("编辑会话标题")
+	phone.WantNot("下拉关闭")
+	phone.Click("取消")
+	if a.runMenu.open {
+		t.Fatal("cancel from detail rename alert should close overlay")
+	}
+
+	// iPad: sidebar toggle, title pill, token chip, and ellipsis all align at 44dp.
+	pad := windowtest.New(t, window.Options{Width: 1200, Height: 800, Content: el.Root(a)})
+	for _, label := range []string{"收起会话列表", "会话详情", "查看会话状态", "会话操作"} {
+		b := pad.Find(label)
+		if b.Height != 44 {
+			t.Fatalf("iPad %s height = %d, want 44", label, b.Height)
+		}
+	}
+	pad.Click("会话详情")
+	if !a.runMenu.open || a.runMenu.mode != runMenuStatus {
+		t.Fatalf("iPad title pill opened mode=%v, want runMenuStatus", a.runMenu.mode)
+	}
+	pad.Want("feat/glass-header")
+	pad.WantNot("删除会话")
+	pad.Click("关闭")
 }

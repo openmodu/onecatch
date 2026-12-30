@@ -52,15 +52,17 @@ type Turn struct {
 }
 
 type Session struct {
-	RoutineSource                   string `json:",omitempty"`
-	ConfigurationTask               string `json:",omitempty"`
+	RoutineSource                   string         `json:",omitempty"`
+	ConfigurationTask               string         `json:",omitempty"`
 	History                         []team.FeedItem
 	ID, JobID, Title, Goal          string
 	WorkspaceID, Path               string
+	Branch                          string         `json:",omitempty"`
 	Policy, Harness, Model, Sandbox string
 	Context                         string
 	Status, Summary, AgentSession   string
 	Attempt                         int
+	Usage                           agentrun.Usage `json:",omitempty"`
 	Pending                         []Turn
 	Reports                         []team.ReportEvent
 	Wait                            *githubwait.WaitCondition
@@ -110,6 +112,13 @@ func (s *Session) finish(result agentrun.Result, runErr error) {
 	s.Reports = nil
 	if result.SessionID != "" {
 		s.AgentSession = result.SessionID
+	}
+	if u := result.Usage; u.InputTokens > 0 || u.OutputTokens > 0 || u.CachedInputTokens > 0 || u.CacheCreationInputTokens > 0 || u.ReasoningOutputTokens > 0 {
+		s.Usage.InputTokens += agentrun.NormalizedInputTokens(u.InputTokens, u.CachedInputTokens, u.CacheCreationInputTokens)
+		s.Usage.CachedInputTokens += u.CachedInputTokens
+		s.Usage.CacheCreationInputTokens += u.CacheCreationInputTokens
+		s.Usage.OutputTokens += u.OutputTokens
+		s.Usage.ReasoningOutputTokens += u.ReasoningOutputTokens
 	}
 	if runErr != nil {
 		s.Summary = runErr.Error()

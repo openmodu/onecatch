@@ -169,7 +169,12 @@ func (a *client) questionCard(cx *el.Context, d *questionDraft) el.Element {
 			}
 		}
 		id := fmt.Sprintf("question/%s/%s/%d", d.runID, d.request.ID, i)
-		card.Child(a.styledInputSize(cx, id, title, hint, &f.text, a.busy || d.sent, subSize).H(el.Dp(44)).Rounded(10))
+		card.Child(a.attachPasteReader(el.TextArea().
+			ID(id).Name(title).Bind(&f.text).ReadOnly(a.busy || d.sent).Placeholder(hint).
+			AutoGrow(1, 3).TextSize(subSize).TextColor(ui.ink).
+			MinH(el.Dp(44)).Px(12).Py(10).Rounded(10).Bg(ui.canvas).Border(1, ui.border).
+			FocusStyle(func(s *el.Style) { s.BorderColor(ui.accent).Bg(ui.surface) }).
+			WFull().NoShrink(), a.busy || d.sent))
 	}
 	label := "提交回答"
 	if d.sent {

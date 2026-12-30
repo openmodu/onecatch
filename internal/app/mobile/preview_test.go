@@ -104,10 +104,22 @@ func TestPreview(t *testing.T) {
 	shot(compose, "compose")
 	wide("pad_compose", 1200, 800)
 	wide("pad_compose_portrait", 744, 1080)
+	a.openComposeRuntime()
+	shot(compose, "compose_runtime")
+	wide("pad_compose_runtime", 1200, 800)
 	a.composePicker = composePickerWorktree
 	shot(compose, "compose_picker")
 	wide("pad_picker", 1100, 740)
 	a.composePicker = composePickerNone
+	applyTheme(true)
+	a.dark = true
+	shot(compose, "compose_dark")
+	wide("pad_compose_dark", 1200, 800)
+	a.openComposeRuntime()
+	wide("pad_compose_runtime_dark", 1200, 800)
+	a.composePicker = composePickerNone
+	applyTheme(false)
+	a.dark = false
 	a.scroll = kit.MessageScroller(nil, 96, a.row)
 	a.run = a.host.Runs[0]
 	a.run.Status = "running"
@@ -158,6 +170,16 @@ func TestPreview(t *testing.T) {
 	wide("chat_error", 320, 440)
 	a.problem = ""
 	a.openRunMenu(a.run, true)
+	shot(conversation, "chat_menu")
+	wide("pad_chat_menu", 1200, 800)
+	a.runMenu.mode = runMenuAccess
+	shot(conversation, "chat_menu_access")
+	wide("pad_chat_menu_access", 1200, 800)
+	a.runMenu.mode = runMenuRename
+	a.runMenu.titleDraft = title(a.run)
+	shot(conversation, "chat_alert_rename")
+	a.runMenu.mode = runMenuConfirmDelete
+	shot(conversation, "chat_alert_delete")
 	a.runMenu.mode = runMenuStatus
 	wide("session_status", 320, 680)
 	wide("session_status_ime", 390, 420)

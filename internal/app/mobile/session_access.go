@@ -123,6 +123,9 @@ func (a *client) setRunAccess(sandbox string) {
 	// A stopped conversation may have changed on the desktop since the
 	// phone loaded it. Honour an explicit tap even on the cached selection.
 	a.composePicker = composePickerNone
+	if a.service == nil {
+		return
+	}
 	a.request(func(ctx context.Context) (commit, error) {
 		if err := a.service.SetConversationSandbox(ctx, convID, sandbox); err != nil {
 			msg, _ := describeActionError(err, "切换会话权限失败，请检查电脑连接或更新电脑端")
@@ -137,6 +140,9 @@ func (a *client) setRunAccess(sandbox string) {
 			if a.page == conversation && (conversationKey(a.run) == convID || a.run.ID == target.ID) {
 				a.run.Sandbox = sandbox
 				a.problem = ""
+			}
+			if a.runMenu.open && (conversationKey(a.runMenu.run) == convID || a.runMenu.run.ID == target.ID) {
+				a.runMenu.run.Sandbox = sandbox
 			}
 			a.showToast("会话权限已切换为" + runSandboxLabel(sandbox))
 		}, nil

@@ -9,15 +9,19 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dyike/keel/gio/f32"
 	"github.com/dyike/keel/gio/font"
+	"github.com/dyike/keel/gio/io/key"
 	"github.com/dyike/keel/gio/op"
 	"github.com/dyike/keel/ui/core"
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/theme"
+	accessui "github.com/openmodu/onecatch/internal/app/access"
 	"github.com/openmodu/onecatch/internal/app/keel/assets"
 	"github.com/openmodu/onecatch/internal/app/tasklabels"
+	access "github.com/openmodu/onecatch/internal/domain/sandbox"
 	"github.com/openmodu/onecatch/internal/domain/tasks"
 	"github.com/openmodu/onecatch/internal/service/mobile"
 	"github.com/openmodu/onecatch/internal/service/worker"
@@ -203,7 +207,7 @@ func (a *client) navBar(cx *el.Context, title string, back, refresh func(), trai
 }
 
 func (a *client) Render(cx *el.Context) el.Element {
-	if !a.runMenu.open && !a.queuedEdit.open && a.composePicker == composePickerNone && !a.team.hasOverlay() {
+	if !a.runMenu.open && !a.queuedEdit.open && !a.confirmStop && a.composePicker == composePickerNone && !a.team.hasOverlay() {
 		a.sheet = sheetMotion{}
 	}
 	root := el.Div().WFull().HFull().Bg(ui.canvas).TextColor(ui.ink).TextSize(bodySize)
@@ -234,6 +238,18 @@ func (a *client) Render(cx *el.Context) el.Element {
 	if a.runMenu.open {
 		root.Child(a.renderRunMenu(cx))
 	}
+	if a.confirmStop && a.run.Status == "running" {
+		root.Child(a.centerAlertDialog(
+			cx,
+			"confirm-stop",
+			"中断当前任务？",
+			"当前运行轮次将停止，已生成的回复与记录会保留。",
+			nil,
+			alertAction{label: "取消", onClick: func() { a.confirmStop = false }},
+			alertAction{label: "确认中断", bold: true, destructive: true, disabled: a.busy, onClick: func() { a.control("", "") }},
+			func() { a.confirmStop = false },
+		))
+	}
 	if a.queuedEdit.open {
 		root.Child(a.renderQueuedEditSheet(cx))
 	}
@@ -263,6 +279,58 @@ func (a *client) Render(cx *el.Context) el.Element {
 	return root
 }
 
+func (a *client) runContextCard(cx *el.Context, r mobile.RunView) el.Element {
+	branch := strings.TrimSpace(r.Branch)
+	wtPath := ""
+	isWorktree := false
+	if r.Worktree != nil {
+		if branch == "" {
+			branch = strings.TrimSpace(r.Worktree.Branch)
+		}
+		if !r.Worktree.Main {
+			isWorktree = true
+			wtPath = cmp.Or(strings.TrimSpace(r.Worktree.Path), strings.TrimSpace(r.Worktree.Root))
+		}
+	}
+	if branch == "" && !isWorktree {
+		return nil
+	}
+	infoRow := func(iconName, label, value, copyVal string, accent bool) el.Element {
+		iconClr := ui.muted
+		valClr := ui.ink
+		if accent {
+			iconClr = ui.accentInk
+		}
+		rEl := row().Gap(8).Px(12).Py(9).Child(
+			assets.Lucide(cx, iconName, 14, iconClr),
+			el.Text(label).TextSize(microSize).TextColor(ui.muted).NoShrink(),
+			el.Text(value).Mono().TextSize(microSize).TextColor(valClr).MaxLines(1).Grow().W(el.Dp(0)),
+		)
+		if copyVal != "" {
+			cv, lb := copyVal, label
+			rEl.Child(assets.Lucide(cx, "copy", 13, ui.faint))
+			rEl.Active(func(s *el.Style) { s.Bg(ui.subtle) }).OnClick(func() {
+				el.WriteClipboard(cv)
+				a.showToast("已复制" + lb)
+			})
+		}
+		return rEl
+	}
+	infoCard := el.Div().Rounded(12).Bg(ui.canvas).Border(1, ui.seam)
+	first := true
+	if branch != "" {
+		infoCard.Child(infoRow("compose-branch", "分支", branch, branch, isWorktree))
+		first = false
+	}
+	if isWorktree {
+		if !first {
+			infoCard.Child(rule())
+		}
+		infoCard.Child(infoRow("compose-worktree", "Worktree", cmp.Or(shortenPathForMobile(wtPath), "独立工作区"), wtPath, false))
+	}
+	return infoCard
+}
+
 func (a *client) renderRunMenu(cx *el.Context) el.Element {
 	vw, vh := a.usableSize(cx)
 	wideModal := sidebarWidth(vw) > 0
@@ -280,10 +348,119 @@ func (a *client) renderRunMenu(cx *el.Context) el.Element {
 	case runMenuStatus:
 		if wideModal {
 			sheet.Child(a.sessionStatusDetails(cx, a.closeRunMenu))
-		} else {
-			sheet.Child(a.sessionStatusDetails(cx, nil), secondaryButton("关闭", a.closeRunMenu))
+			return a.topInspectorPopover(cx, "run-status", sheet, a.closeRunMenu)
 		}
-	case runMenuActions:
+		sheet.Child(a.sessionStatusDetails(cx, nil), secondaryButton("关闭", a.closeRunMenu))
+	case runMenuActions, runMenuAccess:
+		if a.runMenu.fromDetail {
+			accessOpen := a.runMenu.mode == runMenuAccess
+			accessIcon, accessFg, _ := sandboxVisual(r.Sandbox)
+			items := []pullDownMenuItem{
+				{
+					label: "编辑标题",
+					icon:  "square-pen",
+					onClick: func() {
+						a.runMenu.mode = runMenuRename
+						a.runMenu.titleDraft = title(r)
+						a.runMenu.renameFocusPending = true
+					},
+				},
+				{
+					label:    "会话权限",
+					sub:      runSandboxLabel(r.Sandbox),
+					icon:     accessIcon,
+					fg:       accessFg,
+					chevron:  true,
+					active:   accessOpen,
+					disabled: a.busy || r.Status == "running" || r.Status == "cancelled",
+					onClick: func() {
+						if accessOpen {
+							a.runMenu.mode = runMenuActions
+						} else {
+							a.runMenu.mode = runMenuAccess
+						}
+					},
+				},
+				{
+					label:    "刷新会话",
+					icon:     "refresh-cw",
+					disabled: a.busy,
+					onClick: func() {
+						a.closeRunMenu()
+						a.read(false)
+					},
+				},
+			}
+			if a.run.Status == "running" {
+				items = append(items, pullDownMenuItem{
+					label:       "中断任务",
+					icon:        "square",
+					destructive: true,
+					disabled:    a.busy,
+					onClick: func() {
+						a.closeRunMenu()
+						a.confirmStop = true
+					},
+				})
+			}
+			deleteSub := ""
+			deleteDisabled := false
+			if r.Status == "running" {
+				deleteSub = "运行中需先中断"
+				deleteDisabled = true
+			}
+			items = append(items, pullDownMenuItem{
+				label:       "删除会话",
+				sub:         deleteSub,
+				icon:        "trash-2",
+				destructive: true,
+				disabled:    deleteDisabled,
+				onClick: func() {
+					a.runMenu.mode = runMenuConfirmDelete
+				},
+			})
+
+			var sub *cascadingSubmenu
+			if accessOpen {
+				current := accessui.For(r.Sandbox).Value
+				remote := a.remoteRun(r)
+				running := r.Status == "running"
+				subItems := make([]pullDownMenuItem, 0, 3)
+				for _, opt := range accessui.Options() {
+					opt := opt
+					blocked := !access.Allowed(opt.Value, remote)
+					disabled := running || blocked || a.busy
+					desc := opt.Description
+					if blocked {
+						desc = accessui.RemoteFullUnavailable
+					}
+					fg := ui.ink
+					if opt.Value == "full" && !disabled {
+						fg = ui.warning
+					}
+					subItems = append(subItems, pullDownMenuItem{
+						label:    opt.Label,
+						sub:      desc,
+						icon:     opt.Icon,
+						fg:       fg,
+						checked:  current == opt.Value,
+						disabled: disabled,
+						onClick: func() {
+							a.accessRun = r
+							a.runMenu.mode = runMenuActions
+							a.setRunAccess(opt.Value)
+						},
+					})
+				}
+				sub = &cascadingSubmenu{
+					key:           "run-access",
+					anchorIndex:   1,
+					items:         subItems,
+					showSubtitles: wideModal,
+				}
+			}
+			return a.topRightCascadingMenu(cx, "run-actions-menu", items, sub, a.closeRunMenu)
+		}
 		subParts := []string{a.projectName(r.WorkspaceID), agentName(string(r.Runtime))}
 		if m := strings.TrimSpace(r.Model); m != "" {
 			subParts = append(subParts, m)
@@ -301,54 +478,11 @@ func (a *client) renderRunMenu(cx *el.Context) el.Element {
 			sheet.Child(headerCol)
 		}
 
-		// Structured copyable workspace / branch / worktree context card.
-		branch := strings.TrimSpace(r.Branch)
-		wtPath := ""
-		isWorktree := false
-		if r.Worktree != nil {
-			if branch == "" {
-				branch = strings.TrimSpace(r.Worktree.Branch)
-			}
-			if !r.Worktree.Main {
-				isWorktree = true
-				wtPath = cmp.Or(strings.TrimSpace(r.Worktree.Path), strings.TrimSpace(r.Worktree.Root))
-			}
-		}
-		if branch != "" || isWorktree {
-			infoRow := func(iconName, label, value, copyVal string, accent bool) el.Element {
-				iconClr := ui.muted
-				valClr := ui.ink
-				if accent {
-					iconClr = ui.accentInk
-				}
-				rEl := row().Gap(8).Px(12).Py(9).Child(
-					assets.Lucide(cx, iconName, 14, iconClr),
-					el.Text(label).TextSize(microSize).TextColor(ui.muted).NoShrink(),
-					el.Text(value).Mono().TextSize(microSize).TextColor(valClr).MaxLines(1).Grow().W(el.Dp(0)),
-				)
-				if copyVal != "" {
-					cv, lb := copyVal, label
-					rEl.Child(assets.Lucide(cx, "copy", 13, ui.faint))
-					rEl.Active(func(s *el.Style) { s.Bg(ui.subtle) }).OnClick(func() {
-						el.WriteClipboard(cv)
-						a.showToast("已复制" + lb)
-					})
-				}
-				return rEl
-			}
-			infoCard := el.Div().Rounded(12).Bg(ui.canvas).Border(1, ui.seam)
-			first := true
-			if branch != "" {
-				infoCard.Child(infoRow("git-branch", "分支", branch, branch, isWorktree))
-				first = false
-			}
-			if isWorktree {
-				if !first {
-					infoCard.Child(rule())
-				}
-				infoCard.Child(infoRow("git-fork", "Worktree", cmp.Or(shortenPathForMobile(wtPath), "独立工作区"), wtPath, false))
-			}
-			sheet.Child(infoCard)
+		// When opened from the sidebar list (not inside the conversation), keep
+		// copyable branch/worktree context accessible; inside a conversation,
+		// tapping the header title pill directly opens session details/status.
+		if ctxCard := a.runContextCard(cx, r); ctxCard != nil {
+			sheet.Child(ctxCard)
 		}
 		sheet.Child(rule())
 		menuRow := func(iconName, label string, fg color.NRGBA, sub string, disabled bool, fn func()) el.Element {
@@ -366,30 +500,16 @@ func (a *client) renderRunMenu(cx *el.Context) el.Element {
 			return item
 		}
 		actions := el.Div().Gap(4)
-		if a.runMenu.fromDetail && usageForSession(a.run).total > 0 {
-			actions.Child(menuRow("chart-no-axes-column", "会话状态", ui.ink, "", false, func() { a.runMenu.mode = runMenuStatus }))
-		}
 		actions.Child(menuRow("square-pen", "编辑标题", ui.ink, "", false, func() {
 			a.runMenu.mode = runMenuRename
 			a.runMenu.titleDraft = title(r)
+			a.runMenu.renameFocusPending = true
 		}))
 		accessIcon, accessFg, _ := sandboxVisual(r.Sandbox)
 		actions.Child(menuRow(accessIcon, "会话权限", accessFg, runSandboxLabel(r.Sandbox), a.busy || r.Status == "running" || r.Status == "cancelled", func() {
 			a.closeRunMenu()
 			a.openRunAccess(r)
 		}))
-		if a.runMenu.fromDetail {
-			if a.run.Status == "running" {
-				actions.Child(menuRow("square", "中断任务", ui.danger, "", a.busy, func() {
-					a.closeRunMenu()
-					a.confirmStop = true
-				}))
-			}
-			actions.Child(menuRow("refresh-cw", "刷新会话", ui.ink, "", a.busy, func() {
-				a.closeRunMenu()
-				a.read(false)
-			}))
-		}
 		deleteFg := ui.danger
 		deleteSub := ""
 		deleteDisabled := false
@@ -404,40 +524,68 @@ func (a *client) renderRunMenu(cx *el.Context) el.Element {
 		sheet.Child(actions, secondaryButton("取消", a.closeRunMenu))
 
 	case runMenuRename:
-		saveRenameBtn := primaryButton("保存", nil, a.busy || strings.TrimSpace(a.runMenu.titleDraft) == "").Grow().W(el.Dp(0))
-		a.attachReliableTap(cx, "rename-save", saveRenameBtn, a.busy || strings.TrimSpace(a.runMenu.titleDraft) == "", a.renameConversation)
-		renameHdr := row().Gap(8).Child(el.Text("编辑会话标题").Bold().TextSize(navTitleSize).TextColor(ui.ink).Grow())
-		if wideModal {
-			renameHdr.Child(modalCloseButton(cx, a.closeRunMenu))
+		if a.runMenu.renameFocusPending {
+			cx.Focus("rename-title")
+			if _, ok := cx.InputSelection("rename-title"); ok {
+				end := utf8.RuneCountInString(a.runMenu.titleDraft)
+				cx.SelectInput("rename-title", end, end)
+				a.runMenu.renameFocusPending = false
+			}
 		}
-		sheet.Child(
-			renameHdr,
-			a.styledInput(cx, "rename-title", "会话标题", "输入新的会话标题", &a.runMenu.titleDraft, a.busy).
-				OnSubmit(func(string) { a.renameConversation() }),
-			row().Gap(10).Child(
-				secondaryButton("取消", func() { a.runMenu.mode = runMenuActions }).Grow().W(el.Dp(0)),
-				saveRenameBtn,
-			),
+		cancelRename := func() {
+			if a.runMenu.fromDetail {
+				a.closeRunMenu()
+			} else {
+				a.runMenu.mode = runMenuActions
+			}
+		}
+		// Wrap up to 3 lines so long titles and the blinking caret stay fully
+		// visible and touch long-press / caret scrubbing works on every rune.
+		inputEl := a.attachPasteReader(el.TextArea().
+			ID("rename-title").Name("会话标题").Bind(&a.runMenu.titleDraft).ReadOnly(a.busy).
+			Placeholder("输入新的会话标题").AutoGrow(1, 3).
+			TextSize(subSize+1).TextColor(ui.ink).
+			MinH(el.Dp(44)).Px(12).Py(10).Rounded(11).Bg(ui.canvas).Border(1, ui.border).
+			FocusStyle(func(s *el.Style) { s.BorderColor(ui.accent).Bg(ui.surface) }).
+			CaptureKeys(string(key.NameReturn), string(key.NameEnter)).
+			OnKey(func(e el.KeyEvent) bool {
+				if e.Name == string(key.NameReturn) || e.Name == string(key.NameEnter) {
+					a.renameConversation()
+					return true
+				}
+				return false
+			}).
+			WFull().NoShrink(), a.busy)
+		saveDisabled := a.busy || strings.TrimSpace(a.runMenu.titleDraft) == ""
+		return a.centerAlertDialog(
+			cx,
+			"run-rename",
+			"编辑会话标题",
+			"",
+			inputEl,
+			alertAction{label: "取消", onClick: cancelRename},
+			alertAction{label: "保存", bold: true, accent: true, disabled: saveDisabled, reliableKey: "rename-save", onClick: a.renameConversation},
+			cancelRename,
 		)
 
 	case runMenuConfirmDelete:
-		delHdr := row().Gap(8).Child(
-			assets.Lucide(cx, "triangle-alert", 19, ui.danger),
-			el.Text("删除这个会话？").Bold().TextSize(navTitleSize).TextColor(ui.ink).Grow(),
-		)
-		if wideModal {
-			delHdr.Child(modalCloseButton(cx, a.closeRunMenu))
+		cancelDelete := func() {
+			if a.runMenu.fromDetail {
+				a.closeRunMenu()
+			} else {
+				a.runMenu.mode = runMenuActions
+			}
 		}
-		sheet.Child(
-			delHdr,
-			el.Div().Rounded(12).Bg(ui.canvas).Border(1, ui.seam).Px(12).Py(10).Child(
-				el.Text(title(r)).Medium().TextSize(subSize).MaxLines(2).TextColor(ui.ink),
-			),
-			note("删除后该会话及其历史记录将从电脑端和手机端移除，无法恢复。"),
-			row().Gap(10).Child(
-				secondaryButton("取消", func() { a.runMenu.mode = runMenuActions }).Grow().W(el.Dp(0)),
-				dangerButton("确认删除", a.deleteConversation).MinH(el.Dp(44)).Grow().W(el.Dp(0)),
-			),
+		msg := "「" + title(r) + "」及其历史记录将从电脑端和手机端移除，无法恢复。"
+		return a.centerAlertDialog(
+			cx,
+			"run-delete",
+			"删除这个会话？",
+			msg,
+			nil,
+			alertAction{label: "取消", onClick: cancelDelete},
+			alertAction{label: "确认删除", bold: true, destructive: true, disabled: a.busy, onClick: a.deleteConversation},
+			cancelDelete,
 		)
 	}
 
@@ -462,6 +610,14 @@ func (a *client) renderQueuedEditSheet(cx *el.Context) el.Element {
 	saveQueuedBtn := primaryButton("保存修改", nil, !ready).MinH(el.Dp(44)).Grow().W(el.Dp(0))
 	a.attachReliableTap(cx, "queued-save", saveQueuedBtn, !ready, a.saveQueuedEdit)
 	queuedID := "edit-queued-" + a.queuedEdit.id
+	if a.queuedEdit.focusPending {
+		cx.Focus(queuedID)
+		if _, ok := cx.InputSelection(queuedID); ok {
+			end := utf8.RuneCountInString(a.queuedEdit.draft)
+			cx.SelectInput(queuedID, end, end)
+			a.queuedEdit.focusPending = false
+		}
+	}
 	queuedArea := a.attachPasteReader(el.TextArea().
 		ID(queuedID).Name("待发送消息内容").
 		Bind(&a.queuedEdit.draft).ReadOnly(a.busy).

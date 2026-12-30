@@ -43,22 +43,25 @@ type runMenuMode int
 const (
 	runMenuActions runMenuMode = iota
 	runMenuStatus
+	runMenuAccess
 	runMenuRename
 	runMenuConfirmDelete
 )
 
 type runMenuState struct {
-	open       bool
-	run        mobile.RunView
-	mode       runMenuMode
-	titleDraft string
-	fromDetail bool
+	open               bool
+	run                mobile.RunView
+	mode               runMenuMode
+	titleDraft         string
+	fromDetail         bool
+	renameFocusPending bool
 }
 
 type queuedEditState struct {
-	open  bool
-	id    string
-	draft string
+	open         bool
+	id           string
+	draft        string
+	focusPending bool
 }
 
 type composePickerKind int
@@ -68,6 +71,7 @@ const (
 	composePickerProject
 	composePickerAccess
 	composePickerRunAccess
+	composePickerRuntime
 	composePickerAgent
 	composePickerModel
 	composePickerEffort
@@ -108,6 +112,8 @@ type client struct {
 	composeReqGen           uint64
 	composePicker           composePickerKind
 	customModelDraft        string
+	customModelOpen         bool
+	customModelFocusPending bool
 	collapsedProjects       map[string]bool
 	projectLimits           map[string]int
 	inboxPull               inboxPullGesture
@@ -1192,6 +1198,8 @@ func (a *client) initCompose(defaultProject string) {
 	a.worktreeID = ""
 	a.worktreeBranch = ""
 	a.customModelDraft = ""
+	a.customModelOpen = false
+	a.customModelFocusPending = false
 	a.composePicker = composePickerNone
 	a.loadComposeOptions()
 }
@@ -1294,7 +1302,7 @@ func (a *client) renameConversation() {
 	if a.busy {
 		return
 	}
-	newTitle := strings.TrimSpace(a.runMenu.titleDraft)
+	newTitle := strings.TrimSpace(strings.Join(strings.Fields(a.runMenu.titleDraft), " "))
 	if newTitle == "" {
 		a.problem = "会话标题不能为空"
 		return
@@ -1356,9 +1364,10 @@ func (a *client) deleteConversation() {
 
 func (a *client) openQueuedEdit(id, text string) {
 	a.queuedEdit = queuedEditState{
-		open:  true,
-		id:    id,
-		draft: text,
+		open:         true,
+		id:           id,
+		draft:        text,
+		focusPending: true,
 	}
 }
 

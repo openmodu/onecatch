@@ -157,10 +157,17 @@ func (h *hostedTeam) SetJobSandbox(ctx context.Context, jobID, taskID, sandbox s
 	return h.app.SetTeamSandbox(ctx, strings.TrimSpace(jobID), strings.TrimSpace(taskID), strings.TrimSpace(sandbox))
 }
 
-func (h *hostedTeam) Session(_ context.Context, taskID string, offset int64) (worker.TeamSessionView, error) {
+func (h *hostedTeam) Session(ctx context.Context, taskID string, offset int64) (worker.TeamSessionView, error) {
 	session, records, next, err := h.app.TeamSession(strings.TrimSpace(taskID), offset)
 	if err != nil {
 		return worker.TeamSessionView{}, err
+	}
+	if session.Branch == "" && session.WorkspaceID != "" && offset == 0 {
+		gitCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		if snap, err := h.app.GitStatus(gitCtx, session.WorkspaceID); err == nil && snap.IsRepo {
+			session.Branch = strings.TrimSpace(snap.Branch)
+		}
+		cancel()
 	}
 	// Strip host-local filesystem path and raw prompt injection context.
 	session.Path = ""

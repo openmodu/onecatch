@@ -30,6 +30,9 @@ const (
 	teamPickerJobSandbox
 	teamPickerActions
 	teamPickerUnlockGate
+	teamPickerSessionStatus
+	teamPickerSessionActions
+	teamPickerSessionSandbox
 )
 
 type teamGateConfirm struct {
@@ -552,7 +555,12 @@ func (a *client) loadTeamSession(incremental bool) {
 				a.team.session.err = describeTeamError(err)
 				return true
 			}
+			prevBranch := a.team.session.session.Branch
+			prevID := a.team.session.session.ID
 			a.team.session.session = view.Session
+			if a.team.session.session.Branch == "" && prevBranch != "" && (prevID == "" || prevID == view.Session.ID) {
+				a.team.session.session.Branch = prevBranch
+			}
 			if incremental && offset > 0 {
 				a.team.session.records = append(a.team.session.records, view.Records...)
 			} else {
@@ -795,16 +803,24 @@ func (a *client) openTeamJobSandboxPicker(job domain.Job) {
 
 func (a *client) setTeamJobSandbox(job domain.Job, sandbox string) {
 	sandbox = strings.TrimSpace(sandbox)
+	nextPicker := teamPickerNone
+	if a.team.picker == teamPickerSessionSandbox {
+		// Collapse only the cascading permission flyout; keep the parent menu open.
+		nextPicker = teamPickerSessionActions
+	}
 	if sandbox == a.effectiveTeamJobSandbox(job) {
-		a.team.picker = teamPickerNone
+		a.team.picker = nextPicker
 		return
 	}
-	a.team.picker = teamPickerNone
+	a.team.picker = nextPicker
 	a.runTeamMutation("任务权限已切换为"+runSandboxLabel(sandbox), func(ctx context.Context, deviceID string) error {
 		return a.service.SetTeamJobSandbox(ctx, deviceID, job.ID, job.TaskID, sandbox)
 	}, func() {
 		if a.team.session.taskID == job.TaskID {
 			a.team.session.session.Sandbox = sandbox
+		}
+		if a.team.sandboxTargetJob.ID == job.ID {
+			a.team.sandboxTargetJob.Sandbox = sandbox
 		}
 	})
 }

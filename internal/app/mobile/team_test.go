@@ -148,8 +148,12 @@ func TestPhonePlanAModeSwitcherAndTeamViews(t *testing.T) {
 		t.Fatalf("expected direct session view, got %q", a.team.view)
 	}
 	w.Want("任务追加指令")
-	// Tapping the session header title opens the job overview / actions page.
-	w.Click("修复构建脚本")
+	// Tapping the session header title opens session details; ellipsis opens actions.
+	w.Click("会话详情")
+	w.Want("执行成员")
+	w.Click("关闭")
+	w.Click("会话操作")
+	w.Click("查看任务概览")
 	w.Want("查看执行日志")
 	w.Click("返回")
 	w.Want("幕僚长巡检")
@@ -221,8 +225,14 @@ func TestMobileTeamSessionLogUsesNativeConversationRendering(t *testing.T) {
 			JobID:       "j1",
 			Title:       "核查 keel GitHub Releases 与 Tags",
 			WorkspaceID: "p1",
+			Branch:      "feat/team-align",
 			Harness:     "codex",
+			Model:       "gpt-5.4",
+			Sandbox:     "workspace-write",
+			Policy:      "team_worker",
+			Attempt:     2,
 			Status:      "running",
+			Usage:       agentrun.Usage{InputTokens: 4200, CachedInputTokens: 3150, OutputTokens: 600},
 		},
 		records: []teamrun.Record{
 			{Turn: 1, Owner: true, Event: agentrun.Event{Kind: agentrun.KindMessage, Text: "只读核查 keel 仓库的 GitHub Releases 和远端 Git Tags。", At: now}},
@@ -235,10 +245,36 @@ func TestMobileTeamSessionLogUsesNativeConversationRendering(t *testing.T) {
 	a.syncTeamSessionMessages(false)
 
 	w := windowtest.New(t, window.Options{Width: 390, Height: 820, Content: el.Root(a)})
-	w.Want("核查 keel GitHub Releases 与 Tags")
+	w.Want("会话详情")
 	w.Want("只读核查 keel 仓库的 GitHub Releases 和远端 Git Tags。")
 	w.Want("我会通过 GitHub API 和 git 只读核查 keel 仓库的 Releases 与 Tags。")
 	w.Want("任务追加指令")
+	// All phone header glass controls align at 44dp, and title/ellipsis split details vs actions.
+	for _, label := range []string{"返回", "会话详情", "会话操作"} {
+		if b := w.Find(label); b.Height != 44 {
+			t.Fatalf("phone team session %s height = %d, want 44", label, b.Height)
+		}
+	}
+	w.Click("会话详情")
+	w.Want("核查 keel GitHub Releases 与 Tags")
+	w.Want("feat/team-align")
+	w.Want("累计 Token")
+	w.Want("gpt-5.4")
+	w.Click("关闭")
+	w.Click("会话操作")
+	w.Want("查看任务概览")
+	w.Want("取消任务")
+	w.Want("刷新对话")
+	w.WantNot("下拉关闭")
+	w.Click("关闭菜单")
+	// iPad header glass controls also align at 44dp including token status chip.
+	w.Resize(1200, 800)
+	for _, label := range []string{"收起会话列表", "返回", "会话详情", "查看会话状态", "会话操作"} {
+		if b := w.Find(label); b.Height != 44 {
+			t.Fatalf("iPad team session %s height = %d, want 44", label, b.Height)
+		}
+	}
+	w.Resize(390, 820)
 	// Internal protocol UUID and raw JSON tool payload must never be dumped as cards.
 	w.WantNot("c7209a51-bbd7-45d9-841e-79e07f620702")
 	w.WantNot(`Tool {"command":`)

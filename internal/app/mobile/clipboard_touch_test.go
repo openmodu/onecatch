@@ -21,6 +21,7 @@ import (
 	"github.com/openmodu/onecatch/internal/service/mobile"
 	"github.com/openmodu/onecatch/internal/service/worker"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
+	domain "github.com/openmodu/onecatch/internal/domain/team"
 )
 
 func TestAndroidReplyDockLongPressPasteAcrossKeyboardAndExpansion(t *testing.T) {
@@ -258,5 +259,272 @@ func TestAndroidConversationMessageLongPressCopyWithRetainFrames(t *testing.T) {
 	_, data, copied = router.WriteClipboard()
 	if !copied || string(data) != "助手回复 Markdown 复制测试" {
 		t.Fatalf("markdown corner-tap Copy wrote %q (copied=%v), want full markdown text", string(data), copied)
+	}
+}
+
+func TestRenameAlertCaretAndLongPressScrubAcrossKeyboard(t *testing.T) {
+	locale.Apply(locale.Chinese())
+	a := &client{
+		page:   conversation,
+		device: worker.Info{ID: "mac", Name: "MacBook Pro"},
+		run: mobile.RunView{
+			ID: "r1", ConversationID: "c1", WorkspaceID: "p1",
+			Title: "修复切换项目后对话丢失的问题", Status: "succeeded", Runtime: "codex",
+		},
+	}
+	a.scroll = kit.MessageScroller(nil, 92, a.row)
+	a.setMessages()
+	a.openRunMenu(a.run, true)
+	a.runMenu.mode = runMenuRename
+	a.runMenu.titleDraft = a.run.Title
+	a.runMenu.renameFocusPending = true
+
+	root := el.Root(a)
+	root.RetainFrames()
+	var router input.Router
+	var ops op.Ops
+	now := time.Unix(5000, 0)
+	frame := func(h int) input.TextInputState {
+		ops.Reset()
+		gtx := layout.Context{
+			Ops:         &ops,
+			Source:      router.Source(),
+			Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+			Constraints: layout.Exact(image.Pt(390, h)),
+			Now:         now,
+		}
+		root.Layout(gtx)
+		router.Frame(&ops)
+		return router.TextInputState()
+	}
+
+	frame(812)
+	frame(812)
+	if a.runMenu.renameFocusPending {
+		t.Fatal("rename input did not acquire focus and place caret")
+	}
+	pos, ok := findSemanticTextboxCenter(&router, "会话标题")
+	if !ok {
+		t.Fatal("rename textbox not found")
+	}
+
+	// Hold finger on rename input while Android opens the soft keyboard (812 -> 460):
+	// input must stay stationary so long-press and caret scrubbing never cancel.
+	router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Touch, PointerID: 1, Position: pos})
+	for _, h := range []int{812, 720, 600, 520, 460, 460} {
+		now = now.Add(40 * time.Millisecond)
+		if st := frame(h); st == input.TextInputClose {
+			t.Fatalf("keyboard closed during hold at height %d", h)
+		}
+		if p, ok := findSemanticTextboxCenter(&router, "会话标题"); !ok || p != pos {
+			t.Fatalf("rename input moved under finger at height %d: %v -> %v", h, pos, p)
+		}
+	}
+	now = now.Add(300 * time.Millisecond)
+	frame(460)
+	if !root.HasTouchOverlay() {
+		t.Fatal("long-press on rename input did not activate caret magnifier overlay")
+	}
+
+	// Scrub caret horizontally to the left while holding.
+	dragPos := f32.Pt(pos.X-64, pos.Y)
+	router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Touch, PointerID: 1, Position: dragPos})
+	now = now.Add(32 * time.Millisecond)
+	frame(460)
+	if !root.HasTouchOverlay() {
+		t.Fatal("caret magnifier overlay disappeared during horizontal scrub")
+	}
+	router.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Touch, PointerID: 1, Position: dragPos})
+	frame(460)
+
+	// Stationary long-press + release opens selection/clipboard pill (全选 / 粘贴).
+	router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Touch, PointerID: 2, Position: pos})
+	frame(460)
+	now = now.Add(520 * time.Millisecond)
+	frame(460)
+	router.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Touch, PointerID: 2, Position: pos})
+	frame(460)
+	frame(460)
+	if _, ok := findSemanticTextboxCenter(&router, "全选"); !ok {
+		t.Fatal("expected 全选 pill after stationary long-press on rename input")
+	}
+	if _, ok := findSemanticTextboxCenter(&router, "粘贴"); !ok {
+		t.Fatal("expected 粘贴 pill after stationary long-press on rename input")
+	}
+}
+
+// TestAllMobileInputsLongPressAndCaretScrub enforces AGENTS.md's team rule:
+// every mobile/tablet input must support focus, visible caret (including empty
+// placeholder), long-press paste/select-all, and horizontal caret scrubbing.
+func TestAllMobileInputsLongPressAndCaretScrub(t *testing.T) {
+	locale.Apply(locale.Chinese())
+	type tc struct {
+		name  string
+		label string
+		w, h  int
+		setup func() *client
+	}
+	cases := []tc{
+		{
+			name:  "phone-compose-empty",
+			label: "任务内容",
+			w:     390, h: 812,
+			setup: func() *client {
+				return &client{
+					page: compose, device: worker.Info{ID: "mac", Name: "Mac"},
+					project: "p1", harness: "codex",
+					host: mobile.HostSnapshot{Projects: []worker.WorkspaceMapping{{ID: "p1", Name: "OneCatch"}}},
+				}
+			},
+		},
+		{
+			name:  "phone-compose-text",
+			label: "任务内容",
+			w:     390, h: 812,
+			setup: func() *client {
+				return &client{
+					page: compose, device: worker.Info{ID: "mac", Name: "Mac"},
+					project: "p1", harness: "codex", draft: "检查新建任务光标与滑动定位",
+					host: mobile.HostSnapshot{Projects: []worker.WorkspaceMapping{{ID: "p1", Name: "OneCatch"}}},
+				}
+			},
+		},
+		{
+			name:  "ipad-compose-text",
+			label: "任务内容",
+			w:     1200, h: 800,
+			setup: func() *client {
+				return &client{
+					page: compose, device: worker.Info{ID: "mac", Name: "Mac"},
+					project: "p1", harness: "codex", draft: "iPad 新建任务光标测试",
+					host: mobile.HostSnapshot{Projects: []worker.WorkspaceMapping{{ID: "p1", Name: "OneCatch"}}},
+				}
+			},
+		},
+		{
+			name:  "custom-model",
+			label: "自定义模型",
+			w:     390, h: 812,
+			setup: func() *client {
+				a := &client{
+					page: compose, device: worker.Info{ID: "mac", Name: "Mac"},
+					project: "p1", harness: "codex",
+					composePicker: composePickerRuntime, customModelOpen: true, customModelDraft: "gpt-5.4",
+					host: mobile.HostSnapshot{Projects: []worker.WorkspaceMapping{{ID: "p1", Name: "OneCatch"}}},
+				}
+				return a
+			},
+		},
+		{
+			name:  "queued-edit",
+			label: "待发送消息内容",
+			w:     390, h: 812,
+			setup: func() *client {
+				a := &client{
+					page: conversation, device: worker.Info{ID: "mac", Name: "Mac"},
+					run: mobile.RunView{ID: "r1", Status: "running", Runtime: "codex", Prompt: "hi"},
+				}
+				a.scroll = kit.MessageScroller(nil, 92, a.row)
+				a.setMessages()
+				a.openQueuedEdit("q1", "追加测试消息")
+				return a
+			},
+		},
+		{
+			name:  "pair-address",
+			label: "电脑地址",
+			w:     390, h: 812,
+			setup: func() *client {
+				return &client{page: pairing, address: "192.168.1.10:9232"}
+			},
+		},
+		{
+			name:  "team-decision-reply",
+			label: "自定义回复 d1",
+			w:     390, h: 812,
+			setup: func() *client {
+				a := &client{
+					page: inbox, mode: "team",
+					device: worker.Info{ID: "mac", Name: "Mac"},
+					team: mobileTeamState{
+						view: "pending", loaded: true,
+						snapshot: worker.TeamSnapshot{
+							PendingCount: 1,
+							State: domain.State{
+								Decisions: []domain.Decision{{ID: "d1", Question: "是否继续？", Options: []string{"继续"}}},
+							},
+						},
+					},
+				}
+				ptr := a.teamDraftPtr(&a.team.decisionDrafts, "d1")
+				*ptr = "自定义答复文本"
+				return a
+			},
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			a := c.setup()
+			root := el.Root(a)
+			root.RetainFrames()
+			var router input.Router
+			var ops op.Ops
+			now := time.Unix(6000, 0)
+			frame := func() {
+				ops.Reset()
+				root.Layout(layout.Context{
+					Ops:         &ops,
+					Source:      router.Source(),
+					Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+					Constraints: layout.Exact(image.Pt(c.w, c.h)),
+					Now:         now,
+				})
+				router.Frame(&ops)
+			}
+			frame()
+			frame()
+			pos, ok := findSemanticTextboxCenter(&router, c.label)
+			if !ok {
+				t.Fatalf("missing textbox %q", c.label)
+			}
+			// 1. Tap to focus.
+			router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Touch, PointerID: 1, Position: pos})
+			frame()
+			router.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Touch, PointerID: 1, Position: pos})
+			frame()
+			if st := router.TextInputState(); st != input.TextInputOpen {
+				t.Fatalf("tap did not focus/open IME: state=%v", st)
+			}
+			// 2. Stationary long-press -> magnifier active, release -> 粘贴 pill visible.
+			router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Touch, PointerID: 2, Position: pos})
+			frame()
+			now = now.Add(520 * time.Millisecond)
+			frame()
+			if !root.HasTouchOverlay() {
+				t.Fatalf("long-press on %q did not activate touch magnifier", c.label)
+			}
+			// 3. Drag horizontally while holding -> caret scrub stays active.
+			dragPos := f32.Pt(pos.X-36, pos.Y)
+			router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Touch, PointerID: 2, Position: dragPos})
+			now = now.Add(32 * time.Millisecond)
+			frame()
+			if !root.HasTouchOverlay() {
+				t.Fatalf("caret magnifier disappeared while scrubbing %q", c.label)
+			}
+			router.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Touch, PointerID: 2, Position: dragPos})
+			frame()
+			// 4. Stationary long-press + release -> 粘贴 pill appears.
+			router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Touch, PointerID: 3, Position: pos})
+			frame()
+			now = now.Add(520 * time.Millisecond)
+			frame()
+			router.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Touch, PointerID: 3, Position: pos})
+			frame()
+			frame()
+			if _, ok := findSemanticTextboxCenter(&router, "粘贴"); !ok {
+				t.Fatalf("missing 粘贴 pill after long-pressing %q", c.label)
+			}
+		})
 	}
 }
