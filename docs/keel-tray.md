@@ -16,9 +16,11 @@ Keel v0.2.3 的托盘菜单提供显示、隐藏、新建任务、最近活跃�
 
 点击红色关闭按钮后，托盘仍在运行。此时点击 Dock 图标会向现有进程发送 AppKit 重开事件，不能依赖第二次启动的单实例通知。Keel v0.6.10 在包初始化时注册 `GioAppDelegate`，在进入主循环时将实例设置为应用代理。OneCatch 在两者之间添加 `applicationShouldHandleReopen:hasVisibleWindows:`，保留原有启动和 URL 回调。升级 Keel 时需复核该类名、注册时机以及上游是否已经实现此方法。
 
-回调通过 `trayAction` 将 `showMainWindow` 排到 UI 队列。主窗口已关闭时复用原界面根节点重新创建窗口，仍存在时将它前置。退出后排队的事件会被忽略。
+原生回调启动一个 goroutine 调用 `trayAction`，让 AppKit 可以立即返回。`trayAction` 通过 `core.Update` 将 `showMainWindow` 排到 UI 队列。主窗口已关闭时复用原界面根节点重新创建窗口，仍存在时将它前置。退出后排队的事件会被忽略。
 
-macOS 专用测试 `TestTrayDockReopen` 用独立代理子类验证原生消息分发、排队和退出保护。实际客户端验收还需在 Mac 上打开有草稿的会话，关闭主窗口，点击 Dock 图标，确认只恢复一个窗口且草稿仍在。再检查托盘隐藏后重开、已有窗口时连续点击 Dock、托盘退出后进程结束。
+2026-12-30，macOS 两份无响应报告的开始时间都紧随 OneCatch 切到前台。报告只显示主线程等待。用独立数据目录启动原生测试窗口，在 AppKit 主队列向实际代理发送 `applicationShouldHandleReopen:hasVisibleWindows:`，修复前首次发送即超时。Go 栈显示，Keel v0.6.22 的 `core.Update` 会同步进入 `loop.InvalidateAll`，持队列锁唤醒 Gio。主线程内联派发事件，等待窗口线程接收，窗口线程却在 `loop.Pending` 等同一把锁。因此连入队操作也要移出 AppKit 回调，窗口状态仍只在帧锁下读写。
+
+修复后同一探针连续 12 次收到返回。该验证覆盖 Dock 重开回调，未证明所有 Command + Tab 切换都会触发这一回调。macOS 专用测试 `TestTrayDockReopen` 用独立代理子类和阻塞队列验证原生回调可以先返回，同时检查可见窗口的默认处理和退出保护。实际客户端验收还需在 Mac 上打开有草稿的会话，关闭主窗口，点击 Dock 图标，确认只恢复一个窗口且草稿仍在。再检查托盘隐藏后重开、已有窗口时连续点击 Dock、托盘退出后进程结束。
 
 ## 原生接口边界
 

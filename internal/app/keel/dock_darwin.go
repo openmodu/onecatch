@@ -26,8 +26,10 @@ func addDockReopen(delegate objc.Class, show func()) bool {
 	}
 	sel := objc.RegisterName("applicationShouldHandleReopen:hasVisibleWindows:")
 	return delegate.AddMethod(sel, objc.NewIMP(func(_ objc.ID, _ objc.SEL, _ objc.ID, visible uintptr) uintptr {
-		// Enqueue only. AppKit owns the main thread during this callback.
-		show()
+		// core.Update also invalidates Gio windows. On the AppKit thread
+		// that can deliver events inline while Keel holds its queue lock.
+		// Only post from a goroutine; trayAction keeps UI work on the queue.
+		go show()
 		// Preserve normal AppKit ordering for visible windows. When closed,
 		// the queued action recreates the native window itself.
 		return visible & 1
