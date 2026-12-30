@@ -96,7 +96,7 @@ func TestTeamHomeControlsFitNarrowWindow(t *testing.T) {
 	}
 }
 
-func TestTeamChannelRendersInlineDecisionCardAndSettingsTabs(t *testing.T) {
+func TestTeamChannelDecisionDisclosureAndSettingsTabs(t *testing.T) {
 	applyPalette(false)
 	a := teamTestApp(t)
 	a.ui.Preferences.Mode = "team"
@@ -115,6 +115,7 @@ func TestTeamChannelRendersInlineDecisionCardAndSettingsTabs(t *testing.T) {
 			Recommendation: "A：保留一个版本",
 		}},
 		Feed: []domain.FeedItem{
+			{ID: "d1", Kind: "decision", DecisionID: "decision_1"},
 			{ID: "f1", Kind: "owner", From: "owner", Text: "帮我检查一下发布前事项", Read: true, At: time.Now()},
 			{ID: "f2", Kind: "brain", From: "团队助手", Text: "已开始整理发布清单。", Actions: []string{"已创建目标：发布检查"}, At: time.Now()},
 			{ID: "f3", Kind: "result", From: "审查员", Text: "已完成：并发回归检查", Channels: []string{"release-quality"}, Brief: &domain.BriefTag{Tag: "flag", Reason: "risk", Why: "发现一处锁竞争", Agent: "reviewer"}, At: time.Now()},
@@ -125,11 +126,25 @@ func TestTeamChannelRendersInlineDecisionCardAndSettingsTabs(t *testing.T) {
 	}
 
 	router, frame, click := alignmentRouter(el.Root(a), 1100, 850, 1)
+	reminder, ok := alignmentButton(router.AppendSemantics(nil), "1 项待你决定")
+	if !ok {
+		t.Fatal("missing channel decision reminder")
+	}
+	if _, ok := alignmentButton(router.AppendSemantics(nil), "A：保留一个版本"); ok {
+		t.Fatal("collapsed reminder exposed a decision action")
+	}
+	click(reminder.Bounds)
+	frame()
 	if _, ok := alignmentButton(router.AppendSemantics(nil), "A：保留一个版本"); !ok {
 		t.Fatal("inline one-tap decision option missing from team channel")
 	}
 	if _, ok := findReviewNode(router.AppendSemantics(nil), "同时临时解锁本次硬门控（合并/推送/发布）"); !ok {
 		t.Fatal("gate override toggle missing on decision card")
+	}
+	click(reminder.Bounds)
+	frame()
+	if _, ok := alignmentButton(router.AppendSemantics(nil), "A：保留一个版本"); ok {
+		t.Fatal("decision card still visible after collapsing")
 	}
 	if _, ok := alignmentButton(router.AppendSemantics(nil), "简报 (2)"); !ok {
 		t.Fatal("briefing sidebar item with unread count missing")
@@ -267,6 +282,11 @@ func TestRenderTeamPreview(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	a.team.pendingExpanded = true
+	if err := window.Screenshot(el.Root(a), 480, 740, filepath.Join(dir, "team-requests-480.png")); err != nil {
+		t.Fatal(err)
+	}
+	a.team.pendingExpanded = false
 	a.team.livePerms = nil
 	a.team.snapshot.Decisions = nil
 	a.team.snapshot.Jobs[0].RunID = "run1"
@@ -363,13 +383,17 @@ func TestTeamSidebarJobNavigationPreservesDrafts(t *testing.T) {
 	}
 	choose("排队")
 	choose("检查测试")
-	if a.team.view != "job" || a.team.detail == nil || a.team.detail.taskID != "ts_a" || a.team.jobID != "a" || a.team.threads["ts_a"] == nil {
+	if a.team.view != "channel" || a.team.detail == nil || a.team.detail.taskID != "ts_a" || a.team.jobID != "a" || a.team.threads["ts_a"] == nil {
 		t.Fatal("job did not open conversation directly")
 	}
 	a.team.threads["ts_a"].draft = "追问 A"
 	choose("核对文档")
 	if a.team.detail == nil || a.team.detail.taskID != "ts_b" || a.team.threads["ts_b"] == nil || a.team.threads["ts_b"].draft != "" {
 		t.Fatal("follow-up leaked between runs")
+	}
+	choose("返回上一页")
+	if a.team.detail != nil || a.team.view != "channel" {
+		t.Fatal("return from sidebar task should go directly to the channel")
 	}
 	choose("是否继续？")
 	if a.team.view != "pending" {
@@ -381,6 +405,53 @@ func TestTeamSidebarJobNavigationPreservesDrafts(t *testing.T) {
 	choose("返回主会话")
 	if a.team.view != "channel" || a.prompt != "工作台草稿" || a.team.chatDraft != "频道草稿" || a.team.threads["ts_a"].draft != "追问 A" {
 		t.Fatal("drafts changed across navigation")
+	}
+}
+
+func TestTeamJobWithoutSessionGoesBackToFilteredList(t *testing.T) {
+	a := teamTestApp(t)
+	a.ui.Preferences.Mode = "team"
+	a.team.loading = true
+	a.team.view, a.team.filter = "tasks", "active"
+	job := domain.Job{ID: "queued", Title: "等待派发", Status: "queued", Enabled: true}
+	a.team.snapshot.Jobs = []domain.Job{job}
+	a.openTeamJob(job)
+	if a.team.view != "job" || a.team.jobID != job.ID || a.team.detail != nil {
+		t.Fatal("job without a conversation needs a stand-alone overview")
+	}
+	a.backFromTeamJob()
+	if a.team.view != "tasks" || a.team.filter != "active" || a.team.detail != nil {
+		t.Fatal("lost original list or filter on return")
+	}
+}
+
+func TestTeamJobManagementDisclosure(t *testing.T) {
+	applyPalette(false)
+	a := teamTestApp(t)
+	a.ui.Preferences.Mode = "team"
+	a.team.view = "tasks"
+	a.team.snapshot.Jobs = []domain.Job{{ID: "daily", Title: "每日检查", Status: "completed", Enabled: true, IntervalMinutes: 1440, TaskID: "ts_a"}}
+	router, frame, click := alignmentRouter(el.Root(a), 480, 740, 1)
+	check := func(expanded bool) {
+		t.Helper()
+		for _, name := range []string{"编辑目标", "再运行一次", "停用", "移除目标"} {
+			if _, ok := alignmentButton(router.AppendSemantics(nil), name); ok != expanded {
+				t.Fatalf("%s visible=%v with expanded=%v", name, ok, expanded)
+			}
+		}
+	}
+	check(false)
+	for _, name := range []string{"更多", "收起"} {
+		if _, ok := alignmentButton(router.AppendSemantics(nil), "查看对话"); !ok {
+			t.Fatal("missing primary conversation action")
+		}
+		toggle, ok := alignmentButton(router.AppendSemantics(nil), name)
+		if !ok {
+			t.Fatalf("missing %s", name)
+		}
+		click(toggle.Bounds)
+		frame()
+		check(name == "更多")
 	}
 }
 
@@ -422,7 +493,8 @@ func TestTeamFullConversationWithoutWorkbenchCache(t *testing.T) {
 	applyPalette(false)
 	a := teamTestApp(t)
 	a.ui.Preferences.Mode = "team"
-	a.team.view = "job"
+	a.team.view = "tasks"
+	a.team.filter = "completed"
 	a.taskID, a.prompt = "workbench", "工作台草稿"
 	a.workflow.SetValue("parallel_review")
 	transcript := a.transcript
@@ -473,7 +545,7 @@ func TestTeamFullConversationWithoutWorkbenchCache(t *testing.T) {
 	}
 	click(back.Bounds)
 	frame()
-	if !c.closed || a.team.detail != nil || a.team.view != "job" || a.taskID != "workbench" || a.prompt != "工作台草稿" || a.workflow.Value() != "parallel_review" || a.transcript != transcript {
+	if !c.closed || a.team.detail != nil || a.team.view != "tasks" || a.team.filter != "completed" || a.taskID != "workbench" || a.prompt != "工作台草稿" || a.workflow.Value() != "parallel_review" || a.transcript != transcript {
 		t.Fatal("team conversation changed workbench or failed to close")
 	}
 }

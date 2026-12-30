@@ -136,9 +136,24 @@ func TestRenderLongInputAndUserMessage(t *testing.T) {
 }
 
 func TestLongUserMessageDisclosureInConversationScroller(t *testing.T) {
+	testLongUserMessageScroller(t, false)
+}
+
+func TestTeamLongUserMessageDisclosureInConversationScroller(t *testing.T) {
+	testLongUserMessageScroller(t, true)
+}
+
+func testLongUserMessageScroller(t *testing.T, team bool) {
+	t.Helper()
 	applyPalette(false)
 	a := conversationFixture(t)
+	if team {
+		a.taskID = "ts_preview"
+	}
 	source := strings.Repeat("正文中文：对话列表需要根据展开和收起更新高度。\n\n", 24)
+	if team {
+		source = strings.Repeat("请检查 **发布记录** 和 `GitHub` 远端标签。\n", 28)
+	}
 	e := &entry{key: "long-user-scroller", user: true, text: source}
 	a.transcript = newTranscript()
 	a.transcript.items[e.key] = e
@@ -166,7 +181,7 @@ func TestLongUserMessageDisclosureInConversationScroller(t *testing.T) {
 	click(less)
 	settle()
 	more, ok = findSkillControl(router.AppendSemantics(nil), "显示更多")
-	if !ok || !a.docs[e.key].IsClamped() {
+	if !ok || !a.conversation.views[e.key].overflow || (!team && !a.docs[e.key].IsClamped()) {
 		t.Fatal("collapsed list did not restore preview")
 	}
 	if more.Min.Y < 0 || more.Max.Y > 700 {

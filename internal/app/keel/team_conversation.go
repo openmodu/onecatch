@@ -2,6 +2,7 @@ package keeldesktop
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/dyike/keel/ui/core"
@@ -13,20 +14,56 @@ import (
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
 
+// Open the transcript over the current page. A job without a session is
+// the only case that needs a stand-alone overview.
 func (a *app) openTeamJob(j team.Job) {
-	a.team.jobID = j.ID
+	s := &a.team
 	target := j.TaskID
 	if target == "" {
 		target = j.RunID
 	}
-	a.selectTeamPage("job")
 	if target != "" {
 		a.openTeamTask(target)
+		return
 	}
+	if s.view != "job" {
+		s.jobOrigin = s.view
+	}
+	s.jobID = j.ID
+	a.selectTeamPage("job")
+}
+
+func (a *app) backFromTeamJob() {
+	s := &a.team
+	a.closeTeamTask()
+	if s.view == "job" {
+		s.view, s.jobOrigin = s.jobOrigin, ""
+		if s.view == "" {
+			s.view = "channel"
+		}
+	}
+}
+
+func (s *teamState) conversationJob() *team.Job {
+	if s.detail == nil || s.detail.taskID == "" {
+		return nil
+	}
+	for i := range s.snapshot.Jobs {
+		j := &s.snapshot.Jobs[i]
+		if j.TaskID == s.detail.taskID || j.RunID == s.detail.taskID {
+			return j
+		}
+	}
+	return nil
 }
 
 // The renderer gets its own documents and scroller, with no workbench subscriptions.
 func (a *app) openTeamTask(id string) {
+	a.ui.SidebarPeek = false
+	a.ui.SidebarPeekBlocked = true
+	if a.team.detail != nil && a.team.detail.taskID == id {
+		return
+	}
 	a.closeTeamTask()
 	if a.team.threads == nil {
 		a.team.threads = map[string]*teamThread{}
@@ -35,13 +72,17 @@ func (a *app) openTeamTask(id string) {
 		a.team.threads[id] = &teamThread{}
 	}
 	c := newConversation(a.ctx, a.backend)
+	c.taskID, c.loading = id, true
 	a.team.detail = c
+	if j := a.team.conversationJob(); j != nil {
+		a.team.jobID = j.ID
+	}
 	c.team.snapshot.Members = a.team.snapshot.Members
+	c.ui.Preferences.ChatFontSize = a.ui.Preferences.ChatFontSize
 	c.postUpdate = a.postUpdate
 	c.openURL = a.openURL
 	c.workspaces = a.workspaces
 	c.settings = a.settings
-	c.taskID, c.loading = id, true
 	a.team.log = teamLog{}
 	if teamrun.IsSession(id) {
 		c.runID = id
@@ -70,7 +111,15 @@ func (a *app) openTeamTask(id string) {
 }
 
 func (a *app) closeTeamTask() {
+	a.team.overviewOpen = false
 	if c := a.team.detail; c != nil {
+		if !c.loading && a.team.log.status != "ready" && a.team.history.runID == c.runID && teamrun.IsSession(c.runID) {
+			// Carry the latest queue into the overview even if an earlier
+			// history read is still in flight.
+			a.team.history.version++
+			a.team.history.reading = false
+			a.team.history.waiting = a.team.log.waiting
+		}
 		a.team.detail = nil
 		c.closed = true
 		c.cancel()
@@ -78,47 +127,81 @@ func (a *app) closeTeamTask() {
 	}
 }
 
-func (a *app) teamConversationHeader(cx *el.Context, avatar, title, status string, metaParts []string) el.Element {
-	titleRow := el.Div().Row().WFull().Items(el.Center).Gap(10)
-	if avatar != "" {
-		titleRow.Child(uiassets.TeamAvatar(cx, avatar, 30))
-	}
-	titleRow.Child(
-		el.Text(title).TextSize(15.5).Medium().MaxLines(1).Grow().W(el.Dp(0)),
-	)
-	if status != "" {
-		job := team.Job{Status: status}
-		titleRow.Child(teamStatusPill(teamStatus(job), teamStatusTone(job)))
-	}
-	if a.team.jobID != "" {
-		titleRow.Child(teamActionBtn("任务概览", a.closeTeamTask, false).Render(cx))
-	}
-	inner := el.Div().WFull().MaxW(el.Dp(860)).Gap(4).Child(titleRow)
-	if len(metaParts) > 0 {
-		inner.Child(el.Text(strings.Join(metaParts, " · ")).TextSize(12).TextColor(theme.Muted).MaxLines(1))
-	}
-	return el.Div().NoShrink().WFull().Items(el.Center).Px(24).Pt(14).Child(
-		inner,
-		el.Div().WFull().MaxW(el.Dp(860)).H(el.Dp(1)).Mt(12).Bg(seamColor),
-	)
-}
+func (a *app) teamSession() bool { return teamrun.IsSession(a.taskID) }
 
-func (a *app) teamMemberNameForTask(taskID string) string {
-	for _, j := range a.team.snapshot.Jobs {
-		if j.TaskID != taskID && j.RunID != taskID {
-			continue
-		}
-		for _, m := range a.team.snapshot.Members {
-			if m.ID == j.MemberID && m.Name != "" {
-				return m.Name
+func (a *app) teamConversationInfo(fallback string) (title, member, status, metadata string) {
+	c, log := a.team.detail, &a.team.log
+	title, member = fallback, "团队助手"
+	if j := a.team.conversationJob(); j != nil {
+		title = j.Title
+		member = a.teamJobMember(*j)
+	}
+	var meta []string
+	if teamrun.IsSession(c.taskID) && log.title != "" {
+		title, status = log.title, log.status
+		meta = append(meta, member)
+		for _, v := range []string{log.harness, log.model, a.teamWorkspaceName(log.workspaceID)} {
+			if v != "" {
+				meta = append(meta, v)
 			}
 		}
-		if j.Kind == "briefing" {
-			return "幕僚长"
+		switch log.sandbox {
+		case "read-only":
+			meta = append(meta, "只读")
+		case "workspace-write":
+			meta = append(meta, "工作区读写")
+		case "danger-full-access":
+			meta = append(meta, "完全访问")
 		}
-		return "协调员"
+	} else if c.task != nil {
+		title = c.task.Title
+		meta = append(meta, "只读存档")
+		if c.workspaceID != "" {
+			meta = append(meta, a.teamWorkspaceName(c.workspaceID))
+		}
 	}
-	return "团队助手"
+	return title, member, status, strings.Join(meta, " · ")
+}
+
+// Keep the caption on the native title-bar centerline, including when the
+// sidebar is collapsed. The overview also shows the unabridged metadata.
+func (a *app) teamConversationHeader(cx *el.Context, title string) el.Element {
+	title, member, status, meta := a.teamConversationInfo(title)
+	width := a.teamContentWidth(cx)
+	row := el.Div().Row().Items(el.Center).Gap(10)
+	if width >= 540 {
+		row.Child(uiassets.TeamAvatar(cx, member, 26))
+	}
+	row.Child(el.Text(title).TextSize(14).Medium().MaxLines(1))
+	if status != "" {
+		job := team.Job{Status: status}
+		fg := theme.PrimaryText
+		if teamNeedsAttention(job) {
+			fg = accessWarningColor()
+		}
+		row.Child(el.Div().Row().NoShrink().Items(el.Center).Gap(5).Child(
+			teamDot(fg), el.Text(teamStatus(job)).TextSize(12).Medium().TextColor(fg).MaxLines(1)))
+	}
+	if width >= 760 && meta != "" {
+		row.Child(el.Div().W(el.Dp(1)).H(el.Dp(12)).Bg(seamColor),
+			el.Text(meta).TextSize(12).TextColor(theme.Muted).MaxLines(1))
+	}
+	return row
+}
+
+func (a *app) teamJobMember(j team.Job) string {
+	for _, m := range a.team.snapshot.Members {
+		if j.MemberID != "" && m.ID == j.MemberID && m.Name != "" {
+			return m.Name
+		}
+	}
+	if j.Kind == "briefing" {
+		return "幕僚长"
+	}
+	if j.MemberID != "" {
+		return j.MemberID
+	}
+	return "协调员"
 }
 
 func teamDesktopAlertBanner(cx *el.Context, iconName, text string) el.Element {
@@ -161,23 +244,7 @@ func (a *app) teamConversation(cx *el.Context) el.Element {
 		if log.title == "" {
 			return root
 		}
-		memberName := a.teamMemberNameForTask(c.taskID)
-		meta := []string{memberName}
-		if log.workspaceID != "" {
-			meta = append(meta, a.teamWorkspaceName(log.workspaceID))
-		}
-		if log.harness != "" {
-			meta = append(meta, log.harness)
-		}
-		if log.model != "" {
-			meta = append(meta, log.model)
-		}
-		if log.sandbox == "read-only" {
-			meta = append(meta, "只读")
-		} else if log.sandbox == "workspace-write" {
-			meta = append(meta, "工作区读写")
-		}
-		root.Child(a.teamConversationHeader(cx, memberName, log.title, log.status, meta), c.errorBanner(cx), c.conversationScroll(cx))
+		root.Child(c.errorBanner(cx), c.conversationScroll(cx))
 		if _, items := c.activeRunSteps(); len(items) > 0 {
 			root.Child(el.Div().WFull().Center().Px(24).Pt(6).Child(el.Div().WFull().MaxW(el.Dp(860)).Child(c.liveStepsDock(cx))))
 		}
@@ -190,14 +257,7 @@ func (a *app) teamConversation(cx *el.Context) el.Element {
 		if log.status == "ready" {
 			return root
 		}
-		return root.Child(a.teamFollowUp(cx, c.runID))
-	}
-	if c.task != nil {
-		var meta []string
-		if c.workspaceID != "" {
-			meta = append(meta, a.teamWorkspaceName(c.workspaceID))
-		}
-		root.Child(a.teamConversationHeader(cx, "团队助手", c.task.Title, "", meta))
+		return root.Child(a.teamFollowUp(cx, c.runID, log.waiting))
 	}
 	if c.errorText != "" {
 		root.Child(c.errorBanner(cx))
@@ -216,10 +276,11 @@ func (a *app) teamConversation(cx *el.Context) el.Element {
 }
 
 type teamLog struct {
-	offset, seq                                   int64
-	title, status, summary, err                   string
-	workspaceID, harness, model, sandbox          string
-	reading                                       bool
+	offset, seq                          int64
+	title, status, summary, err          string
+	workspaceID, harness, model, sandbox string
+	reading, refreshPending              bool
+	waiting                              []teamrun.Turn
 }
 
 // Consume only complete, newly appended events. The daemon may own the agent.
@@ -238,12 +299,25 @@ func (a *app) pollTeamConversation() {
 			}
 			l := &a.team.log
 			l.reading = false
+			if l.refreshPending {
+				// A send completed during this read. Discard the stale snapshot
+				// and re-read from the same offset, including all unread records.
+				l.refreshPending = false
+				a.pollTeamConversation()
+				return false
+			}
 			changed := c.loading
 			c.loading = false
 			if err != nil {
 				changed = changed || l.err != err.Error()
 				l.err = err.Error()
 				return changed
+			}
+			// Enqueueing a follow-up changes the session before it writes any records.
+			waiting := session.WaitingTurns()
+			if !reflect.DeepEqual(l.waiting, waiting) {
+				l.waiting = waiting
+				changed = true
 			}
 			changed = changed || l.err != "" || session.Status != l.status || l.summary != session.Summary || l.workspaceID != session.WorkspaceID || l.harness != session.Harness || l.model != session.Model
 			l.err, l.title, l.status, l.summary, l.offset = "", session.Title, session.Status, session.Summary, next

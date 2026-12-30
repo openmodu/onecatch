@@ -52,12 +52,12 @@ type Turn struct {
 }
 
 type Session struct {
-	RoutineSource                   string         `json:",omitempty"`
-	ConfigurationTask               string         `json:",omitempty"`
+	RoutineSource                   string `json:",omitempty"`
+	ConfigurationTask               string `json:",omitempty"`
 	History                         []team.FeedItem
 	ID, JobID, Title, Goal          string
 	WorkspaceID, Path               string
-	Branch                          string         `json:",omitempty"`
+	Branch                          string `json:",omitempty"`
 	Policy, Harness, Model, Sandbox string
 	Context                         string
 	Status, Summary, AgentSession   string
@@ -68,6 +68,19 @@ type Session struct {
 	Wait                            *githubwait.WaitCondition
 	Created, Updated                time.Time
 	Repair                          bool
+}
+
+// WaitingTurns excludes the turn already being executed. The queue keeps it
+// at the head of Pending until the agent finishes.
+func (s *Session) WaitingTurns() []Turn {
+	turns := s.Pending
+	if s.Status == "running" && len(turns) > 0 {
+		turns = turns[1:]
+	}
+	if len(turns) == 0 {
+		return nil
+	}
+	return turns
 }
 
 type Record struct {

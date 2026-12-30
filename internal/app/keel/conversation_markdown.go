@@ -45,3 +45,29 @@ func (userMessageLineBreaks) Transform(doc *ast.Document, _ gmtext.Reader, _ par
 		return ast.WalkContinue, nil
 	})
 }
+
+// Team reports share the transcript with short replies. Use Keel's smaller
+// heading styles without rewriting the Markdown source or touching code blocks.
+func teamHeadingPlugin() markdown.Plugin {
+	return markdown.Plugin{Local: true, Extensions: []goldmark.Extender{teamHeadings{}}}
+}
+
+type teamHeadings struct{}
+
+func (teamHeadings) Extend(md goldmark.Markdown) {
+	md.Parser().AddOptions(parser.WithASTTransformers(util.Prioritized(teamHeadings{}, 110)))
+}
+
+func (teamHeadings) Transform(doc *ast.Document, _ gmtext.Reader, _ parser.Context) {
+	_ = ast.Walk(doc, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if h, ok := node.(*ast.Heading); entering && ok {
+			// H3 is 17sp. H4–H6 are bold at the body size of 15sp.
+			if h.Level == 1 {
+				h.Level = 3
+			} else {
+				h.Level = max(4, h.Level)
+			}
+		}
+		return ast.WalkContinue, nil
+	})
+}

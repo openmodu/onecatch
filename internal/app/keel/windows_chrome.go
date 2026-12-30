@@ -110,7 +110,7 @@ func windowsCaptionGlyph(cx *el.Context, name string, ink color.NRGBA) el.Elemen
 
 // Keep the native caption action scoped around its drawn hit area, matching
 // keel-rex. Win32 uses this action to handle caption dragging and double-clicks.
-func windowsDragArea(d *el.DivEl) *el.DivEl {
+func windowMoveArea(d *el.DivEl) *el.DivEl {
 	return d.Decorate(func(gtx core.C, draw func()) {
 		defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
 		system.ActionInputOp(system.ActionMove).Add(gtx.Ops)

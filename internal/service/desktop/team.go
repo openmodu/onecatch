@@ -137,9 +137,12 @@ func (e teamExecutor) Inspect(ctx context.Context, id string) (teamuc.Observatio
 	return teamuc.Observation{RunID: id, Status: s.Status, Summary: s.Summary, Reports: s.Reports}, nil
 }
 
-func (a *Service) TeamHistory(id string) ([]domain.FeedItem, error) {
+func (a *Service) TeamHistory(id string) ([]domain.FeedItem, []teamrun.Turn, error) {
 	s, err := a.teamQueue.Read(id)
-	return s.History, err
+	if s.Status == "ready" {
+		return s.History, nil, err
+	}
+	return s.History, s.WaitingTurns(), err
 }
 
 func (a *Service) TeamSession(id string, offset int64) (teamrun.Session, []teamrun.Record, int64, error) {

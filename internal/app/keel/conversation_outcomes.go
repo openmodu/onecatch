@@ -65,6 +65,7 @@ func teamOutcomeText(out teamrun.ParsedOutcome) string {
 }
 
 func (a *app) teamOutcomeCard(cx *el.Context, e *entry, out teamrun.ParsedOutcome) el.Element {
+	bodySize := chatFontSize(a.ui.Preferences.ChatFontSize)
 	label, icon, tone := teamOutcomeStyle(out.Verdict)
 	header := el.Div().Row().Wrap().Items(el.Center).Gap(8).Child(
 		el.Div().Row().Items(el.Center).Gap(6).Px(10).Py(5).Rounded(8).Bg(mixColor(tone, theme.Surface, .12)).
@@ -72,12 +73,12 @@ func (a *app) teamOutcomeCard(cx *el.Context, e *entry, out teamrun.ParsedOutcom
 	)
 	if n := len(out.Team.FollowUps); n > 0 {
 		header.Child(el.Div().Px(8).Py(4).Rounded(7).Bg(theme.Subtle).Child(
-			el.Text(fmt.Sprintf("%d 项后续建议", n)).TextSize(11).TextColor(theme.Muted),
+			el.Text(fmt.Sprintf("%d 项后续建议", n)).TextSize(12).TextColor(theme.Muted),
 		))
 	}
 	if n := len(out.Team.Lessons); n > 0 {
 		header.Child(el.Div().Px(8).Py(4).Rounded(7).Bg(theme.Subtle).Child(
-			el.Text(fmt.Sprintf("%d 条经验", n)).TextSize(11).TextColor(theme.Muted),
+			el.Text(fmt.Sprintf("%d 条经验", n)).TextSize(12).TextColor(theme.Muted),
 		))
 	}
 
@@ -98,14 +99,14 @@ func (a *app) teamOutcomeCard(cx *el.Context, e *entry, out teamrun.ParsedOutcom
 			Bg(teamTintedBg(warn, 14)).Border(1, mixColor(warn, seamColor, 0.45)).Child(
 			el.Div().Pt(1).NoShrink().Child(uiassets.Lucide(cx, "triangle-alert", 14, warn)),
 			el.Div().Grow().W(el.Dp(0)).Gap(2).Child(
-				el.Text(attLabel).TextSize(11.5).Medium().TextColor(warn),
-				el.Text(att.Why).TextSize(12.5).TextColor(theme.Text).LineHeight(1.45),
+				el.Text(attLabel).TextSize(12).Medium().TextColor(warn),
+				el.Text(att.Why).TextSize(bodySize).TextColor(theme.Text).LineHeight(1.45),
 			),
 		))
 	}
 	if len(out.Team.Options) > 0 {
 		optBox := el.Div().WFull().Gap(6).Child(
-			el.Text("候选方案").TextSize(11.5).Medium().TextColor(theme.Muted),
+			el.Text("候选方案").TextSize(12).Medium().TextColor(theme.Muted),
 		)
 		for i, opt := range out.Team.Options {
 			opt = strings.TrimSpace(opt)
@@ -114,11 +115,11 @@ func (a *app) teamOutcomeCard(cx *el.Context, e *entry, out teamrun.ParsedOutcom
 			}
 			optBox.Child(el.Div().Row().Items(el.Start).Gap(8).Px(10).Py(7).Rounded(8).Bg(theme.Surface).Border(1, seamColor).Child(
 				el.Text(fmt.Sprintf("%d.", i+1)).TextSize(12).Medium().TextColor(theme.Info),
-				el.Text(opt).TextSize(12.5).TextColor(theme.Text).LineHeight(1.45).Grow().W(el.Dp(0)),
+				el.Text(opt).TextSize(bodySize).TextColor(theme.Text).LineHeight(1.45).Grow().W(el.Dp(0)),
 			))
 		}
 		if rec := strings.TrimSpace(out.Team.Recommendation); rec != "" {
-			optBox.Child(el.Text("建议："+rec).TextSize(12).TextColor(theme.Info).LineHeight(1.45))
+			optBox.Child(el.Text("建议：" + rec).TextSize(bodySize).TextColor(theme.Info).LineHeight(1.45))
 		}
 		card.Child(optBox)
 	}
@@ -137,14 +138,14 @@ func (a *app) teamOutcomeCard(cx *el.Context, e *entry, out teamrun.ParsedOutcom
 			itemRow := el.Div().WFull().Px(12).Py(9).Rounded(9).Bg(theme.Surface).Border(1, seamColor).Gap(4).Child(
 				el.Div().Row().Items(el.Center).Gap(8).Child(
 					uiassets.TeamAvatar(cx, memberName, 20),
-					el.Text(strings.TrimSpace(f.Title)).TextSize(13).Medium().TextColor(theme.Text).Grow().W(el.Dp(0)).MaxLines(1),
+					el.Text(strings.TrimSpace(f.Title)).TextSize(bodySize).Medium().TextColor(theme.Text).Grow().W(el.Dp(0)).MaxLines(1),
 					el.Div().Px(7).Py(2).Rounded(5).Bg(theme.Subtle).Child(
 						el.Text(memberName).TextSize(11).TextColor(theme.Muted),
 					),
 				),
 			)
 			if p := strings.TrimSpace(f.Prompt); p != "" {
-				itemRow.Child(el.Text(p).TextSize(12).TextColor(theme.Muted).LineHeight(1.45).MaxLines(2))
+				itemRow.Child(el.Text(p).TextSize(bodySize).TextColor(theme.Muted).LineHeight(1.45).MaxLines(2))
 			}
 			sec.Child(itemRow)
 		}
@@ -164,7 +165,7 @@ func (a *app) teamOutcomeCard(cx *el.Context, e *entry, out teamrun.ParsedOutcom
 			}
 			sec.Child(el.Div().Row().Items(el.Start).Gap(7).Px(4).Child(
 				el.Text("·").TextSize(13).Medium().TextColor(theme.Muted),
-				el.Text(lesson).TextSize(12.5).TextColor(theme.Muted).LineHeight(1.48).Grow().W(el.Dp(0)),
+				el.Text(lesson).TextSize(bodySize).TextColor(theme.Muted).LineHeight(1.48).Grow().W(el.Dp(0)),
 			))
 		}
 		card.Child(sec)

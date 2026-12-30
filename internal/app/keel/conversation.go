@@ -787,6 +787,9 @@ func (a *app) conversationSource(key, text string, user bool) *markdown.Doc {
 		doc.TableDividers(!a.ui.Preferences.HideTableDividers)
 		images := newConversationMarkdownImages(doc, a.openConversationLink, func(preview *attachmentImagePreview) { a.conversation.markdownPreview = preview })
 		plugins := []markdown.Plugin{images.plugin()}
+		if a.teamSession() {
+			plugins = append(plugins, teamHeadingPlugin())
+		}
 		if user {
 			plugins = append(plugins, userMessageMarkdownPlugin())
 		}
@@ -820,6 +823,7 @@ type conversationDocView struct {
 	doc                *markdown.Doc
 	hug                bool
 	expanded, overflow bool
+	previewHeight      unit.Dp
 	// The hugged bubble's natural width, kept until its text or scale
 	// changes: shaping a long prompt on every frame cost every frame.
 	hugText  string
@@ -838,35 +842,49 @@ func (a *app) conversationDocument(cx *el.Context, e *entry, hug bool) el.Elemen
 		doc.OnLink(images.open)
 	}
 	doc.SetStreaming(e.streaming && a.detail != nil && a.detail.Active)
-	v := a.conversation.views[e.key]
+	return a.chatDocument(cx, a.conversation.views, e.key, doc, hug, e.user && a.teamSession())
+}
+
+// Share font scaling and wrapping across the team feed and the transcript.
+// Each keeps its own document cache and selection group.
+func (a *app) chatDocument(cx *el.Context, views map[string]*conversationDocView, key string, doc *markdown.Doc, hug, teamBubble bool) el.Element {
+	v := views[key]
 	if v == nil || v.doc != doc {
 		v = &conversationDocView{doc: doc, hug: hug}
+		// Embedded documents render in their own theme scope.
 		v.root = el.Embed(el.ViewFunc(func(cx *el.Context) el.Element {
+			if teamBubble {
+				return teamBubbleContent(cx, func(cx *el.Context) el.Element { return renderConversationDocument(cx, doc) })
+			}
 			return renderConversationDocument(cx, doc)
 		}))
-		a.conversation.views[e.key] = v
+		views[key] = v
 	}
 	return el.Widget(core.ViewportFunc(func(gtx core.C, visible image.Rectangle) core.D {
 		gtx.Metric.PxPerSp *= chatFontSize(a.ui.Preferences.ChatFontSize) / float32(theme.BodySize)
 		if hug {
 			gtx.Constraints.Min.X = 0
+			source := doc.Source()
 			px := gtx.Sp(theme.BodySize)
-			if v.hugText != e.text || v.hugPx != px {
+			if v.hugText != source || v.hugPx != px {
 				shaper := theme.Material.Shaper
 				// Measure with the same configured face used by Markdown.
-				shaper.LayoutString(text.Parameters{Font: font.Font{Typeface: theme.Material.Face}, PxPerEm: fixed.I(px), MaxWidth: 1 << 20}, e.text)
+				shaper.LayoutString(text.Parameters{Font: font.Font{Typeface: theme.Material.Face}, PxPerEm: fixed.I(px), MaxWidth: 1 << 20}, source)
 				width := 0
 				for glyph, ok := shaper.NextGlyph(); ok; glyph, ok = shaper.NextGlyph() {
 					width = max(width, (glyph.X + glyph.Advance).Ceil())
 				}
-				v.hugText, v.hugPx, v.hugWidth = e.text, px, width
+				v.hugText, v.hugPx, v.hugWidth = source, px, width
 			}
 			gtx.Constraints.Max.X = min(gtx.Constraints.Max.X, v.hugWidth+gtx.Dp(2))
 		}
 		dims := v.root.LayoutIn(gtx, visible, cx)
-		if hug && !v.expanded && v.overflow != doc.IsClamped() {
-			v.overflow = doc.IsClamped()
-			a.invalidateConversationEntry(e.key)
+		// A single rich-text block can shrink to the preview height before
+		// Markdown checks its children for overflow. Keep the full text reachable.
+		overflow := doc.IsClamped() || (v.previewHeight > 0 && dims.Size.Y >= gtx.Dp(v.previewHeight))
+		if hug && !v.expanded && v.overflow != overflow {
+			v.overflow = overflow
+			a.invalidateConversationEntry(key)
 			gtx.Execute(op.InvalidateCmd{})
 		}
 		return dims
@@ -880,11 +898,11 @@ func (a *app) userMessageContent(cx *el.Context, e *entry) el.Element {
 	v := a.conversation.views[e.key]
 	_, height := cx.ViewportSize()
 	limit := min(float32(440), max(float32(1), height*.52))
+	v.previewHeight = unit.Dp(limit)
 	if v.expanded {
-		v.doc.MaxHeight(0)
-	} else {
-		v.doc.MaxHeight(unit.Dp(limit))
+		v.previewHeight = 0
 	}
+	v.doc.MaxHeight(v.previewHeight)
 	preview := el.Div().Child(document).Decorate(func(gtx core.C, draw func()) {
 		draw()
 		if !v.overflow || v.expanded {

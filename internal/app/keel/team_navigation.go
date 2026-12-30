@@ -71,22 +71,30 @@ func teamBuckets(jobs []domain.Job) (running, queued, recent []domain.Job) {
 	return running, queued, recent[:min(6, len(recent))]
 }
 
-func teamSideRow(cx *el.Context, id, label, hint string, c color.NRGBA, selected bool, click func()) el.Element {
-	return button(label, click, kit.ButtonGhost).ID("team-row/" + id).Name(label).Compact(true).Size(32).Selected(selected).Content(el.ViewFunc(func(cx *el.Context) el.Element {
-		row := el.Div().Row().WFull().Items(el.Center).Gap(8).Child(teamDot(c), el.Text(label).TextSize(13).MaxLines(1).Grow().W(el.Dp(0)))
-		if hint != "" {
-			row.Child(el.Text(hint).TextSize(11).TextColor(theme.Muted).MaxLines(1))
-		}
-		return row
-	})).Render(cx).(*el.DivEl).WFull().Px(9).Rounded(9).Justify(el.Start)
+func teamNavButton(cx *el.Context, id, name string, row el.Element, selected bool, height float32, click func()) el.Element {
+	btn := button(name, click, kit.ButtonGhost).ID(id).Name(name).Selected(selected).Compact(true).Size(height).
+		Content(el.ViewFunc(func(*el.Context) el.Element { return row })).Render(cx).(*el.DivEl).WFull().Px(9).Rounded(10).Justify(el.Start).FocusStyle(neutralFocus)
+	if selected {
+		btn.Bg(mixColor(theme.Primary, theme.Surface, .10))
+	}
+	return btn
 }
 
 func (a *app) teamSidebar(cx *el.Context, height float32, peek bool) el.Element {
 	s := &a.team
 	nav := el.Div().ID("team-navigation").Grow().H(el.Dp(0)).ScrollY().Gap(2).Py(6)
-	link := func(id, label, icon string) {
+	link := func(id, label, icon string, count int) {
 		selected := s.detail == nil && (s.view == id || id == "topic/"+s.topicSlug && s.view == "topic")
-		nav.Child(listOption(cx, "team-nav/"+id, label, uiassets.Lucide(cx, icon, 16, theme.Text), func() { a.selectTeamPage(id) }, selected, false))
+		fg := theme.Text
+		if selected {
+			fg = theme.PrimaryText
+		}
+		row := el.Div().Row().Items(el.Center).WFull().Gap(9).Child(uiassets.Lucide(cx, icon, 16, fg), el.Text(label).TextColor(fg).TextSize(13).MaxLines(1).Grow().W(el.Dp(0)))
+		if count > 0 {
+			label += fmt.Sprintf(" (%d)", count)
+			row.Child(el.Div().NoShrink().MinW(el.Dp(19)).H(el.Dp(19)).Px(5).Center().Rounded(10).Bg(theme.Surface).Border(1, teamTintedBg(theme.Warning, 95)).Child(el.Text(fmt.Sprint(count)).TextSize(11).Medium().TextColor(theme.Warning)))
+		}
+		nav.Child(teamNavButton(cx, "team-nav/"+id, label, row, selected, 33, func() { a.selectTeamPage(id) }))
 	}
 	section := func(name string, n int, fold *bool) {
 		row := el.Div().Row().WFull().Items(el.Center).Gap(6).Child(el.Text(name).TextSize(11).Medium().TextColor(theme.Muted), el.Div().Grow())
@@ -104,59 +112,55 @@ func (a *app) teamSidebar(cx *el.Context, height float32, peek bool) el.Element 
 			nav.Child(row.Px(9).Pt(14).Pb(5))
 		}
 	}
-	empty := func(text string) { nav.Child(el.Text(text).TextSize(12).TextColor(theme.Muted).Px(9).Py(4)) }
-	link("channel", "主会话", "message-square")
-	var pending []el.Element
-	add := func(id, title string) {
-		pending = append(pending, teamSideRow(cx, id, title, "", accessWarningColor(), s.view == "pending" && s.focusID == id, func() { s.focusID = id; a.selectTeamPage("pending") }))
-	}
-	for _, p := range s.livePerms {
-		add("perm/"+p.RunID+"/"+p.RequestID, "审批 · "+p.JobTitle)
-	}
-	for _, d := range s.snapshot.Decisions {
-		if !d.Applied && !d.Closed {
-			add("decision/"+d.ID, d.Question)
+	link("channel", "主会话", "message-square", 0)
+	if requests := a.teamRequests(); len(requests) > 0 {
+		section("待你决定", len(requests), nil)
+		for _, req := range requests {
+			row := el.Div().Row().WFull().Items(el.Center).Gap(8).Child(uiassets.Lucide(cx, "shield-alert", 15, theme.Warning), el.Text(req.title).TextSize(13).MaxLines(1).Grow().W(el.Dp(0)))
+			nav.Child(teamNavButton(cx, "team-row/"+req.id, req.title, row, s.detail == nil && s.view == "pending" && s.focusID == req.id, 32, func() { s.focusID = req.id; a.selectTeamPage("pending") }))
 		}
-	}
-	for _, j := range s.snapshot.Jobs {
-		if j.Status == "proposed" {
-			add("proposal/"+j.ID, j.Title)
-		}
-	}
-	section("待你决定", len(pending), nil)
-	if len(pending) == 0 {
-		empty("暂无待办")
-	} else {
-		nav.Child(pending...)
 	}
 	running, queued, recent := teamBuckets(s.snapshot.Jobs)
-	jobRow := func(j domain.Job, hint string, c color.NRGBA) {
+	jobRow := func(j domain.Job, c color.NRGBA) {
 		if teamNeedsAttention(j) {
 			c = accessWarningColor()
-			hint = teamStatus(j)
 		}
-		selected := (s.view == "job" || s.detail != nil) && s.jobID == j.ID
-		nav.Child(teamSideRow(cx, "job/"+j.ID, j.Title, hint, c, selected, func() { a.openTeamJob(j) }))
+		selected := s.view == "job" && s.jobID == j.ID
+		if s.detail != nil {
+			selected = s.detail.taskID == j.TaskID || s.detail.taskID == j.RunID
+		}
+		member := a.teamJobMember(j)
+		fg := theme.Text
+		if selected {
+			fg = theme.PrimaryText
+		}
+		meta := el.Div().Row().WFull().Items(el.Center).Gap(5).Child(teamDot(c), el.Text(member+" · "+teamStatus(j)).TextSize(11).TextColor(theme.Muted).MaxLines(1).Grow().W(el.Dp(0)))
+		if !teamActivity(j).IsZero() {
+			meta.Child(el.Text(teamAge(j)).TextSize(11).TextColor(theme.Muted).MaxLines(1))
+		}
+		row := el.Div().Row().WFull().Items(el.Center).Gap(8).Child(uiassets.TeamAvatar(cx, member, 26),
+			el.Div().Grow().W(el.Dp(0)).Gap(3).Child(el.Text(j.Title).TextSize(13).TextColor(fg).MaxLines(1), meta))
+		nav.Child(teamNavButton(cx, "team-row/job/"+j.ID, j.Title, row, selected, 48, func() { a.openTeamJob(j) }))
 	}
-	section("进行中", len(running), nil)
-	if len(running) == 0 {
-		empty("当前空闲")
-	}
-	for _, j := range running {
-		jobRow(j, teamAge(j), theme.Success)
-	}
-	if len(recent) > 0 {
-		shown := recent[:min(3, len(recent))]
-		section("最近", len(shown), nil)
-		for _, j := range shown {
-			jobRow(j, teamAge(j), theme.Muted)
+	if len(running) > 0 {
+		section("进行中", len(running), nil)
+		for _, j := range running {
+			jobRow(j, theme.Success)
 		}
 	}
 	if len(queued) > 0 {
 		section("排队", len(queued), &s.hideQueue)
 		if !s.hideQueue {
 			for _, j := range queued {
-				jobRow(j, teamStatus(j), theme.Warning)
+				jobRow(j, theme.Warning)
+			}
+		}
+	}
+	if len(recent) > 0 {
+		section("最近", len(recent), &s.hideRecent)
+		if !s.hideRecent {
+			for _, j := range recent {
+				jobRow(j, theme.Muted)
 			}
 		}
 	}
@@ -165,42 +169,73 @@ func (a *app) teamSidebar(cx *el.Context, height float32, peek bool) el.Element 
 		if ch.Archived {
 			continue
 		}
-		label := "# " + ch.Name
-		if n := a.teamUnreadCount(ch.Slug); n > 0 {
-			label += fmt.Sprintf(" (%d)", n)
-		}
-		link("topic/"+ch.Slug, label, "blocks")
+		link("topic/"+ch.Slug, "# "+ch.Name, "blocks", a.teamUnreadCount(ch.Slug))
 	}
-	label := "简报"
-	if n := a.teamBriefingCount(); n > 0 {
-		label += fmt.Sprintf(" (%d)", n)
-	}
-	link("briefing", label, "file-text")
-	link("tasks", "全部任务", "list-tree")
-	link("routine", "例行任务", "play")
-	link("memory", "记忆", "book-open")
-	link("activity", "周报与审计", "history")
+	link("briefing", "简报", "file-text", a.teamBriefingCount())
+	link("tasks", "全部任务", "list-tree", 0)
+	link("routine", "例行任务", "play", 0)
+	link("memory", "记忆", "book-open", 0)
+	link("activity", "周报与审计", "history", 0)
 
 	return el.Div().ID("team-sidebar").W(el.Dp(a.sidebarWidth(cx))).H(el.Dp(height)).NoShrink().Bg(sidebarPanelColor(peek)).P(theme.SpaceLg).Gap(4).Child(
 		a.sidebarPanelHeader(cx, peek), nav, a.sidebarFooter(cx))
 }
 
+func (s *teamState) schedulerStatus() (string, color.NRGBA) {
+	if s.loadErr != "" {
+		return "同步失败", accessWarningColor()
+	}
+	if s.snapshot.Paused {
+		return "已暂停", theme.Muted
+	}
+	return "调度中", theme.Success
+}
+
+func (a *app) teamHeader(cx *el.Context, title string) el.Element {
+	s := &a.team
+	if s.detail != nil {
+		return a.teamConversationHeader(cx, title)
+	}
+	col := el.Div().Grow().W(el.Dp(0)).Gap(2).Child(el.Text(title).MaxLines(1).Medium().TextSize(14))
+	if s.view == "channel" {
+		status, fg := s.schedulerStatus()
+		members := 0
+		for _, m := range s.snapshot.Members {
+			if m.Enabled {
+				members++
+			}
+		}
+		if len(s.snapshot.Members) > 0 {
+			status += fmt.Sprintf(" · %d 位成员已启用", members)
+		}
+		col.Child(el.Div().Row().Items(el.Center).Gap(6).Child(teamDot(fg), el.Text(status).TextSize(11.5).TextColor(theme.Muted).MaxLines(1)))
+	}
+	return col
+}
+
 func (a *app) teamToolbar(cx *el.Context) el.Element {
 	s := &a.team
 	row := el.Div().Row().Gap(6).Items(el.Center).Pr(12)
-	if s.detail != nil {
-		row.Child(button("返回上一页", a.closeTeamTask, kit.ButtonGhost).Compact(true).Size(28).Render(cx))
-	} else if s.view != "channel" && s.view != "" {
+	if s.conversationJob() != nil {
+		label := "任务概览"
+		if s.overviewOpen {
+			label = "收起概览"
+		}
+		width, _ := cx.ViewportSize()
+		toggle := func() { s.overviewOpen = !s.overviewOpen }
+		if width < 600 {
+			row.Child(iconAction(cx, "team-overview", label, "panel-right", toggle, s.overviewOpen))
+		} else {
+			row.Child(button(label, toggle, kit.ButtonGhost).ID("team-overview").Selected(s.overviewOpen).Compact(true).Size(30).Render(cx))
+		}
+	}
+	if s.detail == nil && s.view != "channel" && s.view != "" && s.view != "job" {
 		row.Child(button("返回主会话", func() { a.selectTeamPage("channel") }, kit.ButtonGhost).Compact(true).Size(28).Render(cx))
 	}
-	status, c := "调度中", theme.Success
-	if s.snapshot.Paused {
-		status, c = "已暂停", theme.Muted
+	if (s.detail == nil && s.view != "channel") || (s.detail != nil && (s.loadErr != "" || s.snapshot.Paused)) {
+		status, c := s.schedulerStatus()
+		row.Child(teamDot(c), el.Text(status).TextSize(12).TextColor(theme.Muted))
 	}
-	if s.loadErr != "" {
-		status, c = "同步失败", accessWarningColor()
-	}
-	row.Child(teamDot(c), el.Text(status).TextSize(12).TextColor(theme.Muted))
 	if s.menu == nil {
 		s.menu = kit.Popover(el.ViewFunc(func(cx *el.Context) el.Element {
 			col := el.Div().Gap(2)
@@ -210,7 +245,7 @@ func (a *app) teamToolbar(cx *el.Context) el.Element {
 			action("new", "新建目标", "plus", func() { a.selectTeamPage("tasks"); s.manage.editing = ""; a.syncTeamPickers(); s.form = true })
 			action("routine", "例行任务", "play", func() { a.selectTeamPage("routine") })
 			action("project", "添加项目", "folder", a.newProject)
-			if s.view == "channel" {
+			if s.detail == nil && s.view == "channel" {
 				action("latest", "跳到最新", "arrow-down", func() { s.scrollVersion++ })
 			}
 			action("read", "全部已读", "check", func() {

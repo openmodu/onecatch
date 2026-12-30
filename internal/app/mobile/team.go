@@ -518,16 +518,10 @@ func teamSessionToRunView(sess teamrun.Session, records []teamrun.Record) mobile
 			}
 		}
 	}
-	// Map queued pending turns waiting behind the active turn (index 0 is
-	// already written into records once Status == "running").
-	pendingStart := 0
-	if sess.Status == "running" {
-		pendingStart = 1
-	}
 	var queued []worker.QueuedInstruction
-	if pendingStart < len(sess.Pending) {
-		queued = make([]worker.QueuedInstruction, 0, len(sess.Pending)-pendingStart)
-		for _, turn := range sess.Pending[pendingStart:] {
+	if waiting := sess.WaitingTurns(); len(waiting) > 0 {
+		queued = make([]worker.QueuedInstruction, 0, len(waiting))
+		for _, turn := range waiting {
 			text := strings.TrimSpace(turn.Instruction)
 			if text == "" && len(turn.Attachments) == 0 {
 				continue

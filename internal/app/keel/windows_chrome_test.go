@@ -6,6 +6,7 @@ import (
 	"github.com/dyike/keel/ui/core"
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/window"
+	domain "github.com/openmodu/onecatch/internal/domain/team"
 	"testing"
 )
 
@@ -126,5 +127,65 @@ func TestDecoratedDesktopDoesNotDuplicateCaptionButtons(t *testing.T) {
 		if _, ok := alignmentButton(router.AppendSemantics(nil), label); ok {
 			t.Fatalf("duplicate system caption button: %s", label)
 		}
+	}
+}
+
+type teamCaptionWindow struct {
+	captionTestWindow
+	x, y, width, height float32
+}
+
+func (w *teamCaptionWindow) TitleBarArea(x, y, width, height float32) {
+	w.x, w.y, w.width, w.height = x, y, width, height
+}
+
+func TestTeamMacCaptionSeparatesTextFromMoveHandle(t *testing.T) {
+	a := teamTestApp(t)
+	a.ui.Preferences.Mode = "team"
+	a.ui.Preferences.Collapsed = true
+	a.team.detail = newConversation(a.ctx, a.backend)
+	a.team.detail.taskID = "ts_probe"
+	a.team.snapshot.Jobs = []domain.Job{{ID: "test", TaskID: "ts_probe", Title: "测试任务"}}
+	a.team.log = teamLog{title: "测试任务", model: "gpt-5.4", harness: "trae", status: "completed"}
+	w := &teamCaptionWindow{}
+	defer core.SetCurrentWindow(w)()
+	for _, scale := range []int{1, 2} {
+		root := el.Root(el.ViewFunc(func(cx *el.Context) el.Element { return a.headerForPlatform(cx, "darwin") }))
+		router, _, _ := alignmentRouter(root, 1040, int(mainTitleBarHeight), scale)
+		for _, label := range []string{"测试任务", "已完成", "协调员 · trae · gpt-5.4", "返回上一页", "任务概览", "团队操作", "展开侧栏"} {
+			n, ok := alignmentNode(router.AppendSemantics(nil), label, false)
+			if !ok {
+				n, ok = alignmentButton(router.AppendSemantics(nil), label)
+			}
+			if !ok {
+				t.Fatalf("missing %q", label)
+			}
+			pt := f32.Pt(float32(n.Bounds.Min.X+n.Bounds.Dx()/2), float32(n.Bounds.Min.Y+n.Bounds.Dy()/2))
+			if act, ok := router.ActionAt(pt); ok && act == system.ActionMove {
+				t.Fatalf("click on %s at %v starts drag", label, pt)
+			}
+			if label == "测试任务" && (pt.X < float32(scale)*w.x || pt.X >= float32(scale)*(w.x+w.width) || pt.Y < float32(scale)*w.y || pt.Y >= float32(scale)*(w.y+w.height)) {
+				t.Fatal("title outside double-click region")
+			}
+			if dy := pt.Y - float32(scale)*mainTitleBarHeight/2; dy < -1 || dy > 1 {
+				t.Fatalf("%s off native title-bar center by %vpx", label, dy)
+			}
+		}
+		if action, ok := router.ActionAt(f32.Pt(720*float32(scale), mainTitleBarHeight/2*float32(scale))); !ok || action != system.ActionMove {
+			t.Fatal("blank caption no longer moves the window")
+		}
+		a.team.log.title = "研究员复核调研 sandbox v2 原子能力和实现差异"
+		narrow, _, _ := alignmentRouter(root, 480, int(mainTitleBarHeight), scale)
+		nodes := narrow.AppendSemantics(nil)
+		status, foundStatus := alignmentNode(nodes, "已完成", false)
+		toggle, foundToggle := alignmentButton(nodes, "任务概览")
+		if !foundStatus || !foundToggle || toggle.Bounds.Min.X-status.Bounds.Max.X < 24*scale {
+			t.Fatalf("narrow caption lacks space between status %v and overview %v", status.Bounds, toggle.Bounds)
+		}
+		handle := f32.Pt(float32(toggle.Bounds.Min.X-16*scale), mainTitleBarHeight/2*float32(scale))
+		if action, ok := narrow.ActionAt(handle); !ok || action != system.ActionMove {
+			t.Fatal("long task title displaced the drag handle")
+		}
+		a.team.log.title = "测试任务"
 	}
 }

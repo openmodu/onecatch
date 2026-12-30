@@ -339,7 +339,13 @@ func TestTeamDecisionGateUnlockCheckboxDefaultsOff(t *testing.T) {
 	if a.team.unlockGate["dec-1"] {
 		t.Fatal("temporary gate unlock must default to false")
 	}
-	cb, ok := findReviewNodeContaining(sems, "同时临时解锁本次硬门控")
+	reminder, ok := alignmentButton(sems, "1 项待你决定")
+	if !ok {
+		t.Fatal("missing pending decision reminder")
+	}
+	reviewClick(root, &router, size, reminder.Bounds)
+	reviewFrame(root, &router, size)
+	cb, ok := findReviewNodeContaining(router.AppendSemantics(nil), "同时临时解锁本次硬门控")
 	if !ok {
 		t.Fatal("missing explicit temporary gate unlock checkbox")
 	}

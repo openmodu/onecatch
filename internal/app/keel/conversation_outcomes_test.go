@@ -229,3 +229,52 @@ func TestTeamOutcomeCardRendersStructuredSectionsAndHidesRawJSON(t *testing.T) {
 		t.Fatal("raw JSON disclosure missing or original message source mutated")
 	}
 }
+
+func TestTeamReportTypography(t *testing.T) {
+	applyPalette(false)
+	a := teamTestApp(t)
+	c := newConversation(a.ctx, a.backend)
+	defer c.cancel()
+	c.taskID = "ts_report"
+	a.team.detail = c
+	const raw = `{"verdict":"pass","summary":"# 发布检查结果\n\n## 检查结论\n\n已经核对本次发布的变更记录。\n\n## 证据清单\n\n- 构建检查通过。\n- 单元测试通过。\n\n### 复核范围\n\n本次检查覆盖桌面端与移动端。","team":{"lessons":["发布前先核对变更记录。"]}}`
+	e := &entry{key: "report", step: "ts_report-1", kind: agentrun.KindMessage, text: raw}
+	c.transcript.items[e.key] = e
+	c.syncMessages()
+	root := el.Root(el.ViewFunc(func(cx *el.Context) el.Element {
+		return el.Div().WFull().HFull().Bg(theme.Bg).P(24).Gap(16).Child(
+			a.teamBody(cx, "channel", "主会话正文示例。"),
+			c.messageEntry(cx, c.entries[0], 0))
+	}))
+	router, frame, _ := alignmentRouter(root, 820, 960, 1)
+	height := func(label string) int {
+		t.Helper()
+		n, ok := alignmentNode(router.AppendSemantics(nil), label, false)
+		if !ok {
+			t.Fatalf("missing %q", label)
+		}
+		return n.Bounds.Dy()
+	}
+	previous := 0
+	for _, size := range []string{"small", "standard", "large", "extra-large"} {
+		a.setChatFontSize(size)
+		frame()
+		frame()
+		title, section, body, channel := height("发布检查结果"), height("检查结论"), height("已经核对本次发布的变更记录。"), height("主会话正文示例。")
+		if body <= previous || body != channel || section != body || title < body || title*4 > body*5 {
+			t.Fatalf("%s: title=%d section=%d body=%d channel=%d previous=%d", size, title, section, body, channel, previous)
+		}
+		previous = body
+		if dir := os.Getenv("ONECATCH_KEEL_PREVIEWS"); dir != "" {
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := window.Screenshot(root, 820, 960, filepath.Join(dir, "team-report-"+size+".png")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if !strings.HasPrefix(c.docs["report/readable"].Source(), "# 发布检查结果\n\n## 检查结论") || c.docs["report"].Source() != raw {
+		t.Fatal("report typography changed the source")
+	}
+}

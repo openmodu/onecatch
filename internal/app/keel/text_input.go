@@ -60,7 +60,7 @@ func messageBox(id string) *el.DivEl {
 	return el.Div().ID(id).Role("group").Name("消息输入框").WFull().Px(14).Py(11).Gap(8).Rounded(15).Bg(theme.Surface)
 }
 
-func sendButton(cx *el.Context, id, label string, send func(), busy, disabled bool) el.Element {
+func sendButton(cx *el.Context, id, label string, send func(), busy, disabled bool) *el.DivEl {
 	b := button("", send, kit.ButtonPrimary).ID(id).Name(label).Compact(true).Size(30).Loading(busy).
 		Content(el.ViewFunc(func(cx *el.Context) el.Element { return uiassets.Lucide(cx, "arrow-up", 16, theme.OnColor) }))
 	b.SetDisabled(disabled)

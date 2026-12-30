@@ -143,7 +143,7 @@ func (a *app) pendingInstructionList(cx *el.Context) el.Element {
 	if len(pendingItems) == 0 && !hasEditor {
 		return empty
 	}
-	list := el.Div().Role("list").Name("待执行的后续消息").MaxH(el.Dp(176)).ScrollY().Bg(mixColor(theme.Surface, theme.Subtle, .55))
+	list := pendingMessageList()
 	rowIndex := 0
 	if hasEditor {
 		edit := &a.instructionEdit
@@ -171,27 +171,6 @@ func (a *app) pendingInstructionList(cx *el.Context) el.Element {
 			list.Child(el.Div().H(el.Dp(1)).WFull().Bg(seamColor))
 		}
 		instruction := item
-		attachments := instructionAttachments(instruction.Attachments)
-		content := strings.TrimSpace(instruction.Content)
-		contentMuted := false
-		if content == "" {
-			imgCount := 0
-			for _, att := range attachments {
-				if att.isImage() {
-					imgCount++
-				}
-			}
-			if imgCount > 0 && imgCount == len(attachments) {
-				if imgCount == 1 {
-					content = "图片附件"
-				} else {
-					content = fmt.Sprintf("%d 张图片", imgCount)
-				}
-			} else {
-				content = fmt.Sprintf("%d 个附件", len(attachments))
-			}
-			contentMuted = true
-		}
 		busy := a.instructionBusy() || a.busy || a.loading
 		remove := iconAction(cx, "remove-instruction/"+instruction.ID, "删除后续消息", "trash-2", func() { a.actOnInstruction(instruction.ID, "remove") }, false).(*el.DivEl)
 		remove.Disabled(busy)
@@ -204,26 +183,63 @@ func (a *app) pendingInstructionList(cx *el.Context) el.Element {
 		edit.Disabled(busy || a.instructionEdit.RunID == a.runID && a.instructionEdit.InstructionID != "")
 		actions.Child(edit, remove)
 
-		textEl := el.Text(content).TextSize(13).LineHeight(1.35).MaxLines(1).Grow().W(el.Dp(0))
-		if contentMuted {
-			textEl.TextColor(theme.Muted)
-		}
-		row := el.Div().Role("listitem").Name(content).ID("pending-instruction/" + instruction.ID).
-			Row().Items(el.Center).Gap(8).MinH(el.Dp(42)).Pl(12).Pr(8).Py(6)
-		if len(attachments) > 0 {
-			row.Child(a.pendingInlineAttachments(cx, attachments, "pending/"+instruction.ID))
-		} else {
-			row.Child(uiassets.Lucide(cx, "corner-down-right", 13, theme.Muted))
-		}
-		row.Child(textEl, actions)
+		row := a.pendingMessageRow(cx, instruction.ID, instruction.Content, instruction.Attachments, actions)
 		list.Child(row)
 		rowIndex++
 	}
+	return pendingMessageTray(cx, list, len(pendingItems))
+}
+
+func pendingMessageList() *el.DivEl {
+	return el.Div().Role("list").Name("待执行的后续消息").MaxH(el.Dp(176)).ScrollY().Bg(mixColor(theme.Surface, theme.Subtle, .55))
+}
+
+func (a *app) pendingMessageRow(cx *el.Context, id, text string, paths []string, actions el.Element) el.Element {
+	attachments := instructionAttachments(paths)
+	content := strings.TrimSpace(text)
+	contentMuted := false
+	if content == "" {
+		imgCount := 0
+		for _, att := range attachments {
+			if att.isImage() {
+				imgCount++
+			}
+		}
+		if imgCount > 0 && imgCount == len(attachments) {
+			if imgCount == 1 {
+				content = "图片附件"
+			} else {
+				content = fmt.Sprintf("%d 张图片", imgCount)
+			}
+		} else {
+			content = fmt.Sprintf("%d 个附件", len(attachments))
+		}
+		contentMuted = true
+	}
+	textEl := el.Text(content).TextSize(13).LineHeight(1.35).MaxLines(1).Grow().W(el.Dp(0))
+	if contentMuted {
+		textEl.TextColor(theme.Muted)
+	}
+	row := el.Div().Role("listitem").Name(content).ID("pending-instruction/" + id).
+		Row().Items(el.Center).Gap(8).MinH(el.Dp(42)).Pl(12).Pr(8).Py(6)
+	if len(attachments) > 0 {
+		row.Child(a.pendingInlineAttachments(cx, attachments, "pending/"+id))
+	} else {
+		row.Child(uiassets.Lucide(cx, "corner-down-right", 13, theme.Muted))
+	}
+	row.Child(textEl)
+	if actions != nil {
+		row.Child(actions)
+	}
+	return row
+}
+
+func pendingMessageTray(cx *el.Context, list el.Element, count int) el.Element {
 	trayInner := el.Div().WFull().RoundedCorners(11, 11, 0, 0).Bg(theme.Subtle)
-	if len(pendingItems) > 0 {
+	if count > 0 {
 		header := el.Div().Row().Items(el.Center).Gap(6).H(el.Dp(28)).Px(12).Child(
 			uiassets.Lucide(cx, "list-end", 13, theme.Muted),
-			el.Text(fmt.Sprintf("待发送队列 · %d", len(pendingItems))).TextSize(11.5).Medium().TextColor(theme.Muted),
+			el.Text(fmt.Sprintf("待发送队列 · %d", count)).TextSize(11.5).Medium().TextColor(theme.Muted),
 		)
 		trayInner.Child(header, el.Div().H(el.Dp(1)).WFull().Bg(seamColor))
 	}

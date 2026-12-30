@@ -180,8 +180,12 @@ func dragArea(cx *el.Context, d *el.DivEl) *el.DivEl {
 		return d
 	}
 	if usesDesktopHeader(runtime.GOOS) {
-		return windowsDragArea(d)
+		return windowMoveArea(d)
 	}
+	return macTitleArea(cx, d, true)
+}
+
+func macTitleArea(cx *el.Context, d *el.DivEl, move bool) *el.DivEl {
 	return d.Decorate(func(gtx core.C, draw func()) {
 		if w := core.CurrentWindow(); w != nil {
 			origin, visible := cx.PaintGeometry()
@@ -191,9 +195,11 @@ func dragArea(cx *el.Context, d *el.DivEl) *el.DivEl {
 				scale = 1
 			}
 			w.TitleBarArea(float32(rect.Min.X)/scale, float32(rect.Min.Y)/scale, float32(rect.Dx())/scale, float32(rect.Dy())/scale)
-			area := clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops)
-			system.ActionInputOp(system.ActionMove).Add(gtx.Ops)
-			area.Pop()
+			if move {
+				area := clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops)
+				system.ActionInputOp(system.ActionMove).Add(gtx.Ops)
+				area.Pop()
+			}
 		}
 		draw()
 	})
@@ -285,12 +291,24 @@ func (a *app) headerForPlatform(cx *el.Context, platform string) el.Element {
 			)
 		}
 	}
-	if usesDesktopHeader(platform) {
-		left = windowsDragArea(left)
+	teamDetail := a.teamHome() && a.team.detail != nil
+	// AppKit starts a window move on mouse down, even on a simple click.
+	// Keep double-click zoom over the title, but only drag from empty space.
+	if teamDetail && platform == "darwin" {
+		left = macTitleArea(cx, left, false)
+	} else if usesDesktopHeader(platform) {
+		left = windowMoveArea(left)
 	} else {
 		left = dragArea(cx, left)
 	}
-	left.Child(el.Text(title).MaxLines(1).Medium().TextSize(13))
+	if a.teamHome() {
+		left.W(el.Dp(0)).Child(a.teamHeader(cx, title))
+		if teamDetail && platform == "darwin" {
+			left.Gap(0).Child(windowMoveArea(el.Div().Grow().HFull()))
+		}
+	} else {
+		left.Child(el.Text(title).MaxLines(1).Medium().TextSize(13))
+	}
 	if !a.teamHome() && a.task != nil && a.page == "" {
 		status := string(a.task.Status)
 		if a.detail != nil && a.detail.Run.Status != "" {
@@ -312,7 +330,9 @@ func (a *app) headerForPlatform(cx *el.Context, platform string) el.Element {
 			))
 		}
 	}
-	left.Child(el.Div().Grow().W(el.Dp(0)))
+	if !a.teamHome() {
+		left.Child(el.Div().Grow().W(el.Dp(0)))
+	}
 	bar := el.Div().Row().Items(el.Center).H(el.Dp(mainTitleBarHeight)).Px(18).Gap(4)
 	if !usesDesktopHeader(platform) && a.sidebarCollapsed(cx) {
 		if platform == "darwin" {
@@ -343,7 +363,14 @@ func (a *app) headerForPlatform(cx *el.Context, platform string) el.Element {
 		}
 		left.Pl(18)
 	}
+	if a.teamHome() && (a.team.detail != nil || a.team.view == "job") {
+		bar.Child(iconAction(cx, "team-conversation-back", "返回上一页", "chevron-left", a.backFromTeamJob, false))
+	}
 	bar.Child(left)
+	if teamDetail && platform == "darwin" {
+		// Reserve a handle even when a long title consumes the flexible space.
+		bar.Child(windowMoveArea(el.Div().W(el.Dp(24)).NoShrink().HFull()))
+	}
 	if a.teamHome() {
 		bar.Child(a.teamToolbar(cx))
 	}
@@ -722,7 +749,13 @@ func (a *app) messageEntry(cx *el.Context, e *entry, index int) el.Element {
 			)
 		}
 		if e.text != "" {
-			bubble.Child(a.userMessageContent(cx, e))
+			if a.teamSession() {
+				bubble.Bg(teamBubbleColor).Child(teamBubbleContent(cx, func(cx *el.Context) el.Element {
+					return a.userMessageContent(cx, e)
+				}))
+			} else {
+				bubble.Child(a.userMessageContent(cx, e))
+			}
 		}
 		if len(e.attachments) > 0 {
 			bubble.Gap(10).Child(a.conversationAttachments(cx, e.attachments, e.key, false))

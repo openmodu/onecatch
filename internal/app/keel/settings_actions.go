@@ -248,5 +248,9 @@ func (a *app) setChatFontSize(value string) {
 	a.ui.Preferences.ChatFontSize = value
 	a.ui.Preferences = normalizeUIPreferences(a.ui.Preferences)
 	a.scroller.Invalidate()
+	if c := a.team.detail; c != nil {
+		c.ui.Preferences.ChatFontSize = a.ui.Preferences.ChatFontSize
+		c.scroller.Invalidate()
+	}
 	a.saveUIPreferences()
 }
