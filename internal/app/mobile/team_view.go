@@ -26,40 +26,80 @@ func teamStatusMeta(status string) (string, color.NRGBA) {
 }
 
 func liquidGlassTrack(surface *el.DivEl) *el.DivEl {
-	tint := color.NRGBA{R: 120, G: 120, B: 128, A: 30}
 	if ui.dark {
-		tint = color.NRGBA{R: 118, G: 118, B: 128, A: 58}
+		tint := color.NRGBA{R: 118, G: 118, B: 128, A: 58}
+		return surface.Glass().GlassTint(tint).GlassClarity(0.20).GlassSpecular(-0.35, -0.9)
 	}
-	return surface.Glass().GlassTint(tint).GlassClarity(0.20).GlassSpecular(-0.35, -0.9)
+	tint := color.NRGBA{R: 118, G: 118, B: 128, A: 26}
+	rim := color.NRGBA{R: 15, G: 23, B: 42, A: 14}
+	return surface.Glass().GlassTint(tint).GlassClarity(0.18).GlassSpecular(-0.35, -0.9).Border(1, rim)
 }
 
 func liquidGlassThumb(surface *el.DivEl) *el.DivEl {
-	tint := color.NRGBA{R: 255, G: 255, B: 255, A: 192}
 	if ui.dark {
-		tint = color.NRGBA{R: 78, G: 78, B: 86, A: 186}
+		tint := color.NRGBA{R: 78, G: 78, B: 86, A: 186}
+		return surface.Glass().GlassTint(tint).GlassClarity(0.32).GlassSpecular(-0.4, -0.9).
+			Active(func(s *el.Style) { s.GlassBoost(0.45) })
 	}
-	return surface.Glass().GlassTint(tint).GlassClarity(0.32).GlassSpecular(-0.4, -0.9).
-		Active(func(s *el.Style) { s.GlassBoost(0.45) })
+	tint := color.NRGBA{R: 255, G: 255, B: 255, A: 214}
+	rim := color.NRGBA{R: 15, G: 23, B: 42, A: 14}
+	return surface.Glass().GlassTint(tint).GlassClarity(0.28).GlassSpecular(-0.4, -0.9).
+		Border(1, rim).Shadow(theme.ElevationSm).
+		Active(func(s *el.Style) { s.GlassBoost(0.40) })
 }
 
 func accentGlass(surface *el.DivEl) *el.DivEl {
 	tint := ui.accentSoft
-	tint.A = 196
 	if ui.dark {
 		tint.A = 178
+		return surface.Glass().GlassTint(tint).GlassClarity(0.30).GlassSpecular(-0.4, -0.9).
+			Active(func(s *el.Style) { s.GlassBoost(0.35) })
 	}
-	return surface.Glass().GlassTint(tint).GlassClarity(0.30).GlassSpecular(-0.4, -0.9).
-		Active(func(s *el.Style) { s.GlassBoost(0.35) })
+	tint.A = 140
+	rim := color.NRGBA{R: 15, G: 118, B: 110, A: 34}
+	return surface.Glass().GlassTint(tint).GlassClarity(0.24).GlassSpecular(-0.4, -0.9).
+		Border(1, rim).
+		Active(func(s *el.Style) { s.GlassBoost(0.30) })
 }
 
 func warningGlass(surface *el.DivEl) *el.DivEl {
 	tint := ui.warningSoft
-	tint.A = 196
 	if ui.dark {
 		tint.A = 188
+		return surface.Glass().GlassTint(tint).GlassClarity(0.28).GlassSpecular(-0.4, -0.9).
+			Active(func(s *el.Style) { s.GlassBoost(0.35) })
 	}
-	return surface.Glass().GlassTint(tint).GlassClarity(0.28).GlassSpecular(-0.4, -0.9).
-		Active(func(s *el.Style) { s.GlassBoost(0.35) })
+	tint.A = 165
+	rim := ui.warningBorder
+	rim.A = 96
+	return surface.Glass().GlassTint(tint).GlassClarity(0.24).GlassSpecular(-0.4, -0.9).
+		Border(1, rim).Shadow(theme.ElevationSm).
+		Active(func(s *el.Style) { s.GlassBoost(0.30) })
+}
+
+// popoverGlass gives floating dropdown popovers clean frosted backdrop blur
+// without the convex fisheye magnification bezel that GlassRegular applies to
+// large containers.
+func popoverGlass(surface *el.DivEl) *el.DivEl {
+	if ui.dark {
+		tint := ui.surface
+		tint.A = 218
+		rim := color.NRGBA{R: 255, G: 255, B: 255, A: 34}
+		return surface.GlassStyle(el.GlassBackdropBlur).GlassTint(tint).
+			Border(1, rim).Shadow(theme.ElevationLg)
+	}
+	tint := color.NRGBA{R: 255, G: 255, B: 255, A: 184}
+	rim := color.NRGBA{R: 15, G: 23, B: 42, A: 20}
+	return surface.GlassStyle(el.GlassBackdropBlur).GlassTint(tint).
+		Border(1, rim).Shadow(theme.ElevationMd)
+}
+
+func glassHairline() el.Element {
+	c := color.NRGBA{R: 120, G: 120, B: 128, A: 36}
+	if ui.dark {
+		c = color.NRGBA{R: 255, G: 255, B: 255, A: 26}
+	}
+	return el.Div().WFull().H(el.Dp(1)).NoShrink().Bg(c)
 }
 
 func (a *client) teamGlassCircle(cx *el.Context, wide bool, iconName, label string, click func()) *el.DivEl {
@@ -195,15 +235,25 @@ func (a *client) modeSwitcher(cx *el.Context, wide bool) el.Element {
 // Row 1: paired computer switcher + Usage / Theme / Refresh buttons.
 // Row 2: full-width 「工作台 | 自主团队」 segmented mode switcher.
 func (a *client) phoneTopChrome(cx *el.Context, dot color.NRGBA, spinning bool, onRefresh func()) el.Element {
+	chev := "chevron-down"
+	textClr, chevClr := ui.ink, ui.muted
+	if a.hostMenuOpen {
+		chev = "chevron-up"
+		textClr, chevClr = ui.accentInk, ui.accentInk
+	}
 	switcher := row().Gap(6).MinH(el.Dp(38)).Px(12).Grow().W(el.Dp(0)).Rounded(19).
-		Bg(ui.surface).Border(1, ui.seam).Name("切换电脑").
-		Active(func(s *el.Style) { s.Bg(ui.subtle) }).
-		OnClick(func() { a.navigate(pairing) }).
+		Name("切换电脑").
+		OnClick(a.toggleHostMenu).
 		Child(
 			el.Div().W(el.Dp(7)).H(el.Dp(7)).NoShrink().Rounded(4).Bg(dot),
-			el.Text(cmp.Or(a.device.Name, "电脑连接")).Grow().W(el.Dp(0)).TextSize(subSize).Medium().MaxLines(1).TextColor(ui.ink),
-			assets.Lucide(cx, "chevron-down", 14, ui.muted),
+			el.Text(cmp.Or(a.device.Name, "电脑连接")).Grow().W(el.Dp(0)).TextSize(subSize).Medium().MaxLines(1).TextColor(textClr),
+			assets.Lucide(cx, chev, 14, chevClr),
 		)
+	if a.hostMenuOpen {
+		accentGlass(switcher)
+	} else {
+		conversationGlass(switcher)
+	}
 
 	utilityRow := row().Gap(7).Px(16).Pt(10).Pb(6).NoShrink().Bg(ui.canvas).Child(
 		switcher,

@@ -9,7 +9,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/dyike/keel/gio/font"
+	"github.com/dyike/keel/ui/core"
 	"github.com/dyike/keel/ui/el"
+	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/theme"
 	accessui "github.com/openmodu/onecatch/internal/app/access"
 	"github.com/openmodu/onecatch/internal/app/keel/assets"
@@ -146,6 +149,16 @@ func (a *client) composeEffortDisplay() string {
 		return effortDisplayLabel(a.composeOpts.DefaultEffort) + "（默认）"
 	}
 	return "默认"
+}
+
+func (a *client) composeModelSummary() string {
+	label := cmp.Or(a.composeModelShortDisplay(), "默认模型")
+	if len(a.availableComposeEfforts()) > 0 {
+		if eff := cmp.Or(strings.TrimSpace(a.reasoningEffort), strings.TrimSpace(a.composeOpts.DefaultEffort)); eff != "" {
+			label += " · " + effortSegmentLabel(eff)
+		}
+	}
+	return label
 }
 
 func (a *client) composeRuntimeSummary() string {
@@ -304,6 +317,15 @@ func (a *client) applyComposeAgent(name string, closePicker bool) {
 	a.loadComposeOptions()
 }
 
+func (a *client) openComposeModel() {
+	if a.busy {
+		return
+	}
+	a.customModelDraft = a.model
+	a.customModelOpen = a.composeIsCustomModel()
+	a.composePicker = composePickerModel
+}
+
 func (a *client) openComposeRuntime() {
 	if a.busy {
 		return
@@ -345,27 +367,47 @@ func (a *client) renderTabletCompose(cx *el.Context, root *el.DivEl) {
 		wtIconClr, wtTextClr = ui.accentInk, ui.accentInk
 	}
 
-	projMaxW := max(float32(96), min(float32(200), paneW*0.26))
-	wtMaxW := max(float32(120), min(float32(280), paneW*0.36))
+	pressTint := color.NRGBA{R: 0, G: 0, B: 0, A: 14}
+	if ui.dark {
+		pressTint = color.NRGBA{R: 255, G: 255, B: 255, A: 16}
+	}
+	vSepClr := color.NRGBA{R: 120, G: 120, B: 128, A: 54}
+	if ui.dark {
+		vSepClr = color.NRGBA{R: 255, G: 255, B: 255, A: 36}
+	}
 
-	projectPill := row().Name("选择项目").Gap(6).H(el.Dp(34)).Px(9).Rounded(10).NoShrink().
-		Active(func(s *el.Style) { s.Bg(ui.subtle) }).
-		OnClick(func() {
-			if !a.busy {
-				cx.Focus("")
-				a.composePicker = composePickerProject
-			}
-		}).
+	projMaxW := max(float32(96), min(float32(190), paneW*0.24))
+	wtMaxW := max(float32(116), min(float32(250), paneW*0.32))
+
+	projectPill := row().Gap(6).H(el.Dp(36)).Px(11).Rounded(18).NoShrink().
 		Child(
-			assets.Lucide(cx, "folder", 15, ui.muted),
-			el.Text(a.projectName(a.project)).TextSize(subSize).Medium().TextColor(ui.ink).MaxLines(1).MaxW(el.Dp(projMaxW)),
-			assets.Lucide(cx, "chevron-down", 12, ui.faint),
+			tabletIcon(cx, "folder", 16, ui.accentInk),
+			el.Text(a.projectName(a.project)).TextSize(subSize).Weight(font.SemiBold).TextColor(ui.ink).MaxLines(1).MaxW(el.Dp(projMaxW)),
 		)
+	if !a.composeProjectLocked {
+		projectPill.Name("选择项目").
+			Active(func(s *el.Style) { s.Bg(pressTint) }).
+			OnClick(func() {
+				if !a.busy {
+					cx.Focus("")
+					a.composePicker = composePickerProject
+				}
+			}).
+			Child(tabletIcon(cx, "chevron-down", 12, ui.faint))
+	}
+	projectPill.Decorate(func(gtx core.C, draw func()) {
+		draw()
+		if gtx.Enabled() {
+			if w, _ := cx.LayoutSize(projectPill); w > 0 {
+				a.composeProjectPillW = w
+			}
+		}
+	})
 
-	contextBar := row().Gap(4).Grow().W(el.Dp(0)).Child(projectPill)
+	contextPill := conversationGlass(row().Gap(4).MinH(el.Dp(48)).Px(6).Rounded(24)).Child(projectPill)
 	if a.harness != "" {
-		worktreePill := row().Name("选择 Worktree 与分支").Gap(6).H(el.Dp(34)).Px(9).Rounded(10).
-			Active(func(s *el.Style) { s.Bg(ui.subtle) }).
+		worktreePill := row().Name("选择 Worktree 与分支").Gap(6).H(el.Dp(36)).Px(11).Rounded(18).
+			Active(func(s *el.Style) { s.Bg(pressTint) }).
 			OnClick(func() {
 				if !a.busy {
 					cx.Focus("")
@@ -375,20 +417,36 @@ func (a *client) renderTabletCompose(cx *el.Context, root *el.DivEl) {
 			Child(
 				assets.Lucide(cx, wtIcon, 15, wtIconClr),
 				el.Text(a.composeWorktreePillLabel(true)).TextSize(subSize).Medium().TextColor(wtTextClr).MaxLines(1).MaxW(el.Dp(wtMaxW)),
-				assets.Lucide(cx, "chevron-down", 12, ui.faint),
+				tabletIcon(cx, "chevron-down", 12, ui.faint),
 			)
-		contextBar.Child(
-			el.Text("/").TextSize(subSize).TextColor(ui.faint).Px(2).NoShrink(),
+		contextPill.Child(
+			el.Div().W(el.Dp(1)).H(el.Dp(18)).NoShrink().Bg(vSepClr),
 			worktreePill,
 		)
 	}
 
-	root.Child(
-		tabletDetailHeader(a.sidebarToggleButton(cx), contextBar, nil),
-		rule(),
+	headerBar := row().Gap(10).Px(14).H(el.Dp(tabletHeaderHeight)).NoShrink().Child(
+		a.teamGlassSidebarToggle(cx),
+		el.Div().Grow().W(el.Dp(0)).Items(el.Start).Child(contextPill),
 	)
 
-	form := body("new").Px(a.detailInsetX(cx, composeReadingMaxW, 24)).Pt(24).Pb(28).Gap(14)
+	vw, vh := a.usableSize(cx)
+	if a.composeLayoutW != vw {
+		a.composeLayoutW = vw
+		a.composeFullH = vh
+	} else if vh > a.composeFullH {
+		a.composeFullH = vh
+	}
+	minTop := tabletHeaderHeight + 20
+	topPad := minTop
+	if a.composeFullH > 0 {
+		// Optically center within the keyboard-safe region using the full
+		// orientation height so keyboard show/hide never moves the input.
+		topPad = max(minTop, min(float32(220), (a.composeFullH-540)*0.42))
+	}
+
+	padX := a.detailInsetX(cx, composeReadingMaxW, 24)
+	form := body("new").Px(padX).Pt(topPad).Pb(28).Gap(14)
 	errSlot := el.Div().Hidden(a.problem == "")
 	if a.problem != "" {
 		errSlot.Child(a.errorBanner(cx))
@@ -400,30 +458,32 @@ func (a *client) renderTabletCompose(cx *el.Context, root *el.DivEl) {
 			el.Text("没有可用的 Agent").Bold().TextSize(taskTitleSize).TextColor(ui.ink),
 			note("请先在电脑端配置并启用至少一个 Agent，然后返回刷新。"),
 		))
-		root.Child(form)
+		root.Child(form, headerBar.Absolute().Top(0).Left(0).Right(0))
 		return
 	}
 
 	form.Child(a.tabletTaskInput(cx))
-	root.Child(form)
+	// Append the floating Liquid Glass header last so Metal GlassOp captures
+	// and refracts any scrolled content passing underneath it.
+	root.Child(form, headerBar.Absolute().Top(0).Left(0).Right(0))
 }
 
-// Focused multi-line composer card with embedded controls on iPad / tablet.
+// Centered multi-line composer card with embedded controls on iPad / tablet.
 func (a *client) tabletTaskInput(cx *el.Context) el.Element {
 	paneW := a.detailPaneWidth(cx)
 	cardW := min(composeReadingMaxW, max(float32(360), paneW-48))
 
 	input := a.attachPasteReader(el.TextArea().
 		ID("task").Name("任务内容").Bind(&a.draft).ReadOnly(a.busy).
-		Placeholder("描述想让 Agent 完成的任务，例如排查 bug、补充测试或修改代码…").
+		Placeholder("输入任务内容…").
 		AutoGrow(4, 12).
 		TextSize(bodySize).TextColor(ui.ink).
-		MinH(el.Dp(116)).Px(18).Pt(16).Pb(8).
+		MinH(el.Dp(132)).Px(20).Pt(18).Pb(10).
 		Bg(transparent()).Border(0, transparent()).
 		FocusStyle(func(s *el.Style) { s.Bg(transparent()).BorderColor(transparent()) }).
 		WFull().NoShrink(), a.busy)
 
-	imgStripSlot := el.Div().Px(16).Pb(8).Hidden(len(a.pendingImages) == 0)
+	imgStripSlot := el.Div().Px(18).Pb(8).Hidden(len(a.pendingImages) == 0)
 	if strip := a.renderPendingImagesStrip(cx); strip != nil {
 		imgStripSlot.Child(strip)
 	}
@@ -441,6 +501,28 @@ func (a *client) tabletTaskInput(cx *el.Context) el.Element {
 	}
 	a.attachReliableTap(cx, "compose-attach", attach, a.busy, a.pickImages)
 
+	agentPill := row().Name("选择 Agent").Gap(6).H(el.Dp(36)).Px(12).Rounded(18).Bg(ui.subtle).NoShrink().
+		Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
+		OnClick(func() {
+			if !a.busy {
+				cx.Focus("")
+				a.composePicker = composePickerAgent
+			}
+		}).
+		Child(
+			runtimeMark(cx, a.harness, 15),
+			el.Text(cmp.Or(agentName(a.harness), "选择 Agent")).TextSize(subSize).Medium().TextColor(ui.ink).MaxLines(1),
+			tabletIcon(cx, "chevron-down", 12, ui.faint),
+		)
+	agentPill.Decorate(func(gtx core.C, draw func()) {
+		draw()
+		if gtx.Enabled() {
+			if w, _ := cx.LayoutSize(agentPill); w > 0 {
+				a.composeRuntimePillW = w
+			}
+		}
+	})
+
 	permission := a.effectiveComposeSandbox()
 	accessIcon, accessClr, accessBg := sandboxVisual(permission)
 	permBg, permBorder, permTextClr := transparent(), ui.seam, ui.ink
@@ -456,24 +538,23 @@ func (a *client) tabletTaskInput(cx *el.Context) el.Element {
 			}
 		}).
 		Child(
-			assets.Lucide(cx, accessIcon, 14, accessClr),
+			tabletIcon(cx, accessIcon, 14, accessClr),
 			el.Text(composeSandboxShortLabel(permission)).TextSize(subSize).Medium().TextColor(permTextClr).MaxLines(1),
-			assets.Lucide(cx, "chevron-down", 12, ui.faint),
+			tabletIcon(cx, "chevron-down", 12, ui.faint),
 		)
 
-	runtimeTextMaxW := max(float32(96), cardW-296)
-	runtimePill := row().Name("选择运行配置").Gap(6).H(el.Dp(36)).Px(12).Rounded(18).Bg(ui.subtle).
+	modelMaxW := max(float32(96), min(float32(220), cardW-350))
+	modelPill := row().Name("选择模型").Gap(5).H(el.Dp(36)).Px(12).Rounded(18).Bg(ui.subtle).NoShrink().
 		Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
 		OnClick(func() {
 			if !a.busy {
 				cx.Focus("")
-				a.openComposeRuntime()
+				a.openComposeModel()
 			}
 		}).
 		Child(
-			runtimeMark(cx, a.harness, 15),
-			el.Text(a.composeRuntimeSummary()).TextSize(subSize).Medium().TextColor(ui.ink).MaxLines(1).MaxW(el.Dp(runtimeTextMaxW)),
-			assets.Lucide(cx, "chevron-down", 12, ui.faint),
+			el.Text(a.composeModelSummary()).TextSize(subSize).Medium().TextColor(ui.ink).MaxLines(1).MaxW(el.Dp(modelMaxW)),
+			tabletIcon(cx, "chevron-down", 12, ui.faint),
 		)
 
 	ready := a.hasDraft() && !a.busy
@@ -486,12 +567,13 @@ func (a *client) tabletTaskInput(cx *el.Context) el.Element {
 	submit.Child(tabletIcon(cx, "arrow-up", 20, fg))
 	a.attachReliableTap(cx, "compose-submit", submit, !ready, a.send)
 
-	toolbar := row().Gap(8).Px(10).Pt(4).Pb(10).Child(
-		row().Gap(8).Grow().W(el.Dp(0)).Child(attach, permPill, runtimePill),
+	toolbar := row().Gap(8).Px(12).Pt(4).Pb(12).Child(
+		row().Gap(8).Grow().W(el.Dp(0)).Child(attach, agentPill, permPill),
+		modelPill,
 		submit,
 	)
 
-	return el.Div().ID("compose-prompt").Rounded(20).Bg(ui.surface).Border(1, ui.border).Shadow(theme.ElevationSm).Child(
+	return el.Div().ID("compose-prompt").Rounded(22).Bg(ui.surface).Border(1, ui.seam).Shadow(theme.ElevationSm).Child(
 		input,
 		imgStripSlot,
 		toolbar,
@@ -689,11 +771,16 @@ func (a *client) renderComposeRuntimeContent(cx *el.Context, wide bool, listMaxH
 		segActiveBg = ui.subtleHover
 	}
 
-	// 1. Agent segmented switcher (stays open so Model + Effort can be adjusted in one flow).
+	// 1. Agent segmented switcher (scrolls cleanly when > 3 runtimes on phone).
 	runtimes := a.runtimes()
 	if len(runtimes) > 0 {
-		useScroll := len(runtimes) > 4
-		track := row().Gap(3).P(3).Rounded(12).Bg(ui.subtle)
+		useScroll := len(runtimes) > 3
+		track := row().Gap(3).P(3).Rounded(16)
+		if wide {
+			liquidGlassTrack(track)
+		} else {
+			track.Rounded(12).Bg(ui.subtle)
+		}
 		if useScroll {
 			track.ScrollX().Scrollbars(el.ScrollbarHidden)
 		}
@@ -701,7 +788,10 @@ func (a *client) renderComposeRuntimeContent(cx *el.Context, wide bool, listMaxH
 			name := name
 			selected := a.harness == name
 			fg := ui.muted
-			seg := row().Name(name).Gap(5).H(el.Dp(34)).Px(10).Rounded(9).Justify(el.Center)
+			seg := row().Name(name).Gap(5).H(el.Dp(34)).Px(10).Rounded(13).Justify(el.Center)
+			if !wide {
+				seg.Rounded(9)
+			}
 			if !useScroll {
 				seg.Grow().W(el.Dp(0))
 			} else {
@@ -709,9 +799,13 @@ func (a *client) renderComposeRuntimeContent(cx *el.Context, wide bool, listMaxH
 			}
 			if selected {
 				fg = ui.ink
-				seg.Bg(segActiveBg).Shadow(theme.ElevationSm)
-				if ui.dark {
-					seg.Border(1, ui.border)
+				if wide {
+					liquidGlassThumb(seg)
+				} else {
+					seg.Bg(segActiveBg).Shadow(theme.ElevationSm)
+					if ui.dark {
+						seg.Border(1, ui.border)
+					}
 				}
 			} else {
 				seg.Active(func(s *el.Style) { s.Bg(ui.subtleHover) })
@@ -725,7 +819,11 @@ func (a *client) renderComposeRuntimeContent(cx *el.Context, wide bool, listMaxH
 		body.Child(track)
 	}
 
-	body.Child(rule())
+	if wide {
+		body.Child(glassHairline())
+	} else {
+		body.Child(rule())
+	}
 
 	// 2. Compact model list + optional custom model ID input.
 	modelList := el.Div().ScrollY().MaxH(el.Dp(listMaxH)).Gap(2)
@@ -733,10 +831,8 @@ func (a *client) renderComposeRuntimeContent(cx *el.Context, wide bool, listMaxH
 		modelList.Pr(6)
 	}
 	modelRow := func(name, titleText, subText string, selected bool, fn func()) el.Element {
-		bg := transparent()
 		titleClr := ui.ink
 		if selected {
-			bg = ui.accentSoft
 			titleClr = ui.accentInk
 		}
 		col := el.Div().Grow().W(el.Dp(0)).Gap(1).Child(
@@ -745,12 +841,18 @@ func (a *client) renderComposeRuntimeContent(cx *el.Context, wide bool, listMaxH
 		if subText != "" {
 			col.Child(el.Text(subText).TextSize(microSize).TextColor(ui.muted).MaxLines(1))
 		}
-		r := row().Name(name).Gap(8).MinH(el.Dp(40)).Px(10).Py(6).Rounded(10).Bg(bg).
-			Active(func(s *el.Style) { s.Bg(ui.subtle) }).
+		r := row().Name(name).Gap(8).MinH(el.Dp(40)).Px(10).Py(6).Rounded(12).
 			OnClick(fn).
 			Child(col)
 		if selected {
+			if wide {
+				accentGlass(r)
+			} else {
+				r.Rounded(10).Bg(ui.accentSoft)
+			}
 			r.Child(assets.Lucide(cx, "check", 15, ui.accentInk))
+		} else {
+			r.Active(func(s *el.Style) { s.Bg(ui.subtle) })
 		}
 		return r
 	}
@@ -822,99 +924,177 @@ func (a *client) renderComposeRuntimeContent(cx *el.Context, wide bool, listMaxH
 			))
 	}
 
-	// 3. Thinking effort segmented bar.
-	efforts := a.availableComposeEfforts()
-	if len(efforts) > 0 {
-		body.Child(rule())
-		activeEffort := cmp.Or(strings.TrimSpace(a.reasoningEffort), strings.TrimSpace(a.composeOpts.DefaultEffort))
-		desc := effortDescription(a.reasoningEffort)
-		if a.reasoningEffort == "" && activeEffort != "" {
-			desc = "默认 · " + effortDisplayLabel(activeEffort)
+	// 3. Thinking effort discrete slider (shared with iPad & Desktop).
+	if efforts := a.availableComposeEfforts(); len(efforts) > 0 {
+		if wide {
+			body.Child(glassHairline())
+		} else {
+			body.Child(rule())
 		}
-		body.Child(row().Gap(8).Px(2).Child(
-			el.Text("思考等级").TextSize(microSize).Medium().TextColor(ui.muted).NoShrink(),
-			el.Div().Grow().W(el.Dp(0)).Items(el.End).Child(
-				el.Text(desc).TextSize(microSize).TextColor(ui.muted).MaxLines(1),
-			),
-		))
-		levels := make([]string, 0, len(efforts)+1)
-		levels = append(levels, "")
-		levels = append(levels, efforts...)
-		useScroll := len(levels) > 6
-		track := row().Gap(2).P(3).Rounded(10).Bg(ui.subtle)
-		if useScroll {
-			track.ScrollX().Scrollbars(el.ScrollbarHidden)
-		}
-		for _, lvl := range levels {
-			lvl := lvl
-			selected := a.reasoningEffort == lvl
-			fg := ui.muted
-			seg := row().Name(effortDisplayLabel(lvl)).H(el.Dp(32)).Px(8).Rounded(8).Justify(el.Center)
-			if !useScroll {
-				seg.Grow().W(el.Dp(0))
-			} else {
-				seg.NoShrink()
-			}
-			if selected {
-				fg = ui.ink
-				seg.Bg(segActiveBg).Shadow(theme.ElevationSm)
-				if ui.dark {
-					seg.Border(1, ui.border)
-				}
-			} else {
-				seg.Active(func(s *el.Style) { s.Bg(ui.subtleHover) })
-			}
-			seg.OnClick(func() { a.reasoningEffort = lvl }).Child(
-				el.Text(effortSegmentLabel(lvl)).TextSize(captionSize).Medium().TextColor(fg).MaxLines(1),
-			)
-			track.Child(seg)
-		}
-		body.Child(track)
+		body.Child(a.renderTabletEffortSlider(cx, efforts))
 	}
 
 	return body
 }
 
-func (a *client) renderTabletRuntimePopover(cx *el.Context) el.Element {
-	safe := a.safeInsets()
-	width, height := a.usableSize(cx)
-	enter := a.sampleOverlayEnter(cx, "compose-runtime", menuEnterAnim)
-	dismiss := func() {
-		if !a.busy {
-			a.composePicker = composePickerNone
+func (a *client) renderTabletEffortSlider(cx *el.Context, efforts []string) el.Element {
+	levels := make([]string, 0, len(efforts)+1)
+	levels = append(levels, "")
+	levels = append(levels, efforts...)
+	index := slices.Index(levels, a.reasoningEffort)
+	if index < 0 {
+		index = 0
+	}
+	if a.composeEffortSlider == nil {
+		a.composeEffortSlider = kit.Slider("", 0, 1).Step(1).OnChange(func(position float64) {
+			curEfforts := a.availableComposeEfforts()
+			choices := make([]string, 0, len(curEfforts)+1)
+			choices = append(choices, "")
+			choices = append(choices, curEfforts...)
+			i := int(position + 0.5)
+			if i < 0 || i >= len(choices) {
+				return
+			}
+			a.reasoningEffort = choices[i]
+		})
+	}
+	slider := a.composeEffortSlider
+	disabled := a.busy || len(levels) < 2
+	slider.Appearance(func(style *kit.SliderAppearance) {
+		style.TrackSize, style.ThumbSize = 26, 34
+		style.TrackRadius, style.ThumbRadius, style.ThumbBorderWidth = 13, 17, 0
+		style.TrackColor = color.NRGBA{}
+		style.FillColor = color.NRGBA{}
+		style.ThumbColor = ui.ink
+		if disabled {
+			style.ThumbColor = ui.muted
+		}
+	})
+	slider.SetRange(0, float64(max(0, len(levels)-1)))
+	slider.SetValue(float64(index))
+
+	fraction := float32(0)
+	if len(levels) > 1 {
+		fraction = float32(index) / float32(len(levels)-1)
+	}
+	blend := func(a, b color.NRGBA, t float32) color.NRGBA {
+		return color.NRGBA{
+			R: uint8(float32(a.R)*(1-t) + float32(b.R)*t + 0.5),
+			G: uint8(float32(a.G)*(1-t) + float32(b.G)*t + 0.5),
+			B: uint8(float32(a.B)*(1-t) + float32(b.B)*t + 0.5),
+			A: 255,
 		}
 	}
-
-	scrim := color.NRGBA{A: 24}
+	fill := blend(ui.subtleHover, ui.ink, 0.24)
 	if ui.dark {
-		scrim.A = 64
+		fill = blend(ui.subtleHover, ui.ink, 0.28)
+	}
+	rail := el.Div().Absolute().Left(0).Right(0).Top(4).H(el.Dp(26)).Rounded(13).Bg(ui.subtleHover).Row().Child(
+		el.Div().W(el.Dp(17)).NoShrink(),
+		el.Div().Grow().W(el.Dp(0)).HFull().Row().Child(el.Div().W(el.Frac(fraction)).HFull().Bg(fill)),
+		el.Div().W(el.Dp(17)).NoShrink(),
+	)
+	if index > 0 {
+		rail.Child(el.Div().Absolute().Left(0).Top(0).Size(el.Dp(26)).RoundedCorners(13, 0, 0, 13).Bg(fill))
+	}
+	control := slider.Render(cx).(*el.DivEl).Name("思考等级").Disabled(disabled)
+	track := el.Div().WFull().Child(rail, control)
+	if len(levels) > 1 {
+		dots := el.Div().Absolute().Left(15).Right(15).Top(15).Row().Justify(el.SpaceBetween)
+		for i := range levels {
+			dot := el.Div().Size(el.Dp(4)).Rounded(2).Bg(ui.muted)
+			if i == index {
+				dot.Opacity(0)
+			}
+			dots.Child(dot)
+		}
+		track.Child(dots)
+	}
+
+	activeLabel := effortDisplayLabel(a.reasoningEffort)
+	if a.reasoningEffort == "" {
+		if def := strings.TrimSpace(a.composeOpts.DefaultEffort); def != "" {
+			activeLabel = "默认 · " + effortDisplayLabel(def)
+		} else {
+			activeLabel = "默认"
+		}
+	}
+	ticks := row().WFull().Justify(el.SpaceBetween).Px(4)
+	for i, lvl := range levels {
+		lvl := lvl
+		clr := ui.faint
+		if i == index {
+			clr = ui.ink
+		}
+		ticks.Child(
+			el.Div().Name(effortDisplayLabel(lvl)).Px(4).Py(2).Rounded(6).
+				OnClick(func() {
+					if !disabled {
+						a.reasoningEffort = lvl
+					}
+				}).
+				Child(el.Text(effortSegmentLabel(lvl)).TextSize(microSize).Medium().TextColor(clr).MaxLines(1)),
+		)
+	}
+	return el.Div().Gap(6).Px(2).Pt(2).Child(
+		row().Gap(8).Child(
+			el.Text("思考等级").TextSize(captionSize).Medium().TextColor(ui.muted).NoShrink(),
+			el.Div().Grow(),
+			el.Text(activeLabel).TextSize(captionSize+1).Weight(font.SemiBold).TextColor(ui.ink).MaxLines(1),
+		),
+		track,
+		ticks,
+	)
+}
+
+func (a *client) tabletComposeTopPad() float32 {
+	minTop := tabletHeaderHeight + 20
+	if a.composeFullH > 0 {
+		return max(minTop, min(float32(220), (a.composeFullH-540)*0.42))
+	}
+	return minTop
+}
+
+// renderTabletAnchoredPopover positions a translucent Liquid Glass dropdown
+// list directly beside its trigger pill inside the iPad detail pane.
+func (a *client) renderTabletAnchoredPopover(cx *el.Context, key, dismissName string, anchorLeft, anchorTop, popW, estH float32, preferAbove bool, content el.Element, dismiss func()) el.Element {
+	safe := a.safeInsets()
+	width, height := a.usableSize(cx)
+	enter := a.sampleOverlayEnter(cx, key, menuEnterAnim)
+
+	scrim := color.NRGBA{A: 10}
+	if ui.dark {
+		scrim.A = 26
 	}
 	scrim.A = uint8(float32(scrim.A) * enter)
+
 	dockedSide := a.activeSidebarWidth(width)
-	paneW := max(float32(340), width-dockedSide)
-	popW := min(float32(420), max(float32(320), paneW-48))
-	listMaxH := float32(210)
+	paneW := max(float32(320), width-dockedSide)
+	popW = min(popW, max(float32(220), paneW-28))
+	left := max(float32(14), min(anchorLeft, paneW-popW-14))
+
+	maxH := max(float32(200), height-96)
+	popover := popoverGlass(el.Div().W(el.Dp(popW)).NoShrink().Rounded(20)).
+		Opacity(enter).Child(content)
 	if height > 0 {
-		listMaxH = min(220, max(110, height*0.30))
+		popover.MaxH(el.Dp(maxH))
 	}
 
-	content := a.renderComposeRuntimeContent(cx, true, listMaxH).Px(14).Py(14)
-	popover := el.Div().W(el.Dp(popW)).NoShrink().Rounded(20).Bg(ui.surface).Border(1, ui.seam).
-		Shadow(theme.ElevationLg).Opacity(enter).Translate(0, -8*(1-enter)).Child(content)
-	if height > 0 {
-		popover.MaxH(el.Dp(max(220, height-36)))
-	}
-
-	// Anchor neatly right under the composer card with an 8dp gap on standard
-	// tablet heights; vertically center when viewport height is tight.
-	var topGutter *el.DivEl
-	if height >= 580 {
-		topGutter = el.Div().H(el.Dp(274)).WFull().NoShrink().Name("关闭运行配置").OnClick(dismiss)
+	var topGutter, botGutter *el.DivEl
+	if preferAbove && height > 0 && height-anchorTop < min(estH, maxH) {
+		// Flip cleanly above the trigger row when near the bottom edge.
+		popover.Translate(0, 6*(1-enter))
+		topGutter = el.Div().Grow().WFull().Name(dismissName).OnClick(dismiss)
+		botSpace := max(float32(16), height-anchorTop+52)
+		botGutter = el.Div().H(el.Dp(botSpace)).WFull().NoShrink().OnClick(dismiss)
 	} else {
-		topGutter = el.Div().Grow().WFull().Name("关闭运行配置").OnClick(dismiss)
+		popover.Translate(0, -6*(1-enter))
+		topClamped := max(float32(10), min(anchorTop, max(float32(10), height-min(estH, maxH)-16)))
+		topGutter = el.Div().H(el.Dp(topClamped)).WFull().NoShrink().Name(dismissName).OnClick(dismiss)
+		botGutter = el.Div().Grow().WFull().OnClick(dismiss)
 	}
-	botGutter := el.Div().Grow().WFull().OnClick(dismiss)
-	leftGutter := el.Div().Grow().W(el.Dp(0)).OnClick(dismiss)
+
+	leftGutter := el.Div().W(el.Dp(left)).NoShrink().OnClick(dismiss)
 	rightGutter := el.Div().Grow().W(el.Dp(0)).OnClick(dismiss)
 	midRow := el.Div().Row().WFull().Items(el.Stretch).Child(leftGutter, popover, rightGutter)
 	stage := el.Div().Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(safe.Left+dockedSide).Right(safe.Right).
@@ -926,12 +1106,477 @@ func (a *client) renderTabletRuntimePopover(cx *el.Context) el.Element {
 	return overlay.Child(stage)
 }
 
+func (a *client) renderTabletRuntimePopover(cx *el.Context) el.Element {
+	_, height := a.usableSize(cx)
+	dismiss := func() {
+		if !a.busy {
+			a.composePicker = composePickerNone
+		}
+	}
+	pressTint := color.NRGBA{R: 0, G: 0, B: 0, A: 14}
+	if ui.dark {
+		pressTint = color.NRGBA{R: 255, G: 255, B: 255, A: 16}
+	}
+	vSepClr := color.NRGBA{R: 120, G: 120, B: 128, A: 36}
+	if ui.dark {
+		vSepClr = color.NRGBA{R: 255, G: 255, B: 255, A: 26}
+	}
+
+	listMaxH := float32(236)
+	if height > 0 {
+		listMaxH = min(260, max(120, height*0.34))
+	}
+
+	// Left column: vertical Agent list (full untruncated names, zero clipping).
+	agentCol := el.Div().W(el.Dp(146)).NoShrink().ScrollY().MaxH(el.Dp(listMaxH + 74)).P(6).Gap(2)
+	for _, name := range a.runtimes() {
+		name := name
+		selected := a.harness == name
+		fg := ui.ink
+		if selected {
+			fg = ui.accentInk
+		}
+		item := row().Name(name).Gap(8).MinH(el.Dp(38)).Px(10).Py(6).Rounded(12).
+			OnClick(func() { a.applyComposeAgent(name, false) }).
+			Child(
+				runtimeMark(cx, name, 15),
+				el.Text(agentName(name)).TextSize(captionSize+1).Medium().TextColor(fg).MaxLines(1).Grow().W(el.Dp(0)),
+			)
+		if selected {
+			accentGlass(item)
+			item.Child(tabletIcon(cx, "chevron-right", 12, ui.accentInk))
+		} else {
+			item.Active(func(s *el.Style) { s.Bg(pressTint) })
+		}
+		agentCol.Child(item)
+	}
+
+	// Right column: Model list + optional custom model ID + compact Effort selector.
+	modelList := el.Div().ScrollY().MaxH(el.Dp(listMaxH)).Gap(2).Pr(4)
+	modelRow := func(name, titleText, subText string, selected bool, fn func()) el.Element {
+		titleClr := ui.ink
+		if selected {
+			titleClr = ui.accentInk
+		}
+		col := el.Div().Grow().W(el.Dp(0)).Gap(1).Child(
+			el.Text(titleText).TextSize(subSize).Medium().TextColor(titleClr).MaxLines(1),
+		)
+		if subText != "" {
+			col.Child(el.Text(subText).TextSize(microSize).TextColor(ui.muted).MaxLines(1))
+		}
+		checkSlot := el.Div().W(el.Dp(16)).NoShrink().Center()
+		if selected {
+			checkSlot.Child(tabletIcon(cx, "check", 14, ui.accentInk))
+		}
+		r := row().Name(name).Gap(8).MinH(el.Dp(38)).Px(10).Py(6).Rounded(12).
+			OnClick(fn).
+			Child(col, checkSlot)
+		if selected {
+			accentGlass(r)
+		} else {
+			r.Active(func(s *el.Style) { s.Bg(pressTint) })
+		}
+		return r
+	}
+
+	defSub := ""
+	if a.composeOpts.DefaultModel != "" {
+		defSub = a.composeOpts.DefaultModel
+	}
+	modelList.Child(modelRow("默认模型", "默认模型", defSub, a.model == "", func() {
+		a.model = ""
+		a.customModelDraft = ""
+		a.customModelOpen = false
+		if a.reasoningEffort != "" && !slices.Contains(a.availableComposeEfforts(), a.reasoningEffort) {
+			a.reasoningEffort = ""
+		}
+	}))
+	for _, m := range a.composeOpts.Models {
+		m := m
+		label := cmp.Or(m.DisplayName, m.Model)
+		sub := m.Description
+		if sub == "" && label != m.Model {
+			sub = m.Model
+		}
+		modelList.Child(modelRow(label, label, sub, a.model == m.Model, func() {
+			a.model = m.Model
+			a.customModelDraft = m.Model
+			a.customModelOpen = false
+			if a.reasoningEffort != "" && !slices.Contains(a.availableComposeEfforts(), a.reasoningEffort) {
+				a.reasoningEffort = m.DefaultEffort
+			}
+		}))
+	}
+
+	rightCol := el.Div().Grow().W(el.Dp(0)).P(8).Gap(8).Child(modelList)
+	if a.customModelOpen || a.composeIsCustomModel() {
+		if a.customModelFocusPending {
+			cx.Focus("custom-model")
+			if _, ok := cx.InputSelection("custom-model"); ok {
+				end := utf8.RuneCountInString(a.customModelDraft)
+				cx.SelectInput("custom-model", end, end)
+				a.customModelFocusPending = false
+			}
+		}
+		applyCustom := func() {
+			a.model = strings.TrimSpace(a.customModelDraft)
+			a.customModelOpen = a.composeIsCustomModel()
+		}
+		customBtn := primaryButton("使用", nil, false).MinH(el.Dp(38)).Px(12)
+		a.attachReliableTap(cx, "compose-custom-model", customBtn, false, applyCustom)
+		rightCol.Child(el.Div().Gap(5).Child(
+			sectionLabel("自定义模型 ID（可选）"),
+			row().Gap(6).Child(
+				a.styledInputSize(cx, "custom-model", "自定义模型", "例如 gpt-5.4", &a.customModelDraft, false, captionSize+1).
+					Mono().H(el.Dp(38)).Grow().W(el.Dp(0)).OnSubmit(func(string) { applyCustom() }),
+				customBtn,
+			),
+		))
+	} else {
+		rightCol.Child(row().Name("自定义模型 ID").Gap(6).H(el.Dp(32)).Px(10).Rounded(10).
+			Active(func(s *el.Style) { s.Bg(pressTint) }).
+			OnClick(func() {
+				a.customModelDraft = a.model
+				a.customModelOpen = true
+				a.customModelFocusPending = true
+			}).
+			Child(
+				tabletIcon(cx, "plus", 13, ui.muted),
+				el.Text("自定义模型 ID…").TextSize(captionSize).TextColor(ui.muted),
+			))
+	}
+
+	if efforts := a.availableComposeEfforts(); len(efforts) > 0 {
+		rightCol.Child(glassHairline())
+		levels := make([]string, 0, len(efforts)+1)
+		levels = append(levels, "")
+		levels = append(levels, efforts...)
+		track := liquidGlassTrack(row().Gap(2).P(2).Rounded(12))
+		if len(levels) > 6 {
+			track.ScrollX().Scrollbars(el.ScrollbarHidden)
+		}
+		for _, lvl := range levels {
+			lvl := lvl
+			selected := a.reasoningEffort == lvl
+			fg := ui.muted
+			seg := row().Name(effortDisplayLabel(lvl)).H(el.Dp(28)).Px(6).Rounded(10).Justify(el.Center)
+			if len(levels) <= 6 {
+				seg.Grow().W(el.Dp(0))
+			} else {
+				seg.NoShrink()
+			}
+			if selected {
+				fg = ui.ink
+				liquidGlassThumb(seg)
+			} else {
+				seg.Active(func(s *el.Style) { s.Bg(pressTint) })
+			}
+			seg.OnClick(func() { a.reasoningEffort = lvl }).Child(
+				el.Text(effortSegmentLabel(lvl)).TextSize(microSize+1).Medium().TextColor(fg).MaxLines(1),
+			)
+			track.Child(seg)
+		}
+		rightCol.Child(
+			row().Px(2).Child(
+				el.Text("思考等级").TextSize(microSize).Medium().TextColor(ui.muted),
+				el.Div().Grow(),
+				el.Text(effortDescription(a.reasoningEffort)).TextSize(microSize).TextColor(ui.faint).MaxLines(1),
+			),
+			track,
+		)
+	}
+
+	content := el.Div().Row().WFull().Items(el.Stretch).Child(
+		agentCol,
+		el.Div().W(el.Dp(1)).NoShrink().Bg(vSepClr),
+		rightCol,
+	)
+
+	padX := a.detailInsetX(cx, composeReadingMaxW, 24)
+	anchorLeft := padX + 56
+	anchorTop := a.tabletComposeTopPad() + 206
+	return a.renderTabletAnchoredPopover(cx, "compose-runtime", "关闭运行配置", anchorLeft, anchorTop, 420, 340, true, content, dismiss)
+}
+
+func (a *client) renderTabletComposeDropdown(cx *el.Context) el.Element {
+	dismiss := func() {
+		if !a.busy {
+			a.composePicker = composePickerNone
+		}
+	}
+	pressTint := color.NRGBA{R: 0, G: 0, B: 0, A: 14}
+	if ui.dark {
+		pressTint = color.NRGBA{R: 255, G: 255, B: 255, A: 16}
+	}
+
+	_, vh := a.usableSize(cx)
+	listMaxH := float32(340)
+	if vh > 0 {
+		listMaxH = min(380, max(160, vh*0.48))
+	}
+	list := el.Div().ScrollY().MaxH(el.Dp(listMaxH)).Pt(6).Pl(6).Pr(10).Pb(10).Gap(2)
+
+	dropRow := func(name, titleText, subText string, icon el.Element, selected, disabled bool, fn func()) el.Element {
+		titleClr := ui.ink
+		if selected {
+			titleClr = ui.accentInk
+		} else if disabled {
+			titleClr = ui.faint
+		}
+		col := el.Div().Grow().W(el.Dp(0)).Gap(1).Child(
+			el.Text(titleText).TextSize(subSize).Medium().TextColor(titleClr).MaxLines(1),
+		)
+		if subText != "" {
+			col.Child(el.Text(subText).TextSize(microSize).TextColor(ui.muted).MaxLines(1))
+		}
+		checkSlot := el.Div().W(el.Dp(16)).NoShrink().Center()
+		if selected {
+			checkSlot.Child(tabletIcon(cx, "check", 14, ui.accentInk))
+		}
+		r := row().Name(name).Gap(10).MinH(el.Dp(42)).Px(10).Py(7).Rounded(12)
+		if icon != nil {
+			r.Child(icon)
+		}
+		r.Child(col, checkSlot)
+		if selected {
+			accentGlass(r)
+		} else if !disabled {
+			r.Active(func(s *el.Style) { s.Bg(pressTint) })
+		}
+		if !disabled {
+			r.OnClick(fn)
+		}
+		return r
+	}
+
+	padX := a.detailInsetX(cx, composeReadingMaxW, 24)
+	paneW := a.detailPaneWidth(cx)
+	cardW := min(composeReadingMaxW, max(float32(360), paneW-48))
+	switch a.composePicker {
+	case composePickerAgent:
+		for _, name := range a.runtimes() {
+			name := name
+			selected := a.harness == name
+			list.Child(dropRow(name, agentName(name), "",
+				runtimeMark(cx, name, 16), selected, false, func() {
+					a.selectComposeAgent(name)
+				}))
+		}
+		anchorLeft := padX + 56
+		anchorTop := a.tabletComposeTopPad() + 204
+		return a.renderTabletAnchoredPopover(cx, "compose-agent", "关闭", anchorLeft, anchorTop, 224, 240, true, list, dismiss)
+
+	case composePickerModel:
+		defSub := ""
+		if a.composeOpts.DefaultModel != "" {
+			defSub = a.composeOpts.DefaultModel
+		}
+		modelScroll := el.Div().ScrollY().MaxH(el.Dp(min(float32(260), listMaxH))).Gap(2).Pr(6)
+		modelScroll.Child(dropRow("默认模型", "默认模型", defSub, nil, a.model == "", false, func() {
+			a.model = ""
+			a.customModelDraft = ""
+			a.customModelOpen = false
+			if a.reasoningEffort != "" && !slices.Contains(a.availableComposeEfforts(), a.reasoningEffort) {
+				a.reasoningEffort = ""
+			}
+			a.composePicker = composePickerNone
+		}))
+		for _, m := range a.composeOpts.Models {
+			m := m
+			label := cmp.Or(m.DisplayName, m.Model)
+			sub := m.Description
+			if sub == "" && label != m.Model {
+				sub = m.Model
+			}
+			modelScroll.Child(dropRow(label, label, sub, nil, a.model == m.Model, false, func() {
+				a.model = m.Model
+				a.customModelDraft = m.Model
+				a.customModelOpen = false
+				if a.reasoningEffort != "" && !slices.Contains(a.availableComposeEfforts(), a.reasoningEffort) {
+					a.reasoningEffort = m.DefaultEffort
+				}
+				a.composePicker = composePickerNone
+			}))
+		}
+		panel := el.Div().P(8).Gap(8).Child(modelScroll)
+		if a.customModelOpen || a.composeIsCustomModel() {
+			if a.customModelFocusPending {
+				cx.Focus("custom-model")
+				if _, ok := cx.InputSelection("custom-model"); ok {
+					end := utf8.RuneCountInString(a.customModelDraft)
+					cx.SelectInput("custom-model", end, end)
+					a.customModelFocusPending = false
+				}
+			}
+			applyCustom := func() {
+				a.model = strings.TrimSpace(a.customModelDraft)
+				a.customModelOpen = a.composeIsCustomModel()
+				a.composePicker = composePickerNone
+			}
+			customBtn := primaryButton("使用", nil, false).MinH(el.Dp(38)).Px(12)
+			a.attachReliableTap(cx, "compose-custom-model", customBtn, false, applyCustom)
+			panel.Child(el.Div().Gap(5).Child(
+				sectionLabel("自定义模型 ID（可选）"),
+				row().Gap(6).Child(
+					a.styledInputSize(cx, "custom-model", "自定义模型", "例如 gpt-5.4", &a.customModelDraft, false, captionSize+1).
+						Mono().H(el.Dp(38)).Grow().W(el.Dp(0)).OnSubmit(func(string) { applyCustom() }),
+					customBtn,
+				),
+			))
+		} else {
+			panel.Child(row().Name("自定义模型 ID").Gap(6).H(el.Dp(32)).Px(10).Rounded(10).
+				Active(func(s *el.Style) { s.Bg(pressTint) }).
+				OnClick(func() {
+					a.customModelDraft = a.model
+					a.customModelOpen = true
+					a.customModelFocusPending = true
+				}).
+				Child(
+					tabletIcon(cx, "plus", 13, ui.muted),
+					el.Text("自定义模型 ID…").TextSize(captionSize).TextColor(ui.muted),
+				))
+		}
+		if efforts := a.availableComposeEfforts(); len(efforts) > 0 {
+			panel.Child(glassHairline(), a.renderTabletEffortSlider(cx, efforts))
+		}
+		const popW = float32(296)
+		anchorLeft := padX + cardW - 56 - popW
+		anchorTop := a.tabletComposeTopPad() + 204
+		return a.renderTabletAnchoredPopover(cx, "compose-model", "关闭", anchorLeft, anchorTop, popW, 340, true, panel, dismiss)
+
+	case composePickerProject:
+		for _, p := range a.orderedProjects() {
+			p := p
+			label := a.projectName(p.ID)
+			selected := a.project == p.ID
+			iconFg := ui.muted
+			if selected {
+				iconFg = ui.accentInk
+			}
+			list.Child(dropRow(label, label, shortenPathForMobile(p.Path),
+				tabletIcon(cx, "folder", 16, iconFg), selected, false, func() {
+					a.selectComposeProject(p.ID)
+				}))
+		}
+		return a.renderTabletAnchoredPopover(cx, "compose-project", "关闭", 66, tabletHeaderHeight+2, 290, 320, false, list, dismiss)
+
+	case composePickerWorktree:
+		defDesc := "在项目的当前工作目录中执行"
+		defIcon, defIconClr := "compose-dir", ui.muted
+		if a.composeOpts.AutoWorktree && !a.composeReadOnly() {
+			defDesc = "每个新任务自动创建独立 Worktree"
+			defIcon, defIconClr = "compose-worktree", ui.accentInk
+		}
+		list.Child(
+			dropRow("跟随项目设置", "跟随项目设置", defDesc,
+				assets.Lucide(cx, defIcon, 15, defIconClr),
+				a.worktreeMode == "" && a.worktreeBranch == "", false, func() {
+					a.worktreeMode, a.worktreeID, a.worktreeBranch = "", "", ""
+					a.composePicker = composePickerNone
+				}),
+			dropRow("新建 Worktree", "新建 Worktree", "从当前分支创建独立工作目录",
+				assets.Lucide(cx, "compose-worktree", 15, ui.accentInk),
+				a.worktreeMode == "new", a.composeReadOnly(), func() {
+					a.worktreeMode, a.worktreeID, a.worktreeBranch = "new", "", ""
+					a.composePicker = composePickerNone
+				}),
+			dropRow("项目目录", "项目目录", "在项目主目录中执行任务",
+				assets.Lucide(cx, "compose-dir", 15, ui.muted),
+				a.worktreeMode == "project" && a.worktreeBranch == "", false, func() {
+					a.worktreeMode, a.worktreeID, a.worktreeBranch = "project", "", ""
+					a.composePicker = composePickerNone
+				}),
+		)
+		if len(a.composeOpts.Worktrees) > 0 {
+			list.Child(el.Div().Px(10).Pt(6).Pb(2).Child(sectionLabel("已有 Worktree")))
+			for _, wt := range a.composeOpts.Worktrees {
+				wt := wt
+				lbl := wt.Branch
+				if lbl == "" {
+					lbl = filepath.Base(wt.Root)
+				}
+				wtItemIcon, wtItemClr := "compose-worktree", ui.accentInk
+				if wt.Main {
+					lbl += " · 主目录"
+					wtItemIcon, wtItemClr = "compose-dir", ui.muted
+				}
+				selected := a.worktreeMode == "existing" && a.worktreeID == wt.ContextID
+				list.Child(dropRow("wt-"+wt.ContextID, lbl, shortenPathForMobile(wt.Path),
+					assets.Lucide(cx, wtItemIcon, 15, wtItemClr), selected, wt.Unavailable, func() {
+						a.worktreeMode = "existing"
+						a.worktreeID = wt.ContextID
+						a.worktreeBranch = ""
+						a.composePicker = composePickerNone
+					}))
+			}
+		}
+		if len(a.composeOpts.Branches) > 0 && !a.composeReadOnly() {
+			list.Child(el.Div().Px(10).Pt(6).Pb(2).Child(sectionLabel("Git 分支")))
+			for _, br := range a.composeOpts.Branches {
+				br := br
+				if strings.TrimSpace(br.Name) == "" {
+					continue
+				}
+				sub := "在项目目录切换到此分支运行"
+				if br.Current {
+					sub = "当前检出分支"
+				}
+				selected := a.worktreeBranch == br.Name && a.worktreeMode == "project"
+				list.Child(dropRow("br-"+br.Name, br.Name, sub,
+					assets.Lucide(cx, "compose-branch", 15, ui.accentInk), selected, false, func() {
+						a.worktreeMode = "project"
+						a.worktreeID = ""
+						a.worktreeBranch = br.Name
+						a.composePicker = composePickerNone
+					}))
+			}
+		}
+		projW := a.composeProjectPillW
+		if projW <= 0 {
+			projW = 112
+		}
+		return a.renderTabletAnchoredPopover(cx, "compose-worktree", "关闭", 66+projW+12, tabletHeaderHeight+2, 326, 360, false, list, dismiss)
+
+	case composePickerAccess:
+		remote := a.isRemoteProject(a.project)
+		cur := a.effectiveComposeSandbox()
+		for _, item := range accessui.Options() {
+			blocked := !access.Allowed(item.Value, remote)
+			desc := item.Description
+			if blocked {
+				desc = accessui.RemoteFullUnavailable
+			}
+			iconColor := ui.muted
+			if item.Value == "full" && !blocked {
+				iconColor = ui.warning
+			}
+			list.Child(dropRow(item.Label, item.Label, desc,
+				tabletIcon(cx, item.Icon, 15, iconColor), cur == item.Value, blocked, func() {
+					a.setComposeSandbox(item.Value)
+				}))
+		}
+		rtW := a.composeRuntimePillW
+		if rtW <= 0 {
+			rtW = 184
+		}
+		anchorLeft := padX + 56 + rtW + 8
+		anchorTop := a.tabletComposeTopPad() + 206
+		return a.renderTabletAnchoredPopover(cx, "compose-access", "关闭", anchorLeft, anchorTop, 286, 220, true, list, dismiss)
+	}
+	return nil
+}
+
 func (a *client) renderComposePickerSheet(cx *el.Context) el.Element {
 	vw, vh := a.usableSize(cx)
-	if a.composePicker == composePickerRuntime {
-		if sidebarWidth(vw) > 0 {
+	if sidebarWidth(vw) > 0 {
+		switch a.composePicker {
+		case composePickerRuntime:
 			return a.renderTabletRuntimePopover(cx)
+		case composePickerAgent, composePickerModel, composePickerProject, composePickerWorktree, composePickerAccess:
+			return a.renderTabletComposeDropdown(cx)
 		}
+	}
+	if a.composePicker == composePickerRuntime {
 		listMaxH := float32(220)
 		if vh > 0 {
 			listMaxH = min(240, max(120, vh*0.34))

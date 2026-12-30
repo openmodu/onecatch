@@ -106,7 +106,10 @@ func TestPreview(t *testing.T) {
 	wide("pad_compose_portrait", 744, 1080)
 	a.openComposeRuntime()
 	shot(compose, "compose_runtime")
-	wide("pad_compose_runtime", 1200, 800)
+	a.composePicker = composePickerAgent
+	wide("pad_compose_agent", 1200, 800)
+	a.openComposeModel()
+	wide("pad_compose_model", 1200, 800)
 	a.composePicker = composePickerWorktree
 	shot(compose, "compose_picker")
 	wide("pad_picker", 1100, 740)
@@ -115,8 +118,8 @@ func TestPreview(t *testing.T) {
 	a.dark = true
 	shot(compose, "compose_dark")
 	wide("pad_compose_dark", 1200, 800)
-	a.openComposeRuntime()
-	wide("pad_compose_runtime_dark", 1200, 800)
+	a.openComposeModel()
+	wide("pad_compose_model_dark", 1200, 800)
 	a.composePicker = composePickerNone
 	applyTheme(false)
 	a.dark = false
@@ -199,6 +202,9 @@ func TestPreview(t *testing.T) {
 	}
 	a.hostMenuOpen = true
 	wide("pad_host_switcher", 1200, 800)
+	a.page = inbox
+	wide("phone_host_switcher", 390, 820)
+	a.page = conversation
 	a.hostMenuOpen = false
 	a.devices = savedDevices
 	wide("mini", 1133, 699)

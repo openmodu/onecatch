@@ -119,6 +119,12 @@ type client struct {
 	composeLoading          bool
 	composeReqGen           uint64
 	composePicker           composePickerKind
+	composeProjectLocked    bool
+	composeProjectPillW     float32
+	composeRuntimePillW     float32
+	composeLayoutW          float32
+	composeFullH            float32
+	composeEffortSlider     *kit.SliderView
 	customModelDraft        string
 	customModelOpen         bool
 	customModelFocusPending bool
@@ -453,6 +459,7 @@ func (a *client) navigate(p screen) {
 	a.draft = ""
 	a.pendingImages = nil
 	a.composePicker = composePickerNone
+	a.composeProjectLocked = false
 	a.closeRunMenu()
 	a.closeQueuedEdit()
 	a.closeImagePreview()
@@ -1371,9 +1378,11 @@ func (a *client) openCompose(defaultProject string) {
 // in-progress draft when the user is already composing on iPad split view.
 func (a *client) openOrFocusCompose(projectID string) {
 	a.overlayDrawerOpen = false
+	locked := projectID != "" && a.hasProject(projectID)
+	a.composeProjectLocked = locked
 	if a.page == compose || a.page == inbox {
 		a.page = compose
-		if projectID != "" && a.hasProject(projectID) {
+		if locked {
 			if a.project == "" || a.harness == "" {
 				a.initCompose(projectID)
 			} else if a.project != projectID {
@@ -1390,9 +1399,11 @@ func (a *client) openOrFocusCompose(projectID string) {
 		}
 	}
 	a.openCompose(projectID)
+	a.composeProjectLocked = locked
 }
 
 func (a *client) ensureDefaultCompose() {
+	a.composeProjectLocked = false
 	projects := a.orderedProjects()
 	if len(projects) == 0 {
 		return

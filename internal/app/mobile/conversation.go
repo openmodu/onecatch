@@ -2160,12 +2160,18 @@ func (g *replyGrowth) wrap(cx *el.Context, input *el.InputEl) *el.DivEl {
 const conversationHeaderHeight = 64
 
 func conversationGlass(surface *el.DivEl) *el.DivEl {
-	tint := ui.surface
-	tint.A = 138
 	if ui.dark {
+		tint := ui.surface
 		tint.A = 164
+		return surface.Glass().GlassTint(tint).GlassClarity(0.34).GlassSpecular(-0.4, -0.9).
+			Active(func(s *el.Style) { s.GlassBoost(0.35) })
 	}
-	return surface.Glass().GlassTint(tint).GlassClarity(0.34).GlassSpecular(-0.4, -0.9).
+	// Light mode: keep the tint crystal-clear with a whisper-delicate edge and
+	// airy lift so white glass doesn't wash out against a light canvas.
+	tint := color.NRGBA{R: 255, G: 255, B: 255, A: 92}
+	rim := color.NRGBA{R: 15, G: 23, B: 42, A: 18}
+	return surface.Glass().GlassTint(tint).GlassClarity(0.24).GlassSpecular(-0.4, -0.9).
+		Border(1, rim).Shadow(theme.ElevationSm).
 		Active(func(s *el.Style) { s.GlassBoost(0.35) })
 }
 

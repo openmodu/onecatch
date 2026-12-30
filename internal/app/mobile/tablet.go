@@ -23,8 +23,8 @@ func platformPalette(p mobilePalette) mobilePalette {
 		p.seam, p.subtleHover = theme.RGB(0x38383a), theme.RGB(0x333336)
 		p.muted, p.faint = theme.RGB(0xb3b3ba), theme.RGB(0x9999a2)
 	} else {
-		p.canvas, p.subtle, p.subtleHover = theme.RGB(0xffffff), theme.RGB(0xf3f3f7), theme.RGB(0xe5e5ea)
-		p.seam, p.border = theme.RGB(0xe2e2e7), theme.RGB(0xd1d1d6)
+		p.canvas, p.surface, p.subtle, p.subtleHover = theme.RGB(0xf7f7f9), theme.RGB(0xffffff), theme.RGB(0xefeff4), theme.RGB(0xe5e5ea)
+		p.seam, p.border = theme.RGB(0xe2e2e8), theme.RGB(0xd1d1d6)
 		p.muted, p.faint = theme.RGB(0x606066), theme.RGB(0x707078)
 		p.accentSoft = theme.RGB(0xd8ebe9)
 	}
@@ -34,12 +34,12 @@ func platformPalette(p mobilePalette) mobilePalette {
 var systemSymbols = map[string]string{
 	"panel-left-open": "sidebar.left", "panel-left-close": "sidebar.left", "square-pen": "square.and.pencil",
 	"chart-no-axes-column": "chart.bar", "sun-moon": "circle.lefthalf.filled", "refresh-cw": "arrow.clockwise",
-	"ellipsis": "ellipsis", "plus": "plus", "chevron-down": "chevron.down", "chevron-right": "chevron.right",
+	"ellipsis": "ellipsis", "plus": "plus", "chevron-down": "chevron.down", "chevron-up": "chevron.up", "chevron-right": "chevron.right",
 	"chevron-left": "chevron.left", "paperclip": "paperclip", "arrow-up": "arrow.up", "folder": "folder",
 	"x": "xmark", "lock": "lock", "shield-check": "checkmark.shield", "shield-alert": "exclamationmark.shield",
 	"monitor": "desktopcomputer", "users-round": "person.2", "sparkles": "sparkles",
 	"message-square": "bubble.left.and.bubble.right", "file-text": "doc.text", "list-tree": "list.bullet.indent",
-	"blocks": "number", "check": "checkmark", "clock": "clock", "triangle-alert": "exclamationmark.triangle",
+	"blocks": "number", "check": "checkmark", "clock": "clock", "triangle-alert": "exclamationmark.triangle", "search": "magnifyingglass",
 }
 
 type symbolKey struct {

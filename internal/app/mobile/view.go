@@ -207,7 +207,7 @@ func (a *client) navBar(cx *el.Context, title string, back, refresh func(), trai
 }
 
 func (a *client) Render(cx *el.Context) el.Element {
-	if !a.runMenu.open && !a.queuedEdit.open && !a.confirmStop && a.confirmRecallID == "" && a.composePicker == composePickerNone && !a.team.hasOverlay() {
+	if !a.runMenu.open && !a.queuedEdit.open && !a.confirmStop && a.confirmRecallID == "" && a.composePicker == composePickerNone && !a.team.hasOverlay() && !a.hostMenuOpen {
 		a.sheet = sheetMotion{}
 	}
 	root := el.Div().WFull().HFull().Bg(ui.canvas).TextColor(ui.ink).TextSize(bodySize)
@@ -675,11 +675,7 @@ const pairSplitWidth = 860
 func (a *client) renderPair(cx *el.Context, root *el.DivEl) {
 	width, vh := a.usableSize(cx)
 	inWorkspace := a.usesWorkspaceShell(width)
-	paneW := width
-	if inWorkspace {
-		paneW = a.detailPaneWidth(cx)
-	}
-	split := (!inWorkspace && width >= pairSplitWidth) || (inWorkspace && paneW >= 640)
+	split := !inWorkspace && width >= pairSplitWidth
 	vhInt := int(vh)
 	editingPair := cx.FocusWithin("pair-manual")
 	// Keep manual pairing inputs visible when the soft keyboard shrinks the
@@ -691,73 +687,101 @@ func (a *client) renderPair(cx *el.Context, root *el.DivEl) {
 	a.pairInputFocused = editingPair
 	a.lastViewportH = vhInt
 
-	if inWorkspace {
-		statusRefresh := row().Name("刷新连接状态").Gap(6).H(el.Dp(38)).Px(12).Rounded(10).NoShrink().
-			Bg(ui.subtle).
-			Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
-			OnClick(a.checkDevices).
-			Child(
-				assets.Lucide(cx, "refresh-cw", 15, ui.ink),
-				el.Text("刷新状态").TextSize(captionSize+1).Medium().TextColor(ui.ink),
-			)
-		root.Child(tabletDetailHeader(
-			a.sidebarToggleButton(cx),
-			el.Div().Grow().W(el.Dp(0)).Gap(1).Child(
-				el.Text("电脑连接").Bold().TextSize(navTitleSize).TextColor(ui.ink).MaxLines(1),
-				el.Text("管理已配对的桌面端或添加新设备").TextSize(microSize).TextColor(ui.muted).MaxLines(1),
-			),
-			statusRefresh,
-		))
-	} else if a.device.ID != "" {
-		root.Child(a.navBar(cx, "电脑连接", func() {
-			if !a.busy {
-				a.finishBack()
-			}
-		}, nil, subtleIconButton(cx, "sun-moon", "切换深浅外观", a.toggleTheme)))
+	pairIcon := func(name string, size float32, tint color.NRGBA) el.Element {
+		if inWorkspace || split {
+			return tabletIcon(cx, name, size, tint)
+		}
+		return assets.Lucide(cx, name, size, tint)
 	}
-	panel := body("pair").Gap(16)
+	groupCard := func() *el.DivEl {
+		return el.Div().Rounded(16).Bg(ui.surface).Border(1, ui.seam)
+	}
+	insetRule := func(left float32) el.Element {
+		return el.Div().Pl(left).Child(rule())
+	}
+
+	var floatingHeader *el.DivEl
+	topClearance := float32(14)
+	if inWorkspace {
+		titlePill := conversationGlass(el.Div().Grow().W(el.Dp(0)).H(el.Dp(44)).Justify(el.Center).Rounded(22).Px(16)).
+			Child(el.Text("电脑连接").Weight(font.SemiBold).MaxLines(1).TextSize(navTitleSize).TextColor(ui.ink))
+		refreshBtn := conversationGlass(el.Div().Size(el.Dp(44)).Rounded(22).NoShrink().Center()).
+			Name("刷新连接状态").
+			OnClick(a.checkDevices).
+			Child(tabletIcon(cx, "refresh-cw", 18, ui.ink))
+		floatingHeader = row().Gap(8).Px(14).H(el.Dp(tabletHeaderHeight)).NoShrink().Child(
+			a.teamGlassSidebarToggle(cx),
+			titlePill,
+			refreshBtn,
+		)
+		topClearance = tabletHeaderHeight + 12
+	} else if a.device.ID != "" {
+		backBtn := conversationGlass(el.Div().Size(el.Dp(44)).Rounded(22).NoShrink().Center()).
+			Name("返回").
+			OnClick(func() {
+				if !a.busy {
+					a.finishBack()
+				}
+			}).
+			Child(assets.Lucide(cx, "chevron-left", 19, ui.ink))
+		titlePill := conversationGlass(el.Div().Grow().W(el.Dp(0)).H(el.Dp(44)).Justify(el.Center).Rounded(22).Px(16)).
+			Child(el.Text("电脑连接").Weight(font.SemiBold).MaxLines(1).TextSize(taskTitleSize).TextColor(ui.ink))
+		themeBtn := conversationGlass(el.Div().Size(el.Dp(44)).Rounded(22).NoShrink().Center()).
+			Name("切换深浅外观").
+			OnClick(a.toggleTheme).
+			Child(assets.Lucide(cx, "sun-moon", 18, ui.ink))
+		floatingHeader = row().Gap(8).Px(12).H(el.Dp(conversationHeaderHeight)).NoShrink().Child(
+			backBtn,
+			titlePill,
+			themeBtn,
+		)
+		topClearance = conversationHeaderHeight + 10
+	}
+
+	panel := body("pair").Px(16).Pt(topClearance).Pb(24).Gap(18)
 	// Keep the manual form independent of discovery results and keyboard height.
 	left := panel
 	if inWorkspace {
-		padX := a.detailInsetX(cx, devicesReadingMaxW, 24)
-		if split {
-			panel = el.Div().Grow().H(el.Dp(0)).Px(padX).Pt(20).Gap(18)
-			left = el.Div().ID("pair-devices").W(el.Dp(0)).Grow().HFull().ScrollY().Gap(16).Pb(24)
-		} else {
-			panel = body("pair").Px(padX).Pt(18).Pb(28).Gap(16)
-			left = panel
-		}
+		padX := a.detailInsetX(cx, 620, 24)
+		panel = body("pair").Px(padX).Pt(topClearance).Pb(32).Gap(20)
+		left = panel
 	} else if split {
-		topPad := max(float32(20), min(float32(96), (vh-560)/2))
+		topPad := float32(28)
+		if a.device.ID == "" {
+			topPad = max(float32(24), min(float32(72), (vh-520)/2))
+		} else {
+			topPad = topClearance
+		}
 		panel = el.Div().Grow().H(el.Dp(0)).Px(28).Pt(topPad).Gap(22)
 		left = el.Div().ID("pair-devices").W(el.Dp(0)).Grow().HFull().ScrollY().Gap(18).Pb(24)
 	}
 	if !split && a.pairScrollSeq > 0 {
 		panel.ScrollToEndOn(a.pairScrollSeq)
 	}
-	if split && a.device.ID == "" {
-		panel.Child(row().Gap(16).Hidden(editingPair && vh < 460).Child(brandBadge(cx, 54),
-			el.Div().Grow().W(el.Dp(0)).Gap(5).Child(
-				el.Text("连接到你的电脑").Bold().TextSize(26).TextColor(ui.ink),
-				el.Text("在电脑端打开 OneCatch 的「设置 → 手机连接」，生成一次性配对码。").TextSize(subSize).TextColor(ui.muted)),
-			subtleIconButton(cx, "sun-moon", "切换深浅外观", a.toggleTheme)))
-	} else if a.device.ID == "" {
-		panel.Pt(20)
-		hero := el.Div().Gap(14).Pb(2).Hidden(compactIME).Child(
-			row().Gap(12).Child(
-				brandBadge(cx, 38),
-				el.Div().Grow().Gap(2).Child(
-					el.Text("OneCatch").Bold().TextSize(brandSize).TextColor(ui.ink),
-					el.Text("桌面 Agent 移动伴侣").TextSize(captionSize).TextColor(ui.muted),
+	if a.device.ID == "" {
+		themeBtn := conversationGlass(el.Div().Size(el.Dp(42)).Rounded(21).NoShrink().Center()).
+			Name("切换深浅外观").OnClick(a.toggleTheme).
+			Child(pairIcon("sun-moon", 18, ui.ink))
+		if split {
+			panel.Child(row().Gap(14).Hidden(editingPair && vh < 460).Child(
+				brandBadge(cx, 46),
+				el.Div().Grow().W(el.Dp(0)).Gap(3).Child(
+					el.Text("连接电脑").Bold().TextSize(24).TextColor(ui.ink),
+					el.Text("在电脑端打开 OneCatch「设置 → 手机连接」获取地址与配对码。").TextSize(subSize).TextColor(ui.muted),
 				),
-				subtleIconButton(cx, "sun-moon", "切换深浅外观", a.toggleTheme),
-			),
-			el.Div().Pt(4).Gap(6).Child(
-				el.Text("连接到你的电脑").Bold().TextSize(headingSize).TextColor(ui.ink),
-				note("让手机和电脑处于同一 Wi-Fi，在电脑端「设置 → 手机连接」中开启并获取配对码。"),
-			),
-		)
-		panel.Child(hero)
+				themeBtn,
+			))
+		} else {
+			panel.Pt(20)
+			panel.Child(el.Div().Gap(10).Hidden(compactIME).Child(
+				row().Gap(12).Child(
+					brandBadge(cx, 38),
+					el.Text("连接电脑").Bold().TextSize(22).TextColor(ui.ink).Grow(),
+					themeBtn,
+				),
+				note("在电脑端打开 OneCatch「设置 → 手机连接」获取地址与配对码。"),
+			))
+		}
 	}
 	errSlot := el.Div().Hidden(a.problem == "")
 	if a.problem != "" {
@@ -766,24 +790,22 @@ func (a *client) renderPair(cx *el.Context, root *el.DivEl) {
 	panel.Child(errSlot)
 
 	if len(a.devices) > 0 {
-		deviceCard := card().P(0).Gap(0)
+		deviceCard := groupCard()
 		for i, d := range a.devices {
 			d := d
 			if i > 0 {
-				deviceCard.Child(rule())
+				deviceCard.Child(insetRule(52))
 			}
 			active := d.ID == a.device.ID
-			iconBg, iconFg := ui.subtle, ui.muted
+			iconFg := ui.muted
 			if active {
-				iconBg, iconFg = ui.accentSoft, ui.accentInk
+				iconFg = ui.accentInk
 			}
-			address := row().Gap(6).Child(
-				el.Text(strings.TrimPrefix(d.BaseURL, "https://")).Mono().TextSize(captionSize).MaxLines(1).TextColor(ui.muted).Grow().W(el.Dp(0)),
-			)
+			checkSlot := el.Div().W(el.Dp(18)).NoShrink().Center()
 			if active {
-				address.Child(el.Text("当前选中").NoShrink().TextSize(microSize).Medium().TextColor(ui.accentInk))
+				checkSlot.Child(pairIcon("check", 16, ui.accentInk))
 			}
-			item := row().Gap(10).Px(12).Py(13).
+			item := row().Gap(12).Px(14).Py(12).
 				Active(func(s *el.Style) { s.Bg(ui.subtle) }).
 				OnClick(func() {
 					if !a.busy {
@@ -791,135 +813,145 @@ func (a *client) renderPair(cx *el.Context, root *el.DivEl) {
 					}
 				}).
 				Child(
-					el.Div().W(el.Dp(36)).H(el.Dp(36)).NoShrink().Rounded(10).Center().Bg(iconBg).Child(
-						assets.Lucide(cx, "monitor", 18, iconFg),
-					),
-					el.Div().Grow().W(el.Dp(0)).Gap(3).Child(
-						row().Gap(6).Child(
-							el.Text(d.Name).Bold().TextSize(taskTitleSize).MaxLines(1).TextColor(ui.ink).Grow().W(el.Dp(0)),
+					pairIcon("monitor", 20, iconFg),
+					el.Div().Grow().W(el.Dp(0)).Gap(2).Child(
+						row().Gap(8).Child(
+							el.Text(d.Name).Weight(font.SemiBold).TextSize(subSize+1).MaxLines(1).TextColor(ui.ink).Grow().W(el.Dp(0)),
 							a.deviceStatuses[d.ID].badge(),
 						),
-						address,
+						el.Text(strings.TrimPrefix(d.BaseURL, "https://")).Mono().TextSize(captionSize).MaxLines(1).TextColor(ui.muted),
 					),
+					checkSlot,
 				)
 			deviceCard.Child(item)
 		}
-		header := row().Child(sectionLabel("已配对电脑"), el.Div().Grow())
+		header := row().Px(4).Child(sectionLabel("已配对电脑"), el.Div().Grow())
 		if !inWorkspace {
-			header.Child(subtleIconButton(cx, "refresh-cw", "刷新连接状态", a.checkDevices))
+			header.Child(
+				row().Name("刷新连接状态").Gap(4).H(el.Dp(28)).Px(8).Rounded(8).NoShrink().
+					Active(func(s *el.Style) { s.Bg(ui.subtle) }).
+					OnClick(a.checkDevices).
+					Child(
+						assets.Lucide(cx, "refresh-cw", 13, ui.accentInk),
+						el.Text("刷新").TextSize(captionSize).Medium().TextColor(ui.accentInk),
+					),
+			)
 		}
 		left.Child(el.Div().Gap(8).Hidden(compactIME).Child(header, deviceCard))
 	}
 
-	// Add / pair new desktop section (keep stable sibling structure via Hidden
-	// so focused inputs keep their Keel state keys when IME shrinks the viewport).
-	addSection := el.Div().ID("pair-add").Gap(12)
-	if !split && len(a.devices) > 0 {
-		addSection.Child(el.Div().Hidden(compactIME).Child(sectionLabel("添加新电脑")))
-	}
-
-	discoverCard := card().Gap(12).Hidden(compactIME)
-	discoverCard.Child(
-		el.Div().Gap(3).Child(
-			el.Text("局域网发现").Bold().TextSize(taskTitleSize).TextColor(ui.ink),
-			note("自动扫描同一 Wi-Fi 下的 OneCatch 电脑"),
-		),
-	)
+	// Discovery row / group: native iOS inset-grouped action row that expands
+	// discovered hosts inline without heavy decorative cards.
 	searchLabel := "查找附近的电脑"
-	searchIcon := "search"
+	var searchGlyph el.Element
 	if a.searching {
 		searchLabel = "正在查找…"
-		searchIcon = "loader-circle"
+		searchGlyph = syncIcon(cx, "loader-circle", true)
+	} else {
+		searchGlyph = pairIcon("search", 16, ui.accentInk)
 	}
-	discoverCard.Child(softButton(cx, searchIcon, searchLabel, a.discover))
-	if len(a.nearby) > 0 {
-		foundList := el.Div().Rounded(12).Bg(ui.canvas).Border(1, ui.seam)
-		for i, candidate := range a.nearby {
-			if len(candidate.Addresses) == 0 {
-				continue
-			}
-			addr := candidate.Addresses[0]
-			if i > 0 {
-				foundList.Child(rule())
-			}
-			foundList.Child(
-				row().Gap(10).Px(12).MinH(el.Dp(52)).
-					Active(func(s *el.Style) { s.Bg(ui.subtle) }).
-					OnClick(func() {
-						if !a.busy {
-							a.address = addr
-							a.nearby = nil
-							a.problem = ""
-						}
-					}).
-					Child(
-						assets.Lucide(cx, "monitor", 17, ui.accentInk),
-						el.Div().Grow().W(el.Dp(0)).Gap(2).Child(
-							el.Text(candidate.Name).MaxLines(1).Medium().TextSize(subSize).TextColor(ui.ink),
-							el.Text(addr).Mono().MaxLines(1).TextSize(captionSize).TextColor(ui.muted),
-						),
-						el.Div().Px(10).Py(4).Rounded(8).Bg(ui.accentSoft).Child(
-							el.Text("填入").TextSize(captionSize).Medium().TextColor(ui.accentInk),
-						),
+	discoverAction := row().Name(searchLabel).Gap(10).MinH(el.Dp(48)).Px(14).Py(11).
+		Active(func(s *el.Style) { s.Bg(ui.subtle) }).
+		OnClick(a.discover).
+		Child(
+			searchGlyph,
+			el.Text(searchLabel).Medium().TextSize(subSize+1).TextColor(ui.accentInk).Grow().W(el.Dp(0)),
+			pairIcon("chevron-right", 14, ui.faint),
+		)
+
+	discoverGroup := groupCard().Hidden(compactIME).Child(discoverAction)
+	for _, candidate := range a.nearby {
+		if len(candidate.Addresses) == 0 {
+			continue
+		}
+		addr := candidate.Addresses[0]
+		discoverGroup.Child(
+			insetRule(42),
+			row().Gap(10).Px(14).Py(10).MinH(el.Dp(50)).
+				Active(func(s *el.Style) { s.Bg(ui.subtle) }).
+				OnClick(func() {
+					if !a.busy {
+						a.address = addr
+						a.nearby = nil
+						a.problem = ""
+					}
+				}).
+				Child(
+					pairIcon("monitor", 17, ui.muted),
+					el.Div().Grow().W(el.Dp(0)).Gap(2).Child(
+						el.Text(candidate.Name).MaxLines(1).Medium().TextSize(subSize).TextColor(ui.ink),
+						el.Text(addr).Mono().MaxLines(1).TextSize(captionSize).TextColor(ui.muted),
 					),
-			)
-		}
-		discoverCard.Child(foundList)
+					el.Text("填入").TextSize(captionSize).Medium().TextColor(ui.accentInk).NoShrink(),
+				),
+		)
 	}
+	discoverBlock := el.Div().Gap(8).Hidden(compactIME).Child(
+		el.Div().Px(4).Child(sectionLabel("局域网发现")),
+		discoverGroup,
+		el.Div().Px(4).Child(el.Text("扫描同一 Wi-Fi 下开启手机连接的 OneCatch 电脑。").TextSize(microSize).TextColor(ui.faint).LineHeight(1.4)),
+	)
+
+	// Add / pair new desktop section (keep stable sibling structure via Hidden
+	// so focused inputs keep their Keel state keys when IME shrinks the viewport).
+	addSection := el.Div().ID("pair-add").Gap(16)
 	if split {
-		discoverCard.P(20).Gap(16)
-		if len(a.devices) == 0 {
-			discoverCard.Child(rule(), row().Gap(10).Child(assets.Lucide(cx, "monitor", 18, ui.muted),
-				el.Text("找不到电脑？请确认两台设备连接同一 Wi-Fi，或在右侧手动输入地址。").Grow().W(el.Dp(0)).TextSize(subSize).TextColor(ui.muted).LineHeight(1.5)))
-		}
-		left.Child(discoverCard)
+		left.Child(discoverBlock)
 		addSection.Grow().W(el.Dp(0)).HFull().ScrollY().Pb(20)
 	} else {
-		addSection.Child(discoverCard)
+		addSection.Child(discoverBlock)
 	}
 
-	codeInput := a.styledInput(cx, "code", "一次性配对码", "输入 8 位配对码", &a.code, a.busy).OnSubmit(func(string) { a.pair() })
+	codeInput := a.styledInput(cx, "code", "一次性配对码", "输入 8 位配对码", &a.code, a.busy).
+		Rounded(12).OnSubmit(func(string) { a.pair() })
 	if strings.TrimSpace(a.code) != "" {
 		codeInput.Mono()
 	}
-	pairCard := card().ID("pair-manual").Gap(14).Child(
-		el.Text("手动配对").Bold().TextSize(taskTitleSize).TextColor(ui.ink),
-		el.Div().Gap(6).Child(
-			el.Text("电脑地址").TextSize(subSize).Medium().TextColor(ui.muted),
-			a.styledInput(cx, "address", "电脑地址", "192.168.1.10:9232", &a.address, a.busy).Mono(),
-		),
-		el.Div().Gap(6).Child(
-			el.Text("一次性配对码").TextSize(subSize).Medium().TextColor(ui.muted),
-			codeInput,
-		),
-	)
 	label := "配对并连接"
 	if a.busy && !a.searching {
 		label = "正在连接…"
 	}
-	pairBtn := primaryButton(label, nil, a.busy)
+	pairBtn := primaryButton(label, nil, a.busy).H(el.Dp(46)).Rounded(12)
 	a.attachReliableTap(cx, "pair-submit", pairBtn, a.busy, a.pair)
-	pairCard.Child(
-		pairBtn,
-		row().Gap(7).Pt(2).Child(
-			assets.Lucide(cx, "shield-check", 15, ui.success),
-			el.Text("请核对电脑地址 · 配对码 10 分钟内有效").Grow().TextSize(captionSize).TextColor(ui.muted),
+
+	pairCard := groupCard().ID("pair-manual").P(16).Gap(14).Child(
+		el.Div().Gap(6).Child(
+			el.Text("电脑地址").TextSize(captionSize+1).Medium().TextColor(ui.muted),
+			a.styledInput(cx, "address", "电脑地址", "192.168.1.10:9232", &a.address, a.busy).Mono().Rounded(12),
 		),
+		el.Div().Gap(6).Child(
+			el.Text("一次性配对码").TextSize(captionSize+1).Medium().TextColor(ui.muted),
+			codeInput,
+		),
+		pairBtn,
 	)
-	addSection.Child(pairCard)
 	if split {
-		pairCard.P(20).Gap(16)
+		pairCard.P(18)
 		if vh < 460 {
 			pairCard.P(14).Gap(10)
 			if editingPair && a.pairScrollSeq > 0 {
 				addSection.ScrollToEndOn(a.pairScrollSeq)
 			}
 		}
+	}
+	manualBlock := el.Div().Gap(8).Child(
+		el.Div().Px(4).Child(sectionLabel("手动配对")),
+		pairCard,
+		el.Div().Px(4).Child(el.Text("请核对电脑地址，配对码 10 分钟内有效。").TextSize(microSize).TextColor(ui.faint).LineHeight(1.4)),
+	)
+	addSection.Child(manualBlock)
+
+	if split {
 		panel.Child(el.Div().Row().Grow().H(el.Dp(0)).Gap(20).Child(left, addSection))
 	} else {
 		panel.Child(addSection, el.Div().H(el.Dp(12)))
 	}
 	root.Child(panel)
+	if floatingHeader != nil {
+		// Append the floating Liquid Glass header last so Metal GlassOp
+		// captures and refracts scrolled content underneath it.
+		root.Child(floatingHeader.Absolute().Top(0).Left(0).Right(0))
+	}
 }
 
 func title(r mobile.RunView) string {
@@ -1462,26 +1494,31 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 
 func (a *client) tabletSidebarFooter(cx *el.Context, dot color.NRGBA) el.Element {
 	active := a.hostMenuOpen || a.page == pairing
-	switcherBg := transparent()
-	if active {
-		switcherBg = ui.surface
-	}
 	chevron := "chevron-up"
 	if a.hostMenuOpen {
 		chevron = "chevron-down"
 	}
-	switcher := row().Grow().W(el.Dp(0)).Gap(7).MinH(el.Dp(44)).Px(10).Rounded(14).Bg(switcherBg).Name("切换电脑").
-		Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).OnClick(a.toggleHostMenu).Child(
+	switcherTextClr := ui.ink
+	switcherChevClr := ui.muted
+	if active {
+		switcherTextClr = ui.accentInk
+		switcherChevClr = ui.accentInk
+	}
+	switcher := row().Grow().W(el.Dp(0)).Gap(8).MinH(el.Dp(44)).Px(13).Rounded(22).Name("切换电脑").
+		OnClick(a.toggleHostMenu).Child(
 		el.Div().Size(el.Dp(8)).NoShrink().Rounded(4).Bg(dot),
-		el.Text(cmp.Or(a.device.Name, "电脑连接")).MaxLines(1).Medium().TextSize(bodySize-1).TextColor(ui.ink).Grow().W(el.Dp(0)),
-		assets.Lucide(cx, chevron, 13, ui.faint),
+		el.Text(cmp.Or(a.device.Name, "电脑连接")).MaxLines(1).Medium().TextSize(subSize).TextColor(switcherTextClr).Grow().W(el.Dp(0)),
+		tabletIcon(cx, chevron, 13, switcherChevClr),
 	)
 	if active {
-		switcher.Border(1, ui.seam)
+		accentGlass(switcher)
+	} else {
+		conversationGlass(switcher)
 	}
-	return el.Div().NoShrink().Child(
-		rule(),
-		row().NoShrink().Px(10).Py(8).Gap(4).Bg(ui.subtle).Child(
+
+	return el.Div().NoShrink().Bg(ui.subtle).Child(
+		glassHairline(),
+		row().NoShrink().Px(10).Pt(8).Pb(10).Gap(4).Child(
 			switcher,
 			toolbarIconButton(cx, "chart-no-axes-column", "用量", a.page == usage, func() {
 				if !a.busy {
@@ -1496,37 +1533,53 @@ func (a *client) tabletSidebarFooter(cx *el.Context, dot color.NRGBA) el.Element
 func (a *client) renderHostSwitcherPopover(cx *el.Context) el.Element {
 	safe := a.safeInsets()
 	width, height := a.usableSize(cx)
-	if !a.usesWorkspaceShell(width) {
-		a.closeHostMenu()
-		return nil
-	}
+	wide := a.usesWorkspaceShell(width)
 
-	scrim := color.NRGBA{A: 28}
+	enter := a.sampleOverlayEnter(cx, "host-menu", menuEnterAnim)
+	scrim := color.NRGBA{A: 12}
 	if ui.dark {
-		scrim.A = 64
+		scrim.A = 32
 	}
-	side := sidebarWidth(width)
-	popW := min(float32(328), max(float32(276), side-20))
+	scrim.A = uint8(float32(scrim.A) * enter)
+
+	var popW, leftInset float32
+	if wide {
+		side := sidebarWidth(width)
+		popW = min(float32(320), max(float32(272), side-20))
+		leftInset = 10
+	} else {
+		popW = min(float32(312), max(float32(240), width-32))
+		leftInset = 16
+	}
 	listMaxH := min(float32(300), max(float32(140), height-220))
 
-	header := row().Gap(8).Pl(14).Pr(8).Py(8).Child(
-		el.Text("切换电脑").Bold().TextSize(subSize+1).TextColor(ui.ink).Grow(),
-		row().W(el.Dp(34)).H(el.Dp(34)).NoShrink().Rounded(17).Justify(el.Center).
+	popIcon := func(name string, size float32, tint color.NRGBA) el.Element {
+		if wide {
+			return tabletIcon(cx, name, size, tint)
+		}
+		return assets.Lucide(cx, name, size, tint)
+	}
+	pressTint := color.NRGBA{R: 0, G: 0, B: 0, A: 14}
+	if ui.dark {
+		pressTint = color.NRGBA{R: 255, G: 255, B: 255, A: 16}
+	}
+
+	header := row().Gap(8).Pl(16).Pr(10).Py(10).Child(
+		el.Text("切换电脑").Weight(font.SemiBold).TextSize(subSize).TextColor(ui.muted).Grow(),
+		el.Div().W(el.Dp(32)).H(el.Dp(32)).NoShrink().Rounded(16).Center().
 			Name("刷新连接状态").
-			Active(func(s *el.Style) { s.Bg(ui.subtle) }).
+			Active(func(s *el.Style) { s.Bg(pressTint) }).
 			OnClick(a.checkDevices).
-			Child(assets.Lucide(cx, "refresh-cw", 15, ui.muted)),
+			Child(popIcon("refresh-cw", 15, ui.muted)),
 	)
 
 	list := el.Div().ScrollY().MaxH(el.Dp(listMaxH)).Px(6).Py(6).Gap(2)
 	for _, d := range a.devices {
 		d := d
 		current := d.ID == a.device.ID
-		rowBg := transparent()
-		iconBg, iconFg := ui.subtle, ui.muted
+		iconFg := ui.muted
 		if current {
-			rowBg = ui.accentSoft
-			iconBg, iconFg = ui.surface, ui.accentInk
+			iconFg = ui.accentInk
 		}
 		nameRow := row().Gap(6).Child(
 			el.Text(d.Name).Medium().TextSize(subSize+1).MaxLines(1).TextColor(ui.ink).Grow().W(el.Dp(0)),
@@ -1534,8 +1587,11 @@ func (a *client) renderHostSwitcherPopover(cx *el.Context) el.Element {
 		if st, ok := a.deviceStatuses[d.ID]; ok || a.service != nil {
 			nameRow.Child(st.badge())
 		}
-		item := row().Name(d.Name).Gap(10).MinH(el.Dp(52)).Px(10).Py(8).Rounded(12).Bg(rowBg).
-			Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
+		checkSlot := el.Div().W(el.Dp(18)).NoShrink().Center()
+		if current {
+			checkSlot.Child(popIcon("check", 15, ui.accentInk))
+		}
+		item := row().Name(d.Name).Gap(10).MinH(el.Dp(50)).Px(10).Py(8).Rounded(14).
 			OnClick(func() {
 				if a.busy {
 					return
@@ -1546,22 +1602,23 @@ func (a *client) renderHostSwitcherPopover(cx *el.Context) el.Element {
 				}
 			}).
 			Child(
-				el.Div().Size(el.Dp(34)).NoShrink().Rounded(10).Center().Bg(iconBg).Child(
-					assets.Lucide(cx, "monitor", 17, iconFg),
-				),
+				popIcon("monitor", 18, iconFg),
 				el.Div().Grow().W(el.Dp(0)).Gap(2).Child(
 					nameRow,
 					el.Text(strings.TrimPrefix(d.BaseURL, "https://")).Mono().TextSize(microSize).MaxLines(1).TextColor(ui.muted),
 				),
+				checkSlot,
 			)
 		if current {
-			item.Child(assets.Lucide(cx, "check", 16, ui.accentInk))
+			accentGlass(item)
+		} else {
+			item.Active(func(s *el.Style) { s.Bg(pressTint) })
 		}
 		list.Child(item)
 	}
 
-	addRow := row().Name("添加新电脑").Gap(10).MinH(el.Dp(46)).Px(10).Py(8).Rounded(12).
-		Active(func(s *el.Style) { s.Bg(ui.subtle) }).
+	addRow := row().Name("添加新电脑").Gap(10).MinH(el.Dp(44)).Px(10).Py(8).Rounded(14).
+		Active(func(s *el.Style) { s.Bg(pressTint) }).
 		OnClick(func() {
 			if a.busy {
 				return
@@ -1570,29 +1627,34 @@ func (a *client) renderHostSwitcherPopover(cx *el.Context) el.Element {
 			a.navigate(pairing)
 		}).
 		Child(
-			el.Div().Size(el.Dp(30)).NoShrink().Rounded(9).Center().Bg(ui.accentSoft).Child(
-				assets.Lucide(cx, "plus", 16, ui.accentInk),
-			),
+			popIcon("plus", 16, ui.accentInk),
 			el.Text("添加新电脑").Medium().TextSize(subSize+1).TextColor(ui.accentInk).Grow(),
-			assets.Lucide(cx, "chevron-right", 15, ui.faint),
+			popIcon("chevron-right", 13, ui.faint),
 		)
 
-	popover := el.Div().W(el.Dp(popW)).Rounded(18).Bg(ui.surface).Border(1, ui.seam).Shadow(theme.ElevationLg).Child(
+	popover := popoverGlass(el.Div().W(el.Dp(popW)).Rounded(20)).Opacity(enter).Child(
 		header,
-		rule(),
+		glassHairline(),
 		list,
-		rule(),
+		glassHairline(),
 		el.Div().P(6).Child(addRow),
 	)
 
-	// Anchor right above the sidebar's bottom host switcher pill using
-	// non-overlapping click-to-dismiss gutters so tapping non-interactive labels
-	// inside the popover never falls through to the backdrop.
-	topGutter := el.Div().Grow().WFull().Name("关闭切换电脑菜单").OnClick(a.closeHostMenu)
-	leftGutter := el.Div().W(el.Dp(10)).NoShrink().OnClick(a.closeHostMenu)
+	// Anchor right above the sidebar footer on iPad, or directly below the top
+	// device pill on phone / narrow iPad windows.
+	var topGutter, botGutter *el.DivEl
+	if wide {
+		popover.Translate(0, 6*(1-enter))
+		topGutter = el.Div().Grow().WFull().Name("关闭切换电脑菜单").OnClick(a.closeHostMenu)
+		botGutter = el.Div().H(el.Dp(68)).WFull().NoShrink().OnClick(a.closeHostMenu)
+	} else {
+		popover.Translate(0, -6*(1-enter))
+		topGutter = el.Div().H(el.Dp(54)).WFull().NoShrink().Name("关闭切换电脑菜单").OnClick(a.closeHostMenu)
+		botGutter = el.Div().Grow().WFull().OnClick(a.closeHostMenu)
+	}
+	leftGutter := el.Div().W(el.Dp(leftInset)).NoShrink().OnClick(a.closeHostMenu)
 	rightGutter := el.Div().Grow().W(el.Dp(0)).OnClick(a.closeHostMenu)
 	midRow := el.Div().Row().WFull().Items(el.Stretch).Child(leftGutter, popover, rightGutter)
-	botGutter := el.Div().H(el.Dp(66)).WFull().NoShrink().OnClick(a.closeHostMenu)
 	stage := el.Div().Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(safe.Left).Right(safe.Right).
 		Child(topGutter, midRow, botGutter)
 	return el.Div().Absolute().Top(0).Bottom(0).Left(0).Right(0).Bg(scrim).Child(stage)

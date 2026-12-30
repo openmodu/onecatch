@@ -141,29 +141,31 @@ func TestTabletUnifiedWorkspaceNavigationAndModals(t *testing.T) {
 	w.Want("任务内容")
 	w.Want("选择 Worktree 与分支")
 
-	// Opening the unified runtime popover on tablet renders a floating popover
-	// without the phone drag handle, allowing Agent/Model/Effort switches in one flow.
-	w.Click("选择运行配置")
+	// Agent and Model sit as separate desktop-style pills that open anchored
+	// Liquid Glass dropdown lists beside their trigger pills.
+	w.Click("选择 Agent")
 	w.WantNot("下拉关闭")
 	w.Click("claude")
-	if a.harness != "claude" || a.composePicker != composePickerRuntime {
-		t.Fatalf("harness=%q picker=%v, want claude with runtime popover open", a.harness, a.composePicker)
+	if a.harness != "claude" || a.composePicker != composePickerNone {
+		t.Fatalf("harness=%q picker=%v, want claude with dropdown closed", a.harness, a.composePicker)
 	}
+	w.Click("选择模型")
+	w.WantNot("下拉关闭")
 	w.Click("自定义模型 ID")
 	w.Click("自定义模型 ID（可选）")
-	if a.composePicker != composePickerRuntime {
+	if a.composePicker != composePickerModel {
 		t.Fatalf("popover unexpectedly closed on interior click: picker=%v", a.composePicker)
 	}
-	w.Click("关闭运行配置")
+	w.Click("关闭")
 	if a.composePicker != composePickerNone {
 		t.Fatalf("popover did not close on backdrop tap: picker=%v", a.composePicker)
 	}
-	// Centered modal pickers (such as Worktree/Project/Access) still close via button.
+	// Project picker also opens as an anchored dropdown list and closes on outside tap.
 	w.Click("选择项目")
 	w.WantNot("下拉关闭")
 	w.Click("关闭")
 	if a.composePicker != composePickerNone {
-		t.Fatalf("modal did not close on close button: picker=%v", a.composePicker)
+		t.Fatalf("project dropdown did not close on outside tap: picker=%v", a.composePicker)
 	}
 
 	// Opening Usage stays inside split-view with sidebar intact.
@@ -238,21 +240,38 @@ func TestTabletTaskInputGrowsAboveSettings(t *testing.T) {
 	if proj.Y+proj.Height > field.Y {
 		t.Fatalf("top context bar overlaps task field: proj=%v field=%v", proj, field)
 	}
+	if field.Y < 160 {
+		t.Fatalf("expected composer optically centered on tall tablet viewport, got field=%v", field)
+	}
 	if field.Height < 110 || clip.Y < field.Y+field.Height || send.Y < field.Y+field.Height || clip.X >= send.X {
 		t.Fatalf("expected multi-line editor above embedded toolbar: field=%v clip=%v send=%v", field, clip, send)
 	}
+	// Focus and blur during keyboard shrink/expand must never shift field.Y.
+	w.Click("任务内容")
 	a.draft = "一\n二\n三\n四\n五\n六\n七"
 	w.Resize(834, 740)
 	grown := w.Find("任务内容")
 	if grown.Y != field.Y || grown.Height <= field.Height+20 {
-		t.Fatalf("task field should grow down: %v -> %v", field, grown)
+		t.Fatalf("task field should grow down without shifting Y: %v -> %v", field, grown)
 	}
 	if w.Find("开始任务").Y < grown.Y+grown.Height {
 		t.Fatal("embedded toolbar overlaps the grown draft")
 	}
+	// Blurring while keyboard is still up must NOT jump Y either.
+	w.Click("选择项目")
+	w.Click("关闭")
+	if blurred := w.Find("任务内容"); blurred.Y != field.Y {
+		t.Fatalf("blurring while keyboard is open shifted Y: %d -> %d", field.Y, blurred.Y)
+	}
+	w.Resize(834, 1210)
+	if restored := w.Find("任务内容"); restored.Y != field.Y {
+		t.Fatalf("closing keyboard shifted Y: %d -> %d", field.Y, restored.Y)
+	}
+	// Landscape rotation updates orientation height cleanly without losing draft.
 	w.Resize(1210, 380)
-	if w.Find("任务内容").Y != field.Y || a.draft != "一\n二\n三\n四\n五\n六\n七" {
-		t.Fatal("keyboard or sidebar moved the task field or lost the draft")
+	tight := w.Find("任务内容")
+	if tight.Y < proj.Y+proj.Height || a.draft != "一\n二\n三\n四\n五\n六\n七" {
+		t.Fatalf("tight keyboard viewport obscured task field or lost draft: tight=%v", tight)
 	}
 }
 
@@ -274,13 +293,21 @@ func TestTabletComposePreservesDraftOnProjectSwitch(t *testing.T) {
 	}
 	w := windowtest.New(t, window.Options{Width: 1200, Height: 800, Content: el.Root(a)})
 	w.Click("新建任务")
-	if a.draft != "不要清空我的草稿" {
-		t.Fatalf("draft wiped by clicking New Task: %q", a.draft)
+	if a.draft != "不要清空我的草稿" || a.composeProjectLocked {
+		t.Fatalf("draft wiped or project unexpectedly locked by generic New Task: draft=%q locked=%v", a.draft, a.composeProjectLocked)
 	}
+	w.Want("选择项目")
 	w.Click("在 Keel 新建任务")
-	if a.project != "p2" || a.draft != "不要清空我的草稿" {
-		t.Fatalf("project=%q draft=%q, want p2 and preserved draft", a.project, a.draft)
+	if a.project != "p2" || a.draft != "不要清空我的草稿" || !a.composeProjectLocked {
+		t.Fatalf("project=%q draft=%q locked=%v, want p2, preserved draft, and locked project", a.project, a.draft, a.composeProjectLocked)
 	}
+	w.WantNot("选择项目")
+	// Returning via the generic New Task button unlocks project selection again.
+	w.Click("新建任务")
+	if a.composeProjectLocked {
+		t.Fatal("generic New Task should unlock project selection")
+	}
+	w.Want("选择项目")
 }
 
 func TestTabletModalCenteredOverDetailPane(t *testing.T) {
@@ -293,7 +320,7 @@ func TestTabletModalCenteredOverDetailPane(t *testing.T) {
 		},
 		project:       "p1",
 		harness:       "codex",
-		composePicker: composePickerAgent,
+		composePicker: composePickerRunAccess,
 	}
 	w := windowtest.New(t, window.Options{Width: 1200, Height: 800, Content: el.Root(a)})
 	closeBtn := w.Find("关闭")
@@ -320,7 +347,7 @@ func TestTabletHardwareKeyboardShortcuts(t *testing.T) {
 		},
 		project:       "p1",
 		harness:       "codex",
-		composePicker: composePickerAgent,
+		composePicker: composePickerRunAccess,
 	}
 	root := &mobileRoot{a, el.Root(a)}
 	var router input.Router
@@ -386,6 +413,11 @@ func TestTabletHostSwitcherPopover(t *testing.T) {
 	}
 	w.Want("办公室电脑")
 	w.Want("添加新电脑")
+	// Render must keep a.sheet alive while hostMenuOpen is true; resetting
+	// a.sheet each frame would pin enter=0 and hide the popover on device.
+	if a.sheet.key != "host-menu" {
+		t.Fatalf("sheet motion cleared while hostMenuOpen=true: key=%q", a.sheet.key)
+	}
 	// Tapping the current computer keeps the user in the active conversation and closes the popover.
 	w.Click("MacBook Pro")
 	if a.hostMenuOpen || a.page != conversation || a.device.ID != "mac" {
@@ -405,5 +437,20 @@ func TestTabletHostSwitcherPopover(t *testing.T) {
 	w.Click("添加新电脑")
 	if a.hostMenuOpen || a.page != pairing {
 		t.Fatalf("add computer did not navigate to pairing: open=%v page=%v", a.hostMenuOpen, a.page)
+	}
+
+	// Phone / narrow window also opens the anchored host switcher dropdown
+	// directly below the top device pill instead of jumping straight to pairing.
+	a.page = inbox
+	w.Resize(390, 820)
+	w.Click("切换电脑")
+	if !a.hostMenuOpen || a.page != inbox {
+		t.Fatalf("phone host switcher should open popover on inbox: open=%v page=%v", a.hostMenuOpen, a.page)
+	}
+	w.Want("办公室电脑")
+	w.Want("添加新电脑")
+	w.Click("添加新电脑")
+	if a.hostMenuOpen || a.page != pairing {
+		t.Fatalf("phone add computer did not navigate to pairing: open=%v page=%v", a.hostMenuOpen, a.page)
 	}
 }
