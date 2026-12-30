@@ -141,3 +141,72 @@ func TestCodexImportsOnlyMissingProject(t *testing.T) {
 		t.Fatal(req.codexProjectID)
 	}
 }
+
+func TestDshWorkspaceV3(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "workspace.json")
+	existing, other := t.TempDir(), t.TempDir()
+	paths, _ := json.Marshal([]map[string]string{{"kind": "dir", "path": existing}, {"kind": "dir", "path": other}})
+	original := `{"unit":{"name":"workspace","version":3},"global":{"workspaceIds":["w"],"defaultWorkspaceId":"w"},"tables":{"workspaces":{"w":{"title":"custom","defaultEnvironmentId":"e","sessionIds":["old"]}},"environments":{"e":{"resources":` + string(paths) + `}}}}`
+	write := func(data string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(original)
+	if err := registerDshProject(file, existing); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(file); err != nil || string(raw) != original {
+		t.Fatal("existing workspace rewritten", err)
+	}
+	for _, pair := range [][2]string{{existing, "new"}, {other, "other"}} {
+		if err := registerDshProject(file, pair[0]); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if err := updateDshProject(file, pair[0], pair[1]); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var doc struct {
+		Global struct {
+			WorkspaceIds       []string
+			DefaultWorkspaceId string
+		}
+		Tables struct {
+			Workspaces map[string]struct {
+				DefaultEnvironmentId, Title, Path string
+				SessionIds                        []string
+			}
+			Environments map[string]struct{ Resources []struct{ Kind, Path string } }
+		}
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil || json.Unmarshal(raw, &doc) != nil {
+		t.Fatal("invalid registry", err)
+	}
+	old := doc.Tables.Workspaces["w"]
+	if len(doc.Global.WorkspaceIds) != 2 || doc.Global.DefaultWorkspaceId != "w" || old.Title != "custom" || strings.Join(old.SessionIds, ",") != "new,old" || len(doc.Tables.Environments["e"].Resources) != 2 {
+		t.Fatal(string(raw))
+	}
+	added := doc.Tables.Workspaces[doc.Global.WorkspaceIds[1]]
+	res := doc.Tables.Environments[added.DefaultEnvironmentId].Resources
+	if added.Path != "" || strings.Join(added.SessionIds, ",") != "other" || len(res) != 1 || res[0].Kind != "dir" || res[0].Path != other {
+		t.Fatal(string(raw))
+	}
+	for _, invalid := range []string{
+		strings.Replace(original, `"defaultEnvironmentId":"e"`, `"defaultEnvironmentId":"missing"`, 1),
+		strings.Replace(original, `"global":{`, `"global":{"pendingMutation":{},`, 1),
+		strings.Replace(original, `"version":3`, `"version":4`, 1),
+	} {
+		write(invalid)
+		if registerDshProject(file, other) == nil {
+			t.Fatal("accepted incompatible registry")
+		}
+		if raw, err := os.ReadFile(file); err != nil || string(raw) != invalid {
+			t.Fatal("changed incompatible registry", err)
+		}
+	}
+}

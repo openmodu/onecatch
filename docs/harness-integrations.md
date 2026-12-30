@@ -364,10 +364,14 @@ staging paths and ephemeral helpers are skipped. No trust grants are added.
 * Codex app-server lists projects by page and imports a missing root with a
   stable idempotency key before starting a thread. Older servers without
   project methods use cwd.
-* Dsh uses the version 2 workspace registry under `DSH_HOME/storages`.
+* OneCatch supports versions 2 and 3 of `DSH_HOME/storages/workspace.json`.
+  Version 2 stores the path on the workspace. Version 3 uses the first
+  directory resource of the workspace's default environment. OneCatch
+  preserves the existing version and creates both records for a new v3
+  workspace.
   Antigravity uses `~/.gemini/config/projects` and matches both plain folder
   and Git resources, including multi-root projects. These are local file
-  formats checked against dsh 0.3.0-rc.4 and agy 1.6.4. An incompatible dsh
+  formats checked against dsh 0.3.0-rc.4, 0.3.0-rc.5 and agy 1.6.4. An incompatible dsh
   registry stops registration so existing data stays intact. After Dsh opens
   or resumes a local session, OneCatch adds its ID to the matching workspace's
   `sessionIds` once, preserving existing order and user assignments. For new

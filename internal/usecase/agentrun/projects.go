@@ -197,13 +197,32 @@ func updateDshProject(file, path, sessionID string) error {
 	tables, _ := doc["tables"].(map[string]any)
 	workspaces, _ := tables["workspaces"].(map[string]any)
 	ids, ok := global["workspaceIds"].([]any)
-	if unit["name"] != "workspace" || unit["version"] != json.Number("2") || workspaces == nil || !ok || global["pendingMutation"] != nil {
-		return errors.New("unsupported or busy dsh workspace registry")
+	version, _ := unit["version"].(json.Number)
+	environments, _ := tables["environments"].(map[string]any)
+	if unit["name"] != "workspace" || (version != "2" && version != "3") || workspaces == nil || !ok || (version == "3" && environments == nil) {
+		return errors.New("unsupported dsh workspace registry")
+	}
+	if global["pendingMutation"] != nil {
+		return errors.New("busy dsh workspace registry")
 	}
 	var target map[string]any
 	for _, v := range workspaces {
 		row, _ := v.(map[string]any)
 		root, _ := row["path"].(string)
+		if version == "3" {
+			// Dsh's mainDirectoryOf uses only the first resource.
+			envID, _ := row["defaultEnvironmentId"].(string)
+			env, _ := environments[envID].(map[string]any)
+			resources, _ := env["resources"].([]any)
+			if len(resources) == 0 {
+				return errors.New("missing dsh workspace environment resources")
+			}
+			main, _ := resources[0].(map[string]any)
+			root, _ = main["path"].(string)
+			if main["kind"] != "dir" || !filepath.IsAbs(root) {
+				return errors.New("invalid dsh workspace main directory")
+			}
+		}
 		if sessionID != "" {
 			sessions, ok := row["sessionIds"].([]any)
 			if !ok {
@@ -235,7 +254,18 @@ func updateDshProject(file, path, sessionID string) error {
 		return errors.New("conflicting dsh workspace ID")
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	workspaces[id] = map[string]any{"path": path, "title": filepath.Base(path), "sessionIds": []string{}, "createdAt": now, "updatedAt": now}
+	row := map[string]any{"title": filepath.Base(path), "sessionIds": []string{}, "createdAt": now, "updatedAt": now}
+	if version == "3" {
+		envID := uuid.NewString()
+		environments[envID] = map[string]any{
+			"resources": []map[string]string{{"kind": "dir", "path": path}},
+			"createdAt": now, "updatedAt": now,
+		}
+		row["defaultEnvironmentId"] = envID
+	} else {
+		row["path"] = path
+	}
+	workspaces[id] = row
 	global["workspaceIds"] = append(ids, id)
 	return writeProject(file, raw, doc)
 }
