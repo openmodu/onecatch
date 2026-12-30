@@ -37,6 +37,8 @@ while IFS= read -r msg;do
  case "$msg" in
  *'"method":"initialize"'*) echo '{"id":1,"result":{"protocolVersion":1}}';;
  *'"method":"session/new"'*) echo '{"id":2,"result":{"sessionId":"test","configOptions":[]}}';;
+ *'"method":"session/set_config_option"'*'arkcli-agent-plan'*'flash-1214'*)
+ echo '{"id":4,"result":{"configOptions":[{"id":"model","currentValue":"[\"arkcli-agent-plan\",\"flash-1214\"]","options":[{"value":"[\"arkcli-agent-plan\",\"flash-1214\"]"}]},{"id":"reasoning_effort","currentValue":"","options":[{"value":""},{"value":"high"}]}]}}';;
  *'"method":"session/set_config_option"'*'gateway'*)
  echo '{"id":4,"result":{"configOptions":[{"id":"model","currentValue":"[\"gateway\",\"v4/flash\"]","options":[{"name":"Gateway","options":[{"value":"[\"gateway\",\"v4/flash\"]","name":"Flash"}]},{"name":"Account","options":[{"value":"[\"account\",\"v4/flash\"]","name":"Flash"}]}]},{"id":"reasoning_effort","currentValue":"off","options":[{"value":"off"},{"value":"high"}]}]}}';;
  *) echo unexpected > "$HOME/unexpected";exit 2;;
@@ -55,6 +57,11 @@ done
 	}
 	if len(config.Models) != 2 || config.Model != config.Models[0].Model || config.Models[0].DefaultEffort != "off" || config.Models[1].Model != `["account","v4/flash"]` || config.Models[1].DisplayName != "Flash · Account" || len(config.Efforts) != 2 {
 		t.Fatalf("%+v", config)
+	}
+	draft.Provider, draft.DefaultModel = "arkcli-agent-plan", "flash-1214"
+	config, err = app.InspectHarnessConfiguration(t.Context(), "dsh", draft)
+	if err != nil || config.Model != `["arkcli-agent-plan","flash-1214"]` || strings.Join(config.Efforts, ",") != "high" {
+		t.Fatalf("draft inspection: %+v, %v", config, err)
 	}
 	if _, err := os.Stat(filepath.Join(home, "unexpected")); !os.IsNotExist(err) {
 		t.Fatal("unexpected ACP request during inspection")

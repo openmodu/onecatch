@@ -312,3 +312,18 @@ func TestDefaultSandboxValidation(t *testing.T) {
 		t.Fatal("invalid sandbox accepted")
 	}
 }
+
+func TestDshArkCLIProvider(t *testing.T) {
+	settings := Defaults()
+	dsh := settings.Runtimes["dsh"]
+	dsh.Provider = "arkcli-agent-plan"
+	dsh.DefaultModel = "deepseek-v4.1-flash-1214"
+	settings.Runtimes["dsh"] = dsh
+	normalized, err := Normalize(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := normalized.Runtimes["dsh"]; got.Provider != dsh.Provider || got.DefaultModel != dsh.DefaultModel {
+		t.Fatalf("unexpected Dsh selection: %s / %s", got.Provider, got.DefaultModel)
+	}
+}

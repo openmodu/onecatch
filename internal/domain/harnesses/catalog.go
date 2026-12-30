@@ -155,7 +155,7 @@ var catalog = []Harness{
 		ID: "dsh", Name: "DeepSeek Harness", Command: "dsh",
 		// The harness routes through named provider entries in its own plugin
 		// composition rather than through a generic provider name.
-		Providers:       []string{"deepseek-official", "pi-ai", "deepseek-account"},
+		Providers:       []string{"deepseek-official", "pi-ai", "deepseek-account", "arkcli-agent-plan"},
 		Integrations:    []string{IntegrationCLI},
 		EnvironmentHint: "DEEPSEEK_API_KEY, HTTPS_PROXY",
 		Efforts:         []string{"off", "low", "high", "max"},

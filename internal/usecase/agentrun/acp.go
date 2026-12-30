@@ -303,9 +303,12 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 	}
 	// Apply options serially. Changing the model can replace the effort menu.
 	nextOption := 0
-	advance := func() error {
+	advance := func(config json.RawMessage) error {
 		if nextOption < len(command.options) {
 			opt := command.options[nextOption]
+			if launch.runtime == RuntimeDsh && opt.id == "reasoning_effort" {
+				opt.value = dshEffortValue(config, opt.value)
+			}
 			id := acpIDFirstOption + nextOption
 			nextOption++
 			return client.send(map[string]any{
@@ -379,7 +382,7 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 			if launch.inspect != nil && nextOption == len(command.options) {
 				return Result{}, launch.inspect(envelope.Result)
 			}
-			if err := advance(); err != nil {
+			if err := advance(envelope.Result); err != nil {
 				return client.result(), err
 			}
 			continue
@@ -456,7 +459,7 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 			if launch.inspect != nil && nextOption == len(command.options) {
 				return Result{}, launch.inspect(envelope.Result)
 			}
-			if err := advance(); err != nil {
+			if err := advance(envelope.Result); err != nil {
 				return client.result(), err
 			}
 		case acpIDPrompt:

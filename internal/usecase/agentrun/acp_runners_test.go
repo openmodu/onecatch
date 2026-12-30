@@ -586,3 +586,10 @@ func TestAgyACPStreamsBeforePromptResponse(t *testing.T) {
 		t.Fatalf("unexpected terminal result: %+v", got)
 	}
 }
+
+func TestDshArkCLIModel(t *testing.T) {
+	_, model, _, err := dshRunSettings(Request{Provider: "arkcli-agent-plan", Model: "deepseek-v4.1-flash-1214"})
+	if err != nil || model != `["arkcli-agent-plan","deepseek-v4.1-flash-1214"]` {
+		t.Fatalf("model = %q, err = %v", model, err)
+	}
+}

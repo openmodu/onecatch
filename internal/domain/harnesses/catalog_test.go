@@ -56,7 +56,7 @@ func TestSupportsEffortAndProvider(t *testing.T) {
 	if !dsh.SupportsEffort("high") {
 		t.Fatal("dsh ACP supports high effort")
 	}
-	if !dsh.SupportsProvider("pi-ai") || dsh.SupportsProvider("openai") {
+	if !dsh.SupportsProvider("pi-ai") || !dsh.SupportsProvider("arkcli-agent-plan") || dsh.SupportsProvider("openai") {
 		t.Fatalf("dsh providers = %v", dsh.Providers)
 	}
 }

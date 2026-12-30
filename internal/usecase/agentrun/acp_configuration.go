@@ -17,6 +17,11 @@ var _ ConfigurationInspector = (*ACPRunner)(nil)
 // Both servers report their model menus on session/new, not initialize.
 // Use the same session setup as a real run, stopping before session/prompt.
 func (r *ACPRunner) InspectConfiguration(ctx context.Context, cwd string, environment []string) (HarnessConfiguration, error) {
+	return r.InspectModelConfiguration(ctx, cwd, environment, "", "")
+}
+
+// InspectModelConfiguration selects the requested model before reading its effort menu.
+func (r *ACPRunner) InspectModelConfiguration(ctx context.Context, cwd string, environment []string, provider, model string) (HarnessConfiguration, error) {
 	if cwd == "" {
 		var err error
 		cwd, err = os.Getwd()
@@ -25,7 +30,7 @@ func (r *ACPRunner) InspectConfiguration(ctx context.Context, cwd string, enviro
 		}
 	}
 	launch := r.launch
-	req := Request{Workspace: cwd, Environment: environment, Sandbox: SandboxWorkspaceWrite}
+	req := Request{Provider: provider, Model: model, Workspace: cwd, Environment: environment, Sandbox: SandboxWorkspaceWrite}
 	cmd, err := launch.command(req)
 	if err != nil {
 		return HarnessConfiguration{}, err
@@ -184,4 +189,42 @@ func dshModelValue(provider, model string) string {
 func isDshModelValue(value string) bool {
 	var pair []string
 	return strings.HasPrefix(value, "[") && json.Unmarshal([]byte(value), &pair) == nil && len(pair) == 2 && pair[0] != "" && pair[1] != ""
+}
+
+// Dsh may replace "off" with the empty provider default after a model switch.
+// Only reset a stale "off" if the new menu explicitly offers that default.
+func dshEffortValue(raw json.RawMessage, value string) string {
+	if value != "off" {
+		return value
+	}
+	var response struct {
+		ConfigOptions []struct {
+			ID      string
+			Options []struct{ Value *string }
+		}
+	}
+	if json.Unmarshal(raw, &response) != nil {
+		return value
+	}
+	for _, opt := range response.ConfigOptions {
+		if opt.ID != "reasoning_effort" {
+			continue
+		}
+		hasDefault := false
+		for _, choice := range opt.Options {
+			if choice.Value == nil {
+				continue
+			}
+			switch *choice.Value {
+			case value:
+				return value
+			case "":
+				hasDefault = true
+			}
+		}
+		if hasDefault {
+			return ""
+		}
+	}
+	return value
 }

@@ -195,9 +195,15 @@ func (a *Service) InspectHarnessConfiguration(ctx context.Context, runtime strin
 	defer cancel()
 	// Inspect the same draft executable that CheckDraft just validated, even
 	// when a new path has not been saved yet or a saved path was cleared back to PATH.
-	configuration, err := agentrun.NewEngine(agentrun.Config{Binaries: map[string]string{runtime: input.Binary}}).InspectConfiguration(
-		inspectCtx, agentrun.Runtime(runtime), home, allowedEnvironment(input.EnvironmentAllowlist),
-	)
+	env := allowedEnvironment(input.EnvironmentAllowlist)
+	var configuration agentrun.HarnessConfiguration
+	if runtime == string(agentrun.RuntimeDsh) && input.DefaultModel != "" {
+		configuration, err = agentrun.NewDshRunner(input.Binary).InspectModelConfiguration(inspectCtx, home, env, input.Provider, input.DefaultModel)
+	} else {
+		configuration, err = agentrun.NewEngine(agentrun.Config{Binaries: map[string]string{runtime: input.Binary}}).InspectConfiguration(
+			inspectCtx, agentrun.Runtime(runtime), home, env,
+		)
+	}
 	if err != nil {
 		return agentrun.HarnessConfiguration{}, coded("runtime_inspection_failed", err.Error())
 	}

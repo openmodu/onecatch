@@ -52,3 +52,18 @@ func TestACPFlatConfiguration(t *testing.T) {
 		t.Fatalf("grouped unnamed model = %+v, %v", grouped, err)
 	}
 }
+
+func TestDshEffortValue(t *testing.T) {
+	for _, tc := range []struct{ menu, effort, want string }{
+		{`[{"value":""},{"value":"high"}]`, "off", ""},
+		{`[{"value":""},{"value":"off"}]`, "off", "off"},
+		{`[{"value":""},{"value":"high"}]`, "high", "high"},
+		{`[{"value":"low"}]`, "off", "off"},
+		{`[{}]`, "off", "off"},
+	} {
+		raw := []byte(`{"configOptions":[{"id":"reasoning_effort","options":` + tc.menu + `}]}`)
+		if got := dshEffortValue(raw, tc.effort); got != tc.want {
+			t.Errorf("menu %s, effort %q: got %q, want %q", tc.menu, tc.effort, got, tc.want)
+		}
+	}
+}

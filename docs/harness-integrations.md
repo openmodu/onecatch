@@ -302,6 +302,12 @@ value. With no selected model, an explicit `acp` route in the user's
 `profiles/acp/cordis.patch.yml` takes precedence over `agent-default-model`.
 With neither override, the server chooses its own default.
 
+To use an existing ArkCLI Agent Plan route over ACP, select
+`arkcli-agent-plan` as the DeepSeek Harness provider and enter a model ID
+offered by that route in Default Model (for example, `deepseek-v4.1-flash-1214`).
+Leaving the model blank lets Dsh choose its default route as described above.
+This setup requires no Dsh Web pairing.
+
 For image turns Dsh 0.3.0-rc.4 decides `promptCapabilities.image` at
 initialization. A later model selection alone cannot enable image input.
 OneCatch supplies the selected provider/model to the ACP plugin through a
