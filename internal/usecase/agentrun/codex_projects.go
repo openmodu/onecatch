@@ -14,7 +14,7 @@ const (
 // Reuse the thread's app-server so the profile, process and credentials match.
 // A stable key also covers two workers racing after the same empty list.
 func codexProjectStep(enc *json.Encoder, req *Request, frame codexAppEnvelope) (pending bool, err error) {
-	if req.Remote != nil || req.Ephemeral || !filepath.IsAbs(req.Workspace) {
+	if req.Remote != nil || req.Ephemeral || req.SkipProjectRegistration || !filepath.IsAbs(req.Workspace) {
 		return false, nil
 	}
 	list := func(cursor string) (bool, error) {

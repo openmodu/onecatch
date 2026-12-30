@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -480,14 +481,10 @@ func (s *Usecase) applyResumeProfile(ctx context.Context, definition domainworkf
 	settings := profile.RuntimeSettings
 	settings.EnvironmentAllowlist = append([]string(nil), settings.EnvironmentAllowlist...)
 	currentSettings := run.RuntimeSettings[harness]
-	// Dsh applies model and thinking options on the resumed session. The
-	// same model can also arrive as either a default or an explicit ACP pair.
-	optionsChanged := step.Model != profile.Model || step.ReasoningEffort != settings.ReasoningEffort
-	if harness == string(agentrun.RuntimeDsh) {
-		optionsChanged = false
-		currentSettings.ReasoningEffort = settings.ReasoningEffort
-	}
-	changed := step.Runtime != harness || optionsChanged || !resolvedRuntimeSettingsEqual(currentSettings, settings)
+	// Model, effort and service tier are turn options. Only an incompatible
+	// execution environment invalidates a step's saved session.
+	changed := step.Runtime != harness || currentSettings.Provider != settings.Provider ||
+		!slices.Equal(currentSettings.EnvironmentAllowlist, settings.EnvironmentAllowlist)
 	step.Runtime = harness
 	step.Model = strings.TrimSpace(profile.Model)
 	step.ReasoningEffort = strings.TrimSpace(settings.ReasoningEffort)
@@ -517,18 +514,6 @@ func (s *Usecase) applyResumeProfile(ctx context.Context, definition domainworkf
 		return definition, run, err
 	}
 	return definition, updated, nil
-}
-
-func resolvedRuntimeSettingsEqual(left, right domainworkflows.ResolvedRuntimeSettings) bool {
-	if left.Provider != right.Provider || left.ReasoningEffort != right.ReasoningEffort || left.ServiceTier != right.ServiceTier || len(left.EnvironmentAllowlist) != len(right.EnvironmentAllowlist) {
-		return false
-	}
-	for index := range left.EnvironmentAllowlist {
-		if left.EnvironmentAllowlist[index] != right.EnvironmentAllowlist[index] {
-			return false
-		}
-	}
-	return true
 }
 
 // CancelRun marks a ready or paused run and its task as cancelled. Active runs

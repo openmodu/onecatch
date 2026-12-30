@@ -103,6 +103,11 @@ func TestSkipRemoteAndHelperProjects(t *testing.T) {
 	if err := prepareLocalProject(&req, nil); err != nil {
 		t.Fatal(err)
 	}
+	req.Ephemeral = false
+	req.SkipProjectRegistration = true
+	if err := prepareLocalProject(&req, nil); err != nil {
+		t.Fatal(err)
+	}
 	if entries, _ := os.ReadDir(home); len(entries) != 0 {
 		t.Fatal(entries)
 	}

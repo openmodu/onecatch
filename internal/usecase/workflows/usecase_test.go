@@ -1013,6 +1013,29 @@ func TestFollowUpWaitsForNextDispatchWhenQueuedBeforeFirstStep(t *testing.T) {
 	}
 }
 
+func TestResumeProfileSeparatesExecutionEnvironments(t *testing.T) {
+	for name, settings := range map[string]domainworkflows.ResolvedRuntimeSettings{
+		"provider":    {Provider: "other"},
+		"environment": {EnvironmentAllowlist: []string{"OTHER_VAR"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			engine := &scriptedEngine{available: map[agentrun.Runtime]bool{agentrun.RuntimeCodex: true}, scripts: []engineScript{
+				{result: success("first", "original")},
+				{result: success("second", "new")},
+			}}
+			uc, _, task := setupUsecase(t, oneStepPauseWorkflow(), engine)
+			run, err := uc.ExecuteTask(t.Context(), task.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = uc.ResumeRunWithProfile(t.Context(), run.ID, "continue", ResumeProfile{Harness: "codex", RuntimeSettings: settings})
+			if err != nil || len(engine.calls) != 2 || engine.calls[1].ResumeSessionID != "" {
+				t.Fatalf("unexpected reuse across %s change: %v, calls=%+v", name, err, engine.calls)
+			}
+		})
+	}
+}
+
 func TestDshChangingOnlyEffortResumesSession(t *testing.T) {
 	definition := oneStepPauseWorkflow()
 	definition.Steps[0].Runtime = "dsh"

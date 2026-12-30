@@ -17,6 +17,21 @@ func (s *Usecase) SetExecutionSettingsResolver(fn func(context.Context, domainta
 	s.resolveExecutionSettings = fn
 }
 
+// The task records the initial selection. A direct conversation can change
+// effort and tier on later turns, including clearing both back to defaults.
+// Pass those choices to the resolver without changing the stored task.
+func executionTask(task domaintasks.Task, definition workflows.Definition, run workflows.Run) domaintasks.Task {
+	if directAgentDefinition(definition) && definition.Steps[0].Runtime == task.Harness {
+		if saved, ok := run.RuntimeSettings[task.Harness]; ok {
+			task.ReasoningEffort, task.ServiceTier = saved.ReasoningEffort, saved.ServiceTier
+			if effort := definition.Steps[0].ReasoningEffort; effort != "" {
+				task.ReasoningEffort = effort
+			}
+		}
+	}
+	return task
+}
+
 // Refresh only nodes about to start. In-flight calls retain their immutable
 // snapshots; topology edits wait for resume or the next loop round.
 func (s *Usecase) refreshStartingSettings(ctx context.Context, task domaintasks.Task, definition workflows.Definition, run *workflows.Run, ready []workflows.Step, preserve []string) (workflows.Definition, error) {
@@ -50,7 +65,7 @@ func (s *Usecase) refreshStartingSettings(ctx context.Context, task domaintasks.
 	}
 	var resolution RunResolution
 	if s.resolveExecutionSettings != nil {
-		candidate, resolution, err = s.resolveExecutionSettings(ctx, task, candidate)
+		candidate, resolution, err = s.resolveExecutionSettings(ctx, executionTask(task, candidate, *run), candidate)
 		if err != nil {
 			return definition, fmt.Errorf("%w: %v", errExecutionSettings, err)
 		}
@@ -97,7 +112,7 @@ func (s *Usecase) refreshLoopDefinition(ctx context.Context, task domaintasks.Ta
 	candidate := RefreshRunDefinition(definition, latest)
 	if s.resolveExecutionSettings != nil {
 		var resolution RunResolution
-		candidate, resolution, err = s.resolveExecutionSettings(ctx, task, candidate)
+		candidate, resolution, err = s.resolveExecutionSettings(ctx, executionTask(task, candidate, *run), candidate)
 		if err != nil {
 			return definition, err
 		}

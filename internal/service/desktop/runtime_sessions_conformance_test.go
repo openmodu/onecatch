@@ -15,6 +15,7 @@ import (
 	domainsettings "github.com/openmodu/onecatch/internal/domain/settings"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun/seam/seamtest"
+	"github.com/openmodu/onecatch/pkg/localfile"
 )
 
 // Run the installed Codex CLI against a local scripted model. This verifies
@@ -67,9 +68,11 @@ supports_websockets = false
 	defer cancel()
 	for turn := 0; turn < 4; turn++ {
 		if turn == 1 {
+			request.Model, request.ReasoningEffort = "seam-mock-2", "high"
 			registry.ApplySettings(settings, 3)
 		}
 		if turn == 2 {
+			request.Model, request.ReasoningEffort = "seam-mock", "low"
 			settings["codex"] = domainsettings.RuntimeSettings{Binary: alternate}
 			registry.ApplySettings(settings, 3)
 		}
@@ -97,4 +100,28 @@ supports_websockets = false
 	if result, err := registry.Run(ctx, request, nil); err != nil || !result.Succeeded {
 		t.Fatalf("resume after in-flight replacement: %+v, %v", result, err)
 	}
+
+	t.Run("team brain", func(t *testing.T) {
+		t.Setenv("CODEX_HOME", home)
+		app := newTeamTestApp(t)
+		app.runtimes.ApplySettings(map[string]domainsettings.RuntimeSettings{
+			"codex": {Binary: binary, EnvironmentAllowlist: []string{"CODEX_HOME"}},
+		}, 2)
+		var first string
+		for _, model := range []string{"seam-mock", "seam-mock-2", ""} {
+			brain := runtimeBrainRunner{service: app, runtime: agentrun.RuntimeCodex, workspace: dir, model: model}
+			if _, err := brain.Plan(ctx, "Reply with OK."); err != nil {
+				t.Fatal(err)
+			}
+			files, err := filepath.Glob(filepath.Join(app.DataRoot(), "team", "brain", "*.json"))
+			if err != nil || len(files) != 1 {
+				t.Fatalf("brain sessions: %v, %v", files, err)
+			}
+			var id string
+			if err := localfile.ReadJSON(files[0], &id); err != nil || id == "" || id == request.ResumeSessionID || first != "" && first != id {
+				t.Fatalf("team brain model %q: session=%q first=%q err=%v", model, id, first, err)
+			}
+			first = id
+		}
+	})
 }

@@ -73,6 +73,13 @@ done
 				methods = []string{"session/resume", "session/resume"}
 			}
 			for turn, method := range methods {
+				if turn == 1 {
+					model = "next-model"
+					if rt == RuntimeDsh {
+						model = `["deepseek-official","next-model"]`
+					}
+					req.Model = model
+				}
 				var snapshots []Usage
 				var started int
 				result, err := engine.Run(ctx, req, func(e Event) {

@@ -63,9 +63,12 @@ type Request struct {
 	// clients display the human task title instead of a raw prompt wrapper.
 	ThreadTitle string
 	// Ephemeral marks short-lived internal helper calls (title generation,
-	// chat routing, commit messages, diff reviews) so they do not persist
+	// commit messages, diff reviews) so they do not persist
 	// clutter threads into the user's native Codex history.
 	Ephemeral bool
+	// SkipProjectRegistration keeps internal working directories out of
+	// native project lists even when the conversation itself is persistent.
+	SkipProjectRegistration bool
 	// Model optionally overrides the runtime's default model.
 	Model string
 	// ReasoningEffort optionally overrides the Codex model's reasoning effort.

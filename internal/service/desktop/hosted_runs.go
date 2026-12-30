@@ -72,7 +72,7 @@ func (h *hostedRuns) List(ctx context.Context, cursor string) (worker.SharedRunP
 		view.TurnCount = len(steps)
 		for _, step := range steps {
 			view.UpdatedAt = maxTime(view.UpdatedAt, step.StartedAt, step.FinishedAt)
-			if view.Model == "" && strings.TrimSpace(step.Model) != "" {
+			if run.WorkflowID == directAgentWorkflowID || view.Model == "" {
 				view.Model = strings.TrimSpace(step.Model)
 			}
 		}
@@ -127,6 +127,9 @@ func hostedRunView(run domainworkflows.Run, task domaintasks.Task, active bool) 
 		Runtime:      agentrun.Runtime(task.Harness), Sandbox: strings.TrimSpace(task.Sandbox), Model: strings.TrimSpace(task.Model), ReasoningEffort: strings.TrimSpace(task.ReasoningEffort),
 		Prompt: task.Prompt, Title: task.Title, Category: task.Category, Attachments: task.Attachments,
 		Status: status, CanSteer: active, Shared: true, UpdatedAt: updatedAt, StartedAt: run.StartedAt, Error: run.LastError}
+	if saved, ok := run.RuntimeSettings[task.Harness]; ok && run.WorkflowID == directAgentWorkflowID {
+		view.ReasoningEffort = saved.ReasoningEffort
+	}
 	if task.Worktree != nil {
 		wt := *task.Worktree
 		view.Worktree = &wt
@@ -182,10 +185,10 @@ func (h *hostedRuns) Get(ctx context.Context, id string, window worker.Transcrip
 			if view.Runtime == "" {
 				view.Runtime = agentrun.Runtime(step.Runtime)
 			}
-			if view.Model == "" && strings.TrimSpace(step.Model) != "" {
+			if detail.Workflow.ID == directAgentWorkflowID || view.Model == "" {
 				view.Model = strings.TrimSpace(step.Model)
 			}
-			if view.ReasoningEffort == "" && strings.TrimSpace(step.ReasoningEffort) != "" {
+			if (detail.Workflow.ID == directAgentWorkflowID || view.ReasoningEffort == "") && strings.TrimSpace(step.ReasoningEffort) != "" {
 				view.ReasoningEffort = strings.TrimSpace(step.ReasoningEffort)
 			}
 		}
@@ -260,7 +263,7 @@ func (h *hostedRuns) Get(ctx context.Context, id string, window worker.Transcrip
 	sort.SliceStable(view.Events, func(i, j int) bool { return view.Events[i].At.Before(view.Events[j].At) })
 	for _, step := range detail.StepRuns {
 		view.UpdatedAt = maxTime(view.UpdatedAt, step.StartedAt, step.FinishedAt)
-		if view.Model == "" && strings.TrimSpace(step.Model) != "" {
+		if detail.Workflow.ID != directAgentWorkflowID && view.Model == "" && strings.TrimSpace(step.Model) != "" {
 			view.Model = strings.TrimSpace(step.Model)
 		}
 	}
@@ -398,8 +401,15 @@ func (h *hostedRuns) Start(ctx context.Context, input worker.SharedRunInput) (wo
 		if err := h.CheckRunAccess(ctx, runID); err != nil {
 			return worker.SharedRun{}, err
 		}
+		// Mobile replies identify the runtime even when the user made no
+		// profile selection. Reapplying defaults here can discard the session.
+		resume := ResumeRunInput{
+			Instruction: input.Prompt, Harness: input.Runtime, Model: input.Model,
+			ReasoningEffort: input.ReasoningEffort, ServiceTier: input.ServiceTier,
+			partialProfile: true,
+		}
 		if _, err := h.app.SubmitRunMessage(ctx, runID, RunMessageInput{
-			Resume:          ResumeRunInput{Instruction: input.Prompt, Harness: input.Runtime, Model: input.Model, ReasoningEffort: input.ReasoningEffort, ServiceTier: input.ServiceTier},
+			Resume:          resume,
 			AttachmentPaths: attachmentPaths,
 		}); err != nil {
 			return worker.SharedRun{}, err

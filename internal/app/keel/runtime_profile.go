@@ -268,16 +268,19 @@ func (a *app) restoreProfileDefaults() {
 
 // The task stores the initial selection. Follow-up changes live on the
 // run definition. Restore only at open, never during a background refresh.
-func (a *app) restoreDshRunProfile() {
-	if a.runtime.Value() != "dsh" || a.task == nil || a.task.WorkflowID != "single_agent" || a.detail == nil || len(a.detail.Workflow.Steps) != 1 {
+func (a *app) restoreRunProfile() {
+	if a.task == nil || a.task.WorkflowID != "single_agent" || a.detail == nil || len(a.detail.Workflow.Steps) != 1 {
 		return
 	}
 	step := a.detail.Workflow.Steps[0]
-	if step.Runtime != "dsh" {
+	if step.Runtime != a.runtime.Value() {
 		return
 	}
 	a.model = step.Model
-	a.reasoningEffort = firstProfileValue(step.ReasoningEffort, a.detail.Run.RuntimeSettings["dsh"].ReasoningEffort)
+	if saved, ok := a.detail.Run.RuntimeSettings[step.Runtime]; ok {
+		a.reasoningEffort, a.serviceTier = saved.ReasoningEffort, saved.ServiceTier
+	}
+	a.reasoningEffort = firstProfileValue(step.ReasoningEffort, a.reasoningEffort)
 }
 
 func (a *app) inheritedProfileEffort() string {

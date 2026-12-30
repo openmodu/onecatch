@@ -1001,6 +1001,10 @@ func describeActionError(err error, fallback string) (string, bool) {
 		return fallback, true
 	}
 	switch remote.Code {
+	case "mobile_session_missing":
+		return "找不到可恢复的原会话，消息未发送。请检查连接的电脑和项目。", false
+	case "mobile_conversation_busy":
+		return "请等待当前轮次结束后再发送", false
 	case "phone_sandbox_unsupported":
 		return "电脑端暂不支持自定义会话权限，请更新电脑端后重试", false
 	case "worker_unauthorized":

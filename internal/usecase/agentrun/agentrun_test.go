@@ -646,7 +646,7 @@ ONECATCH_EOF
 		t.Fatal(err)
 	}
 	_, err := NewClaudeRunner(path).Run(context.Background(), Request{
-		Workspace: dir, Prompt: "$a-stock-data go", Model: "opus", ReasoningEffort: "high",
+		Workspace: dir, Prompt: "$a-stock-data go", Model: "opus", ReasoningEffort: "high", ResumeSessionID: "sess-xyz",
 		Environment: append(os.Environ(), "ONECATCH_CLAUDE_CAPTURE="+capture),
 	}, nil)
 	if err != nil {
@@ -656,7 +656,7 @@ ONECATCH_EOF
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(payload), "--model\nopus\n") {
+	if !strings.Contains(string(payload), "--model\nopus\n") || !strings.Contains(string(payload), "--resume\nsess-xyz\n") {
 		t.Fatalf("Claude args = %q", payload)
 	}
 	if !strings.Contains(string(payload), "--effort\nhigh\n") {
@@ -1049,6 +1049,28 @@ func TestModuRunnerUsesPrintModeAndParsesStream(t *testing.T) {
 	}
 	if countKind(events, KindUsage) != 2 {
 		t.Fatalf("usage events = %d, want 2", countKind(events, KindUsage))
+	}
+}
+
+func TestModuRunnerResumesWithSelectedModel(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fixture")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "modu_code")
+	script := `#!/bin/sh
+[ "$1" = "--resume" ] && [ "$2" = "modu-sess-1" ] && [ "$MODU_CODE_MODEL" = "next-model" ] || exit 2
+cat <<'ONECATCH_EOF'
+` + moduStream + `
+ONECATCH_EOF
+`
+	if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	req := Request{Workspace: dir, Prompt: "continue", ResumeSessionID: "modu-sess-1", Model: "next-model"}
+	result, err := NewModuRunner(path).Run(t.Context(), req, nil)
+	if err != nil || !result.Succeeded || result.SessionID != req.ResumeSessionID {
+		t.Fatalf("session=%q err=%v", result.SessionID, err)
 	}
 }
 

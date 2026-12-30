@@ -296,22 +296,23 @@ func TestRunHistoryPersistsAcrossServiceRestart(t *testing.T) {
 
 func TestFollowUpKeepsConversationID(t *testing.T) {
 	workspace := initMobileTestRepo(t)
-	server := worker.NewServer("conversation-worker", "Conversation Worker", "secret", map[string]string{"onecatch": workspace}, &mobileTestEngine{}, 1)
+	engine := &mobileTestEngine{}
+	server := worker.NewServer("conversation-worker", "Conversation Worker", "secret", map[string]string{"onecatch": workspace}, engine, 1)
 	server.SetGitInspector(gitrepo.New(""))
 	server.EnablePairing("PAIR1234", time.Now().Add(time.Minute), true)
 	httpServer := httptest.NewServer(server.Handler())
 	defer httpServer.Close()
 
-	service, err := NewService(t.TempDir())
+	root := t.TempDir()
+	service, err := NewService(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer service.Close()
 	if _, err := service.PairWorker(context.Background(), httpServer.URL, "PAIR1234"); err != nil {
 		t.Fatal(err)
 	}
 	first, err := service.StartRun(context.Background(), StartRunInput{
-		WorkerID: "conversation-worker", WorkspaceID: "onecatch", Runtime: "codex", Prompt: "first turn",
+		WorkerID: "conversation-worker", WorkspaceID: "onecatch", Runtime: "codex", Prompt: "first turn", Model: "selected", ReasoningEffort: "high", ServiceTier: "priority",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -324,6 +325,12 @@ func TestFollowUpKeepsConversationID(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	service.Close()
+	service, err = NewService(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
 	// The terminal frame follows persistence. Wait for it before TempDir
 	// cleanup so the second turn cannot write into a disappearing directory.
 	finished := make(chan struct{}, 1)
@@ -334,7 +341,7 @@ func TestFollowUpKeepsConversationID(t *testing.T) {
 	})
 	second, err := service.StartRun(context.Background(), StartRunInput{
 		WorkerID: "conversation-worker", WorkspaceID: "onecatch", ConversationID: first.ConversationID,
-		Runtime: "codex", Prompt: "follow up", ResumeSessionID: "session-mobile",
+		Runtime: "codex", Prompt: "follow up",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -346,6 +353,48 @@ func TestFollowUpKeepsConversationID(t *testing.T) {
 	}
 	if second.ConversationID != first.ConversationID {
 		t.Fatalf("follow-up conversation id = %q, want %q", second.ConversationID, first.ConversationID)
+	}
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	if len(engine.requests) != 2 {
+		t.Fatalf("got %d requests", len(engine.requests))
+	}
+	got := engine.requests[1]
+	if got.ResumeSessionID != "session-mobile" || got.Model != "selected" || got.ReasoningEffort != "high" || got.ServiceTier != "priority" || got.Prompt != "follow up" {
+		t.Fatalf("lost standalone session or profile: %q %q %q %q %q", got.ResumeSessionID, got.Model, got.ReasoningEffort, got.ServiceTier, got.Prompt)
+	}
+}
+
+func TestStandaloneResumeScope(t *testing.T) {
+	input := StartRunInput{ConversationID: "c", WorkerID: "w", WorkspaceID: "p", Runtime: "codex"}
+	view := RunView{ConversationID: "c", WorkerID: "w", WorkspaceID: "p", Runtime: "codex", Result: &agentrun.Result{SessionID: "original"}}
+	for _, change := range []func(*RunView){
+		func(v *RunView) { v.Shared = true },
+		func(v *RunView) { v.WorkerID = "other" },
+		func(v *RunView) { v.WorkspaceID = "other" },
+		func(v *RunView) { v.Runtime = "agy" },
+		func(v *RunView) { v.ConversationID = "other" },
+		func(v *RunView) { v.Status = "running" },
+		func(v *RunView) { v.Result = nil },
+	} {
+		other := view
+		change(&other)
+		s := &Service{runs: map[string]*runState{"r": {view: other}}}
+		req := input
+		if err := s.resumeStandaloneLocked(&req); err == nil || req.ResumeSessionID != "" {
+			t.Fatalf("unexpected resume: %+v", other)
+		}
+	}
+	next := view
+	next.StartedAt = time.Now()
+	next.Result = &agentrun.Result{SessionID: "newest"}
+	s := &Service{runs: map[string]*runState{"r": {view: view}, "new": {view: next}}}
+	if err := s.resumeStandaloneLocked(&input); err != nil || input.ResumeSessionID != "newest" {
+		t.Fatalf("standalone resume = %q, %v", input.ResumeSessionID, err)
+	}
+	input.ResumeSessionID = "explicit"
+	if err := s.resumeStandaloneLocked(&input); err != nil || input.ResumeSessionID != "explicit" {
+		t.Fatalf("explicit resume = %q, %v", input.ResumeSessionID, err)
 	}
 }
 

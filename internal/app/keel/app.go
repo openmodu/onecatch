@@ -448,7 +448,7 @@ func (a *app) openRun(id string) {
 				return
 			}
 			a.applyRunDetail(detail, snapshot)
-			a.restoreDshRunProfile()
+			a.restoreRunProfile()
 			a.scroller.ScrollToEnd()
 		})
 	}()

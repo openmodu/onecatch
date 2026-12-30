@@ -30,6 +30,8 @@ type SharedRun struct {
 	Sandbox         string                     `json:"sandbox,omitempty"`
 	Model           string                     `json:"model,omitempty"`
 	ReasoningEffort string                     `json:"reasoningEffort,omitempty"`
+	ServiceTier     string                     `json:"serviceTier,omitempty"`
+	Provider        string                     `json:"provider,omitempty"`
 	Branch          string                     `json:"branch,omitempty"`
 	Worktree        *domainworkspaces.Worktree `json:"worktree,omitempty"`
 	Prompt          string                     `json:"prompt"`

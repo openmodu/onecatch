@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openmodu/onecatch/internal/domain/harnesses"
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
 	"github.com/openmodu/onecatch/internal/service/desktop/runstate"
 	"github.com/openmodu/onecatch/internal/service/desktop/runstream"
@@ -777,6 +778,117 @@ func TestHostedRunsImageUploadStartAndQueue(t *testing.T) {
 	awaitHostedRequest(t, engine)
 	engine.release <- struct{}{}
 	awaitHostedStatus(t, phone, started.ID, "succeeded")
+}
+
+func TestHostedFollowUpsKeepSessionAndProfile(t *testing.T) {
+	for _, h := range harnesses.Catalog() {
+		if h.CanResume {
+			t.Run(h.ID, func(t *testing.T) { testHostedFollowUps(t, h) })
+		}
+	}
+}
+
+func testHostedFollowUps(t *testing.T, h harnesses.Harness) {
+	ctx := t.Context()
+	engine := &fifoEngine{started: make(chan agentrun.Request, 1), release: make(chan struct{})}
+	app, _ := newLocalTestApp(t, engine)
+	defer close(engine.release)
+	binary, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.runtimes.engine = agentrun.NewEngine(agentrun.Config{ModuIntegration: "cli", Binaries: map[string]string{h.ID: binary}})
+	ws, err := app.AddWorkspace(ctx, AddWorkspaceInput{Path: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := &hostedRuns{app: app}
+	type selection struct{ model, effort, tier string }
+	first, next := selection{model: "first-model"}, selection{model: "next-model"}
+	if len(h.Efforts) > 0 {
+		first.effort, next.effort = "high", "low"
+	}
+	switch h.ID {
+	case "codex":
+		first.model = "" // The reported task had only an effort override.
+		next.tier = "priority"
+	case "agy":
+		first.model = "gemini-4-neon"
+	case "dsh":
+		first.model, next.model = `["magpie","deepseek/deepseek-flash"]`, `["magpie","deepseek/deepseek-pro"]`
+	}
+	var view worker.SharedRun
+	turn := func(prompt string, send, want selection, desktop bool) {
+		t.Helper()
+		session := "session_fifo"
+		if view.ID == "" {
+			session = ""
+		}
+		if desktop {
+			_, err = app.SubmitRunMessage(ctx, view.ID, RunMessageInput{Resume: ResumeRunInput{
+				Instruction: prompt, Harness: h.ID, Model: send.model, ReasoningEffort: send.effort, ServiceTier: send.tier,
+			}})
+		} else {
+			view, err = host.Start(ctx, worker.SharedRunInput{
+				WorkspaceID: ws.ID, ConversationID: view.ConversationID, Runtime: h.ID,
+				Prompt: prompt, Model: send.model, ReasoningEffort: send.effort, ServiceTier: send.tier,
+			})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := awaitHostedRequest(t, engine)
+		got := selection{req.Model, req.ReasoningEffort, req.ServiceTier}
+		if req.ResumeSessionID != session || req.Prompt != prompt || got != want {
+			t.Errorf("%s: session=%q prompt=%q profile=%+v, want %+v", prompt, req.ResumeSessionID, req.Prompt, got, want)
+		}
+		if desktop {
+			// Queue while the selected profile is in flight. The automatic
+			// dispatch must inherit it without another profile submission.
+			if _, err := app.QueueFollowUp(ctx, view.ID, InstructionInput{Content: "排队检查"}); err != nil {
+				t.Fatal(err)
+			}
+			engine.release <- struct{}{}
+			queued := awaitHostedRequest(t, engine)
+			got = selection{queued.Model, queued.ReasoningEffort, queued.ServiceTier}
+			if queued.ResumeSessionID != session || queued.Prompt != "排队检查" || got != want {
+				t.Errorf("queued: session=%q prompt=%q profile=%+v, want %+v", queued.ResumeSessionID, queued.Prompt, got, want)
+			}
+		}
+		engine.release <- struct{}{}
+		deadline := time.Now().Add(5 * time.Second)
+		for app.isActive(view.ID) {
+			if time.Now().After(deadline) {
+				t.Fatal("turn did not finish")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	turn("给我两个方案", first, first, false)
+	turn("选方案 A", selection{}, first, false)
+	turn("实现它", selection{}, first, false)
+	// Change just the model, including a different provider/model pair for Dsh.
+	switched := first
+	switched.model = next.model
+	turn("切换模型", selection{model: next.model}, switched, false)
+	turn("切回原模型", first, first, true)
+	turn("检查改动", next, next, true)
+	turn("继续", selection{}, next, false)
+	page, err := host.List(ctx, "")
+	if err != nil || len(page.Items) != 1 {
+		t.Fatalf("list: %v, count=%d", err, len(page.Items))
+	}
+	for _, v := range []worker.SharedRun{view, page.Items[0]} {
+		if v.Model != next.model || v.ReasoningEffort != next.effort {
+			t.Errorf("stale selection: %q %q", v.Model, v.ReasoningEffort)
+		}
+	}
+	if len(h.Efforts) > 0 {
+		next.effort = first.effort
+		turn("深入分析", selection{effort: next.effort}, next, false)
+	}
+	turn("恢复默认", selection{}, selection{}, true)
+	turn("总结", selection{}, selection{}, false)
 }
 
 func TestHostedNewTaskUsesReadOnlyDefault(t *testing.T) {

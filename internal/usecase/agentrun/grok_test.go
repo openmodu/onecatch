@@ -147,12 +147,17 @@ func TestGrokResumeIgnoresLoadedSessionReplay(t *testing.T) {
 	newMessage := `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Fresh answer."}}}}`
 	path := filepath.Join(t.TempDir(), "acp-replay-stub.sh")
 	script := `#!/bin/sh
+[ "$*" = "agent --model grok-4.5 stdio" ] || exit 2
 n=0
 while IFS= read -r line; do
   n=$((n+1))
   case $n in
     1) printf '%s\n' ` + shellQuote(grokInitializeResult) + ` ;;
     2)
+      case "$line" in
+        *'"method":"session/load"'*'"sessionId":"s-1"'*) ;;
+        *) exit 3 ;;
+      esac
       printf '%s\n' ` + shellQuote(oldMessage) + `
       printf '%s\n' ` + shellQuote(oldTool) + `
       printf '%s\n' ` + shellQuote(`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-1"}}`) + `
@@ -170,7 +175,7 @@ done
 	runner := NewGrokRunner(path)
 	var events []Event
 	result, err := runner.Run(context.Background(), Request{
-		Prompt: "follow up", Workspace: t.TempDir(), ResumeSessionID: "s-1",
+		Prompt: "follow up", Workspace: t.TempDir(), ResumeSessionID: "s-1", Model: "grok-4.5",
 	}, func(event Event) { events = append(events, event) })
 	if err != nil {
 		t.Fatalf("resume: %v", err)

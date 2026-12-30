@@ -17,6 +17,68 @@ an `agentrun.Result`, so workflows do not depend on the transport.
 | `dsh` | Local DSH Web when authorized, otherwise `dsh acp` | Same session ID | Web permission preset or `DSH_PERMISSION_MODE` |
 | `agy` | `agy acp` over stdio | `session/resume` | `--sandbox` or explicit full access |
 
+## Follow-ups and session continuity
+
+For an idle conversation the mobile client sends the runtime for validation.
+When model, reasoning effort and service tier are all absent, the host skips
+the profile override. A partial selection changes only the supplied fields.
+The desktop sends the full selection, so clearing it restores defaults.
+Queued turns and reopened conversations use the latest saved choices.
+
+All eight registered harnesses support resumption. The scheduler keeps the
+session ID across model, effort and Codex service tier changes. Switching
+runtime or worker invalidates the step session. Explicit profile updates
+also check for provider and environment allowlist changes.
+
+Team routines keep separate dispatch records. A model change or a return
+to the default model keeps the previous native session whenever the routine
+is otherwise eligible for resumption.
+
+Standalone read-only workers have no desktop run snapshot. The mobile
+service looks up the latest saved native session for the same conversation,
+worker, workspace and runtime. If it cannot find a match, the reply stays
+unsent. This path requires an updated mobile client. Desktop-hosted
+conversations get the fix on the host.
+
+### Regression history
+
+The desktop replay used a single Codex task with the default model, an
+explicit `high` effort and an empty global effort. After each turn finished,
+the test sent a follow-up with just the runtime and new text. The table counts
+requests carrying the previous session ID across three follow-ups. The runner
+was simulated. With no initial effort override, all revisions reused the ID
+three times.
+
+| Revision | Reused | What changed |
+| --- | --- | --- |
+| 2026-09-07 `2f579e0` | 2/3 | The shared host passed omitted fields through default resolution. The first reply lost the session and the task's effort. |
+| 2026-10-08 `d74adc5` | 2/3 | Parent of the first revision that lost the ID repeatedly. |
+| 2026-10-14 `71b9e3a` | 0/3 | Execution refresh restored the task's effort after each reset. |
+| 2026-12-27 `d838ad3` | 0/3 | The native mobile client explicitly cleared model and effort on idle replies. |
+| 2026-12-30 `1539202` | 0/3 | The unpatched main branch still reproduced the issue. |
+| Host with the fix | 3/3 | An ordinary reply retains the session and effort. |
+
+The reset rule dates to `5f82e4f` (2026-08-16). In the repeated failure,
+`ResumeRunConfigured` filled in empty defaults, then `applyResumeProfile`
+compared them with the saved `high` and deleted the step's session.
+`resolveExecutionSettings` restored `high` from the task before dispatch.
+The next reply therefore saw the same mismatch. Changing only the model
+does not explain why the reset repeated.
+
+Compare `sessionIdBefore` with the preceding `sessionIdAfter` for the same
+run and step. An empty `sessionIdBefore` means the scheduler had no ID to
+resume. Agy can still log `session/resume` after preallocating a new project
+session. A nonempty ID followed by a different ID warrants a separate check
+for runner behavior such as a Codex writer conflict.
+
+```sh
+go test ./internal/service/desktop -run TestHostedFollowUpsKeepSessionAndProfile -count=1
+go test ./internal/service/teamrun -run TestResumeRoutineAcrossDispatches -count=1
+go test ./internal/service/mobile -run 'Test(FollowUpKeepsConversationID|StandaloneResumeScope)' -count=1
+go test ./internal/usecase/workflows -run TestResumeProfileSeparatesExecutionEnvironments -count=1
+EGL_PLATFORM=surfaceless go test ./internal/app/keel -run TestReopenDirectConversationUsesLatestProfile -count=1
+```
+
 ## Codex session ownership
 
 Codex app-server retains a thread's writer lease between turns. `CodexRunner`

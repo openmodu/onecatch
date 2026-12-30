@@ -4,6 +4,7 @@
 package mobile
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -372,6 +373,13 @@ func (s *Service) StartRun(ctx context.Context, input StartRunInput) (RunView, e
 		},
 	}
 	s.mu.Lock()
+	if err := s.resumeStandaloneLocked(&input); err != nil {
+		s.mu.Unlock()
+		cancel()
+		return RunView{}, err
+	}
+	state.view.Model, state.view.ReasoningEffort = input.Model, input.ReasoningEffort
+	state.view.ServiceTier, state.view.Provider = input.ServiceTier, input.Provider
 	s.runs[runID] = state
 	if err := s.persistRunsLocked(); err != nil {
 		delete(s.runs, runID)
@@ -386,7 +394,40 @@ func (s *Service) StartRun(ctx context.Context, input StartRunInput) (RunView, e
 	return view, nil
 }
 
+// Standalone workers have no host-side run to resume. Resolve the last
+// native session under the same lock that registers the next local turn.
+func (s *Service) resumeStandaloneLocked(input *StartRunInput) error {
+	id := strings.TrimSpace(input.ConversationID)
+	if id == "" || strings.TrimSpace(input.ResumeSessionID) != "" {
+		return nil
+	}
+	var last *RunView
+	for _, state := range s.runs {
+		v := &state.view
+		if v.Shared || v.ConversationID != id || v.WorkerID != input.WorkerID ||
+			v.WorkspaceID != input.WorkspaceID || string(v.Runtime) != input.Runtime {
+			continue
+		}
+		if v.Status == "running" {
+			return worker.RemoteError{Code: "mobile_conversation_busy", Message: "a turn is still running"}
+		}
+		if v.Result != nil && strings.TrimSpace(v.Result.SessionID) != "" && (last == nil || v.StartedAt.After(last.StartedAt)) {
+			last = v
+		}
+	}
+	if last == nil {
+		return worker.RemoteError{Code: "mobile_session_missing", Message: "no matching standalone session to resume"}
+	}
+	input.ResumeSessionID = last.Result.SessionID
+	input.Model = cmp.Or(strings.TrimSpace(input.Model), last.Model)
+	input.ReasoningEffort = cmp.Or(strings.TrimSpace(input.ReasoningEffort), last.ReasoningEffort)
+	input.ServiceTier = cmp.Or(strings.TrimSpace(input.ServiceTier), last.ServiceTier)
+	input.Provider = cmp.Or(strings.TrimSpace(input.Provider), last.Provider)
+	return nil
+}
+
 func (s *Service) execute(ctx context.Context, state *runState, input StartRunInput, baseRevision string) {
+	var startedSession string
 	result, err := s.client.Execute(ctx, state.config, worker.ExecuteRequest{
 		RunID: state.view.ID, WorkspaceID: state.view.WorkspaceID,
 		Runtime: state.view.Runtime, Model: strings.TrimSpace(input.Model),
@@ -396,6 +437,9 @@ func (s *Service) execute(ctx context.Context, state *runState, input StartRunIn
 		ResumeSessionID: strings.TrimSpace(input.ResumeSessionID), TimeoutSeconds: input.TimeoutSeconds,
 		InterruptGraceSeconds: 8, BaseRevision: baseRevision,
 	}, func(event agentrun.Event) {
+		if event.Kind == agentrun.KindStarted {
+			startedSession = strings.TrimSpace(event.Text)
+		}
 		s.mu.Lock()
 		state.view.Events = append(state.view.Events, event)
 		if len(state.view.Events) > 2000 {
@@ -406,6 +450,7 @@ func (s *Service) execute(ctx context.Context, state *runState, input StartRunIn
 		s.emit(RunFrame{RunID: state.view.ID, Event: &e, At: time.Now().UTC()})
 	})
 
+	result.SessionID = cmp.Or(result.SessionID, startedSession, strings.TrimSpace(input.ResumeSessionID))
 	finishedAt := time.Now().UTC()
 	status := "succeeded"
 	errorMessage := ""

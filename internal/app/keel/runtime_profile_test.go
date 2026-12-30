@@ -420,6 +420,24 @@ func TestLiveDshModelPicker(t *testing.T) {
 	}
 }
 
+func TestReopenDirectConversationUsesLatestProfile(t *testing.T) {
+	a := conversationFixture(t)
+	a.runtime.SetValue("codex")
+	a.model, a.reasoningEffort, a.serviceTier = "initial", "high", "standard"
+	a.detail.Workflow.Steps = []workflows.Step{{Runtime: "codex", Model: "current", ReasoningEffort: "low"}}
+	a.detail.Run.RuntimeSettings = map[string]workflows.ResolvedRuntimeSettings{"codex": {ServiceTier: "priority"}}
+	a.restoreRunProfile()
+	if a.model != "current" || a.profileRequestEffort() != "low" || a.serviceTier != "priority" {
+		t.Fatalf("restored %q %q %q", a.model, a.profileRequestEffort(), a.serviceTier)
+	}
+	a.detail.Workflow.Steps[0] = workflows.Step{Runtime: "codex"}
+	a.detail.Run.RuntimeSettings["codex"] = workflows.ResolvedRuntimeSettings{}
+	a.restoreRunProfile()
+	if a.model != "" || a.profileRequestEffort() != "" || a.serviceTier != "" {
+		t.Fatal("reset defaults were replaced by the initial selection")
+	}
+}
+
 func TestDshEffortPersistsPerModelAndRun(t *testing.T) {
 	a := conversationFixture(t)
 	a.runtime.SetValue("dsh")
@@ -470,7 +488,7 @@ func TestDshEffortPersistsPerModelAndRun(t *testing.T) {
 		t.Fatal(got)
 	}
 	a.detail.Workflow.Steps = []workflows.Step{{Runtime: "dsh", Model: first, ReasoningEffort: "max"}}
-	a.restoreDshRunProfile()
+	a.restoreRunProfile()
 	if a.model != first || a.profileRequestEffort() != "max" {
 		t.Fatal("reopened run lost the follow-up effort")
 	}

@@ -2,34 +2,94 @@ package desktop
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	domain "github.com/openmodu/onecatch/internal/domain/team"
+	"github.com/openmodu/onecatch/internal/repo/workspacelock"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 	teamuc "github.com/openmodu/onecatch/internal/usecase/team"
+	"github.com/openmodu/onecatch/pkg/localfile"
 )
 
 type runtimeBrainRunner struct {
-	service   *Service
-	runtime   agentrun.Runtime
-	model     string
-	workspace string
+	service     *Service
+	runtime     agentrun.Runtime
+	model       string
+	workspace   string
+	workspaceID string
 }
 
 func (r runtimeBrainRunner) Plan(ctx context.Context, prompt string) (string, error) {
 	planCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	result, err := r.service.runtimes.Run(planCtx, agentrun.Request{
-		Runtime:   r.runtime,
-		Workspace: r.workspace,
-		Prompt:    prompt,
-		Model:     r.model,
-		Sandbox:   agentrun.SandboxReadOnly,
-		Ephemeral: true,
-	}, nil)
+	// Keep the read-only planner separate from member jobs. Model and effort
+	// are turn settings, not part of a native conversation's identity.
+	registry := r.service.runtimes
+	registry.mu.RLock()
+	profile := registry.settings[string(r.runtime)]
+	registry.mu.RUnlock()
+	scope, err := json.Marshal([]any{
+		r.workspaceID, r.workspace, r.runtime, profile.Integration,
+		profile.ConfigSource, profile.ConfigPath, profile.Provider, profile.EnvironmentAllowlist,
+	})
+	if err != nil {
+		return "", err
+	}
+	key := fmt.Sprintf("%x", sha256.Sum256(scope))
+	dir := filepath.Join(r.service.DataRoot(), "team", "brain")
+	// Desktop and phone can submit to the same channel concurrently.
+	release, err := workspacelock.New(dir).Acquire(planCtx, key, r.workspace, "brain")
+	if errors.Is(err, workspacelock.ErrLocked) {
+		return "", errors.New("主会话正在处理上一条消息，请稍后重试")
+	}
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	path := filepath.Join(dir, key+".json")
+	var session string
+	if err := localfile.ReadJSON(path, &session); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	var mu sync.Mutex
+	var saveErr error
+	remember := func(id string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if id != "" && id != session {
+			saveErr = localfile.WriteJSONAtomic(path, id)
+			if saveErr == nil {
+				session = id
+			}
+		}
+	}
+	result, err := registry.Run(planCtx, agentrun.Request{
+		Runtime:                 r.runtime,
+		Workspace:               r.workspace,
+		Prompt:                  prompt,
+		Model:                   r.model,
+		Sandbox:                 agentrun.SandboxReadOnly,
+		TeamProfile:             true,
+		SkipProjectRegistration: r.workspace == r.service.DataRoot(),
+		ThreadTitle:             "OneCatch 自主团队主会话",
+		ResumeSessionID:         session,
+	}, func(e agentrun.Event) {
+		if e.Kind == agentrun.KindStarted {
+			remember(e.Text)
+		}
+	})
+	remember(result.SessionID)
+	if saveErr != nil {
+		return "", errors.Join(err, fmt.Errorf("保存主会话失败: %w", saveErr))
+	}
 	if err != nil {
 		return "", err
 	}
@@ -38,6 +98,9 @@ func (r runtimeBrainRunner) Plan(ctx context.Context, prompt string) (string, er
 			return "", errors.New(strings.TrimSpace(result.FinalMessage))
 		}
 		return "", errors.New("主脑模型未返回有效结果")
+	}
+	if session == "" {
+		return "", errors.New("主脑未返回可续聊的会话 ID")
 	}
 	return result.FinalMessage, nil
 }
@@ -110,13 +173,17 @@ func (a *Service) resolveTeamBrainRunner(ctx context.Context, workspaceID string
 		}
 	}
 
+	brain := func(rt agentrun.Runtime, model string) runtimeBrainRunner {
+		return runtimeBrainRunner{service: a, runtime: rt, model: model, workspace: workDir, workspaceID: workspaceID}
+	}
+
 	// Prefer the configured lead member's runtime if available.
 	if state, err := a.team.Snapshot(ctx); err == nil {
 		for _, m := range state.Members {
 			if m.ID == "lead" && m.Enabled {
 				rt := agentrun.Runtime(strings.TrimSpace(m.Harness))
 				if rt.Valid() && a.runtimes.Available(rt) {
-					return runtimeBrainRunner{service: a, runtime: rt, model: strings.TrimSpace(m.Model), workspace: workDir}
+					return brain(rt, strings.TrimSpace(m.Model))
 				}
 			}
 		}
@@ -125,14 +192,14 @@ func (a *Service) resolveTeamBrainRunner(ctx context.Context, workspaceID string
 	preferred := []agentrun.Runtime{agentrun.RuntimeClaude, agentrun.RuntimeCodex, agentrun.RuntimeModu}
 	for _, rt := range preferred {
 		if a.runtimes.Available(rt) {
-			return runtimeBrainRunner{service: a, runtime: rt, workspace: workDir}
+			return brain(rt, "")
 		}
 	}
 	for _, info := range a.runtimes.List() {
 		if info.Enabled && info.Available {
 			rt := agentrun.Runtime(info.ID)
 			if rt.Valid() {
-				return runtimeBrainRunner{service: a, runtime: rt, workspace: workDir}
+				return brain(rt, "")
 			}
 		}
 	}

@@ -8,10 +8,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openmodu/onecatch/internal/domain/harnesses"
 	domain "github.com/openmodu/onecatch/internal/domain/team"
 	gitrepo "github.com/openmodu/onecatch/internal/repo/git"
 	localstore "github.com/openmodu/onecatch/internal/repo/localstore"
 	"github.com/openmodu/onecatch/internal/repo/workspacelock"
+	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 	workflowuc "github.com/openmodu/onecatch/internal/usecase/workflows"
 )
 
@@ -155,4 +157,61 @@ func TestLiveTeamDebugFlow(t *testing.T) {
 		time.Sleep(2 * time.Second)
 	}
 	t.Fatal("timed out waiting for job completion")
+}
+
+type brainSessionRunner struct {
+	runtime  agentrun.Runtime
+	requests []agentrun.Request
+}
+
+func (b *brainSessionRunner) Runtime() agentrun.Runtime { return b.runtime }
+func (*brainSessionRunner) Available() bool             { return true }
+func (b *brainSessionRunner) Run(_ context.Context, req agentrun.Request, sink agentrun.Sink) (agentrun.Result, error) {
+	b.requests = append(b.requests, req)
+	switch req.Prompt {
+	case "interrupted":
+		sink(agentrun.Event{Kind: agentrun.KindStarted, Text: "started-id"})
+		return agentrun.Result{}, context.Canceled
+	case "resume error":
+		return agentrun.Result{}, context.DeadlineExceeded
+	}
+	return agentrun.Result{SessionID: "completed-id", Succeeded: true, FinalMessage: "ok"}, nil
+}
+
+func TestTeamBrainResumesAcrossModelsAndInterruptions(t *testing.T) {
+	app := newTeamTestApp(t)
+	t.Setenv("HOME", t.TempDir())
+	a, b := app.DataRoot(), t.TempDir()
+	for _, h := range harnesses.Catalog() {
+		if !h.CanResume {
+			continue
+		}
+		t.Run(h.ID, func(t *testing.T) {
+			runner := &brainSessionRunner{runtime: agentrun.Runtime(h.ID)}
+			app.runtimes.mu.Lock()
+			app.runtimes.engine = agentrun.NewEngineWithRunners(runner)
+			app.runtimes.mu.Unlock()
+			for i, tc := range []struct {
+				dir, model, prompt, want string
+				fail                     bool
+			}{
+				{a, "first", "one", "", false},
+				{a, "second", "two", "completed-id", false},
+				{b, "first", "interrupted", "", true},
+				{b, "second", "resume error", "started-id", true},
+				{b, "", "retry", "started-id", false},
+				{a, "", "three", "completed-id", false},
+			} {
+				brain := runtimeBrainRunner{service: app, runtime: runner.runtime, workspace: tc.dir, model: tc.model}
+				_, err := brain.Plan(context.Background(), tc.prompt)
+				if (err != nil) != tc.fail || len(runner.requests) != i+1 {
+					t.Fatalf("turn %d: err=%v requests=%d", i, err, len(runner.requests))
+				}
+				req := runner.requests[i]
+				if req.SkipProjectRegistration != (tc.dir == a) || req.Ephemeral || !req.TeamProfile || req.ResumeSessionID != tc.want || req.Sandbox != agentrun.SandboxReadOnly || req.Model != tc.model {
+					t.Errorf("turn %d: ephemeral=%v team=%v resume=%q want=%q sandbox=%s model=%s", i, req.Ephemeral, req.TeamProfile, req.ResumeSessionID, tc.want, req.Sandbox, req.Model)
+				}
+			}
+		})
+	}
 }

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openmodu/onecatch/internal/domain/harnesses"
 	"github.com/openmodu/onecatch/internal/domain/team"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
@@ -138,10 +139,18 @@ func TestTeamDecisionsAndLogIsolation(t *testing.T) {
 }
 
 func TestResumeRoutineAcrossDispatches(t *testing.T) {
+	for _, h := range harnesses.Catalog() {
+		if h.CanResume {
+			t.Run(h.ID, func(t *testing.T) { testResumeRoutineAcrossDispatches(t, h.ID) })
+		}
+	}
+}
+
+func testResumeRoutineAcrossDispatches(t *testing.T, harness string) {
 	root := t.TempDir()
 	q := New(context.Background(), root, nil, nil)
 	defer q.Close()
-	j := team.Job{ID: "job1", Title: "rule", Prompt: "check", WorkspaceID: team.RoutineWorkspace, WorkflowID: "single_agent", Sandbox: "read-only", Harness: "codex", RoutineTask: "T-1", Source: "routine:check"}
+	j := team.Job{ID: "job1", Title: "rule", Prompt: "check", WorkspaceID: team.RoutineWorkspace, WorkflowID: "single_agent", Sandbox: "read-only", Harness: harness, Model: "initial", RoutineTask: "T-1", Source: "routine:check"}
 	id, err := q.Prepare(j, root, false)
 	if err != nil {
 		t.Fatal(err)
@@ -171,13 +180,24 @@ func TestResumeRoutineAcrossDispatches(t *testing.T) {
 		}
 		s.Attempt = 1
 		req, err := s.request(nil)
-		if err != nil || next == id || req.ResumeSessionID != want {
-			t.Fatalf("next=%s resume=%q err=%v", next, req.ResumeSessionID, err)
+		if err != nil || next == id || req.ResumeSessionID != want || req.Model != j.Model {
+			t.Fatalf("next=%s resume=%q want=%q model=%q want=%q err=%v", next, req.ResumeSessionID, want, req.Model, j.Model, err)
 		}
 	}
 	check(j, "native")
+	j.Model = "other"
+	check(j, "native")
+	j.Model = ""
+	check(j, "native")
 	for _, mutate := range []func(*team.Job){
-		func(j *team.Job) { j.Harness = "agy" }, func(j *team.Job) { j.Sandbox = "workspace-write" }, func(j *team.Job) { j.Model = "other" },
+		func(j *team.Job) {
+			if harness == "agy" {
+				j.Harness = "codex"
+			} else {
+				j.Harness = "agy"
+			}
+		},
+		func(j *team.Job) { j.Sandbox = "workspace-write" },
 		func(j *team.Job) { j.WorkspaceID = "other-project" },
 		func(j *team.Job) { j.Source = "routine:other" },
 	} {
@@ -205,5 +225,38 @@ func TestLegacyFlatTeamSession(t *testing.T) {
 	}
 	if err := q.save(s); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTeamSessionPersistsStartedBeforeTurnEnds(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	var got Session
+	var readErr error
+	var q *Queue
+	q = New(ctx, root, scripted(func(req agentrun.Request, sink agentrun.Sink) agentrun.Result {
+		sink(agentrun.Event{Kind: agentrun.KindStarted, Text: "started-only"})
+		got, readErr = q.Read(req.RunID)
+		return agentrun.Result{FinalMessage: "interrupted"}
+	}), nil)
+	id := prepare(t, q, "first")
+	if err := q.Enqueue(ctx, id, "", false); err != nil {
+		t.Fatal(err)
+	}
+	q.Close()
+	if readErr != nil || got.Status != "running" || got.AgentSession != "started-only" {
+		t.Errorf("running=%s session=%q err=%v", got.Status, got.AgentSession, readErr)
+	}
+	var resume string
+	reopened := New(ctx, root, scripted(func(req agentrun.Request, _ agentrun.Sink) agentrun.Result {
+		resume = req.ResumeSessionID
+		return agentrun.Result{Succeeded: true, FinalMessage: `{"verdict":"pass","summary":"done"}`}
+	}), nil)
+	if err := reopened.Enqueue(ctx, id, "continue", false); err != nil {
+		t.Fatal(err)
+	}
+	reopened.Close()
+	if resume != "started-only" {
+		t.Fatalf("resume=%q", resume)
 	}
 }

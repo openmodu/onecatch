@@ -23,9 +23,10 @@ func TestTraeRunsAndResumesThroughAppServer(t *testing.T) {
 	if runner.Runtime() != RuntimeTrae {
 		t.Fatal("wrong runtime")
 	}
-	for _, resume := range []string{"", "thread-live"} {
+	workspace := t.TempDir()
+	for _, turn := range []struct{ resume, model string }{{"", "Doubao-Seed-2.1-Pro"}, {"thread-live", "gpt-5.2"}} {
 		var events []Event
-		result, err := runner.Run(context.Background(), Request{Workspace: t.TempDir(), Prompt: "hello", ResumeSessionID: resume, Model: "Doubao-Seed-2.1-Pro", ReasoningEffort: "high", Sandbox: SandboxReadOnly}, func(e Event) { events = append(events, e) })
+		result, err := runner.Run(context.Background(), Request{Workspace: workspace, Prompt: "hello", ResumeSessionID: turn.resume, Model: turn.model, ReasoningEffort: "high", Sandbox: SandboxReadOnly}, func(e Event) { events = append(events, e) })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -46,7 +47,10 @@ func TestTraeRunsAndResumesThroughAppServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"method":"thread/start"`, `"method":"thread/resume"`, `"sandbox":"read-only"`, `"model":"Doubao-Seed-2.1-Pro"`, `"effort":"high"`} {
+	if strings.Count(string(data), `"method":"thread/start"`) != 1 {
+		t.Fatal("model switch must not start a second thread")
+	}
+	for _, want := range []string{`"model":"gpt-5.2"`, `"method":"thread/start"`, `"method":"thread/resume"`, `"sandbox":"read-only"`, `"model":"Doubao-Seed-2.1-Pro"`, `"effort":"high"`} {
 		if !strings.Contains(string(data), want) {
 			t.Fatalf("missing %s in requests", want)
 		}

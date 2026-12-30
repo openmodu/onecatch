@@ -5,6 +5,7 @@ package desktop
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -133,6 +134,7 @@ type ResumeRunInput struct {
 	Model           string `json:"model,omitempty"`
 	ReasoningEffort string `json:"reasoningEffort,omitempty"`
 	ServiceTier     string `json:"serviceTier,omitempty"`
+	partialProfile  bool   // Omitted mobile fields retain their saved values.
 }
 
 type PermissionDecisionInput struct {
@@ -1272,26 +1274,36 @@ func (a *Service) ResumeRunConfigured(ctx context.Context, runID string, input R
 		}
 	}
 	profile := workflowuc.ResumeProfile{FromStepID: fromStepID, ModelDefinition: modelDefinition}
-	if harness := strings.TrimSpace(input.Harness); harness != "" {
+	harness, stepID := strings.TrimSpace(input.Harness), strings.TrimSpace(input.StepID)
+	if harness != "" {
 		runtime := agentrun.Runtime(harness)
 		if !runtime.Valid() {
 			return run, coded("runtime_unknown", "selected runtime is unknown")
 		}
-		if resumeUsesLocalHarness(definition, strings.TrimSpace(input.StepID), harness) && !a.runtimes.Available(runtime) {
+		local := resumeUsesLocalHarness(definition, stepID, harness)
+		if local && !a.runtimes.Available(runtime) {
 			return run, coded("runtime_unavailable", "selected runtime is unavailable")
 		}
-		resolved := resolvedRuntimeSetting(harness, settings.Runtimes[harness])
-		if reasoningEffort := strings.TrimSpace(input.ReasoningEffort); reasoningEffort != "" {
-			resolved.ReasoningEffort = reasoningEffort
+		model, effort, tier := strings.TrimSpace(input.Model), strings.TrimSpace(input.ReasoningEffort), strings.TrimSpace(input.ServiceTier)
+		// The desktop sends a complete selection, including explicit resets.
+		// A mobile reply can identify the Agent without selecting any options.
+		if !input.partialProfile || model != "" || effort != "" || tier != "" {
+			var defaults domainsettings.RuntimeSettings
+			if local {
+				defaults = settings.Runtimes[harness]
+			}
+			resolved := resolvedRuntimeSetting(harness, defaults)
+			if input.partialProfile && definition.ID == directAgentWorkflowID && len(definition.Steps) == 1 {
+				step, saved := definition.Steps[0], run.RuntimeSettings[harness]
+				model = cmp.Or(model, step.Model)
+				effort = cmp.Or(effort, step.ReasoningEffort, saved.ReasoningEffort)
+				tier = cmp.Or(tier, saved.ServiceTier)
+			}
+			resolved.ReasoningEffort = cmp.Or(effort, resolved.ReasoningEffort)
+			resolved.ServiceTier = cmp.Or(tier, resolved.ServiceTier)
+			profile.Harness, profile.StepID = harness, stepID
+			profile.Model, profile.RuntimeSettings = cmp.Or(model, defaults.DefaultModel), resolved
 		}
-		if serviceTier := strings.TrimSpace(input.ServiceTier); serviceTier != "" {
-			resolved.ServiceTier = serviceTier
-		}
-		model := strings.TrimSpace(input.Model)
-		if model == "" {
-			model = settings.Runtimes[harness].DefaultModel
-		}
-		profile = workflowuc.ResumeProfile{FromStepID: fromStepID, ModelDefinition: modelDefinition, StepID: strings.TrimSpace(input.StepID), Harness: harness, Model: model, RuntimeSettings: resolved}
 	}
 	a.dispatch(run.ID, func(runCtx context.Context) (domainworkflows.Run, error) {
 		return a.orchestrator.ResumeRunWithProfile(runCtx, run.ID, input.Instruction, profile)

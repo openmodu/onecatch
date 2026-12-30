@@ -23,7 +23,7 @@ var claudeProjectSeparator = regexp.MustCompile("[^a-zA-Z0-9]")
 // Local registries belong to the selected CLI profile. Never register a
 // remote staging directory or an internal title/summary helper's workspace.
 func prepareLocalProject(req *Request, runner Runner) error {
-	if req.Remote != nil || req.Ephemeral || req.Workspace == "" {
+	if req.Remote != nil || req.Ephemeral || req.SkipProjectRegistration || req.Workspace == "" {
 		return nil
 	}
 	path, err := filepath.Abs(req.Workspace)

@@ -269,6 +269,7 @@ func buildBrainPrompt(s domain.State, req domain.BrainRequest) string {
 	b.WriteString("6. 如果用户问“接下来该做什么 / 帮我巡检项目 / 有什么待办建议”，直接用 request_briefing 唤起幕僚长只读巡检给出候选菜单。\n")
 	b.WriteString("7. 简明安静：回复像靠谱的幕僚长，直接说结论和已安排的行动，不寒暄，不编造不存在的状态。\n")
 	b.WriteString("8. 创建或更改例行任务属于团队配置工作。用 create_goal 派发一次配置任务，workspaceId 为 noop:team，原样引用老板请求，要求 Agent 在团队目录按现有格式维护 config.toml 的 [[routine]]。不得把定时工作派发到项目里立即执行。已经有相关决定时用 answer_decision。只报告实际派发状态，不能声称已创建规则。\n")
+	b.WriteString("9. 仅处理老板本轮最新消息。以本轮团队状态和权限为准，历史对话只用于理解上下文，不重复派发已执行的动作。\n")
 	b.WriteString("\n只返回一个 JSON 对象，不要包含额外解释：\n")
 	b.WriteString("{\"reply\":\"给老板的简洁中文回复\",\"actions\":[...]}\n")
 	b.WriteString("支持的 action type：\n")

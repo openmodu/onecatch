@@ -121,13 +121,13 @@ func (q *Queue) Prepare(j team.Job, path string, repair bool) (string, error) {
 	now := time.Now().UTC()
 	s := Session{ID: prefix + rand.Text(), JobID: j.ID, Title: j.Title, Goal: j.Prompt, WorkspaceID: j.WorkspaceID, Path: path, Policy: j.WorkflowID, Harness: j.Harness, Model: j.Model, Sandbox: j.Sandbox, Context: j.Context, Status: "ready", Created: now, Updated: now, Pending: []Turn{{Instruction: j.Prompt, At: now}}, Repair: repair}
 	// Keep separate dispatch logs while resuming the native Agent thread.
-	// Never transfer context across a runtime or permission change.
+	// The next model can use that thread within the same runtime and permissions.
 	if !repair && IsSession(j.PreviousTaskID) {
 		prev, err := q.Read(j.PreviousTaskID)
 		sameRule := j.RoutineTask != "" && j.Source != "" && (prev.RoutineSource == j.Source || prev.RoutineSource == "" && j.WorkspaceID == team.RoutineWorkspace)
 		if err == nil && !prev.Repair && prev.Status == "completed" && len(prev.Pending) == 0 &&
 			prev.Path == s.Path && prev.WorkspaceID == s.WorkspaceID && prev.Policy == s.Policy &&
-			prev.Harness == s.Harness && prev.Model == s.Model && prev.Sandbox == s.Sandbox &&
+			prev.Harness == s.Harness && prev.Sandbox == s.Sandbox &&
 			(prev.JobID == s.JobID || sameRule) {
 			s.AgentSession = prev.AgentSession
 		}
@@ -370,6 +370,22 @@ func (q *Queue) execute(s Session, extra []string) {
 				}
 				if e.At.IsZero() {
 					e.At = time.Now().UTC()
+				}
+				// An interrupted turn may never return a Result. Save the native
+				// ID now, merging any messages queued since the turn began.
+				if !owner && e.Kind == agentrun.KindStarted && e.Text != "" && e.Text != s.AgentSession {
+					logErr = q.locked(context.Background(), func() error {
+						current, err := q.Read(s.ID)
+						if err != nil {
+							return err
+						}
+						current.AgentSession = e.Text
+						return q.save(current)
+					})
+					if logErr != nil {
+						return
+					}
+					s.AgentSession = e.Text
 				}
 				if !owner && e.Kind == agentrun.KindMessage && e.Text != "" {
 					hasMessage = true
