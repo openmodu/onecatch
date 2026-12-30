@@ -220,9 +220,15 @@ func (h *hostedRuns) Get(ctx context.Context, id string, window worker.Transcrip
 	// Include live snapshots that have not reached the durable event log yet.
 	for _, frame := range h.app.GetRunStreamSnapshot(id) {
 		key := frame.StepRunID + ":" + frame.StreamID
-		event := agentrun.Event{Kind: frame.Kind, StreamID: key, Phase: frame.Phase, Revision: frame.Revision, Text: frame.Text, At: frame.At, Failed: frame.Failed, CommandFailure: frame.CommandFailure}
+		event := agentrun.Event{Kind: frame.Kind, StreamID: key, Phase: frame.Phase, Revision: frame.Revision, Text: frame.Text, At: frame.At, Failed: frame.Failed, CommandFailure: frame.CommandFailure, FileChanges: frame.FileChanges}
 		if index, ok := indexes[key+":"+string(frame.Kind)]; ok {
 			if frame.Revision > view.Events[index].Revision {
+				if frame.Kind != agentrun.KindToolResult && !view.Events[index].At.IsZero() {
+					event.At = view.Events[index].At
+				}
+				if len(event.FileChanges) == 0 {
+					event.FileChanges = view.Events[index].FileChanges
+				}
 				view.Events[index] = event
 			}
 		} else {

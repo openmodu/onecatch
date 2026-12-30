@@ -48,6 +48,7 @@ func (h *Hub) Publish(frame Frame) {
 		key := streamKey{stepRunID: frame.StepRunID, streamID: frame.StreamID}
 		current, exists := streams[key]
 		if !exists || frame.Revision > current.Revision {
+			startAt := current.At
 			switch frame.Phase {
 			case agentrun.StreamStart:
 				current = frame
@@ -61,9 +62,18 @@ func (h *Hub) Publish(frame Frame) {
 				current.Kind = frame.Kind
 				current.Phase = agentrun.StreamSnapshot
 				current.Revision = frame.Revision
-				current.At = frame.At
+				if frame.Kind == agentrun.KindToolResult || current.At.IsZero() {
+					current.At = frame.At
+				}
 			case agentrun.StreamSnapshot, agentrun.StreamEnd:
+				prevFiles := current.FileChanges
 				current = frame
+				if exists && frame.Kind != agentrun.KindToolResult && !startAt.IsZero() {
+					current.At = startAt
+				}
+				if len(current.FileChanges) == 0 {
+					current.FileChanges = prevFiles
+				}
 			}
 			streams[key] = current
 		}

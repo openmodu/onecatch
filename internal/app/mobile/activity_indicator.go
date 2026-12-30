@@ -153,14 +153,20 @@ func isActivityTool(t *message) bool {
 	return t.kind == agentrun.KindToolUse || (t.kind == agentrun.KindFileChange && !t.editPreview)
 }
 
+func latestActivityToolIn(tools []message) *message {
+	for j := len(tools) - 1; j >= 0; j-- {
+		t := &tools[j]
+		if isActivityTool(t) {
+			return t
+		}
+	}
+	return nil
+}
+
 func latestTool(messages []message) *message {
 	for i := len(messages) - 1; i >= 0; i-- {
-		tools := messages[i].tools
-		for j := len(tools) - 1; j >= 0; j-- {
-			t := &tools[j]
-			if isActivityTool(t) {
-				return t
-			}
+		if t := latestActivityToolIn(messages[i].tools); t != nil {
+			return t
 		}
 	}
 	return nil
@@ -174,8 +180,10 @@ func trackToolActivity(previous, next []message) {
 	if m == nil || !m.activeProcess || len(m.tools) == 0 {
 		return
 	}
-	t := &m.tools[len(m.tools)-1]
-	if !isActivityTool(t) {
+	// Track the newest activity tool even when Codex also emits a follow-up
+	// reasoning delta inside the same 90ms stream coalesce or 1s team poll.
+	t := latestActivityToolIn(m.tools)
+	if t == nil {
 		return
 	}
 	if old := latestTool(previous); old != nil && old.kind == t.kind && old.streamID == t.streamID &&
@@ -194,12 +202,11 @@ func activeProcessActivity(m message) agentActivity {
 		if t.kind == agentrun.KindReasoning {
 			break
 		}
-		if t.kind == agentrun.KindToolUse && !t.settled && !t.failed {
+		if (t.kind == agentrun.KindToolUse || (t.kind == agentrun.KindFileChange && !t.editPreview && t.streaming)) && !t.settled && !t.failed {
 			return classifyToolActivity(*t)
 		}
 	}
-	if n := len(m.tools); n > 0 {
-		last := &m.tools[n-1]
+	if last := latestActivityToolIn(m.tools); last != nil {
 		if !last.toolVisibleUntil.IsZero() && time.Now().Before(last.toolVisibleUntil) {
 			act := classifyToolActivity(*last)
 			act.label = "已" + act.label
@@ -209,7 +216,7 @@ func activeProcessActivity(m message) agentActivity {
 			act.until = last.toolVisibleUntil
 			return act
 		}
-	} else if len(m.steps) > 0 {
+	} else if len(m.tools) == 0 && len(m.steps) > 0 {
 		return agentActivity{icon: "list-tree", label: "执行步骤"}
 	}
 	return agentActivity{icon: "brain-circuit", label: "思考中"}

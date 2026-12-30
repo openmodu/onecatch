@@ -201,6 +201,30 @@ func TestCodexToolActivityExpires(t *testing.T) {
 		a.run.Events = append(a.run.Events, agentrun.Event{Kind: agentrun.KindToolResult, StreamID: "step:codex-tool-output-2", Phase: agentrun.StreamEnd})
 		a.setMessages()
 		check("思考中")
+
+		// A fast Codex tool followed immediately by reasoning in the same batch
+		// must still surface brief tool feedback before retiring to thinking.
+		a.run.Events = append(a.run.Events,
+			agentrun.Event{Kind: agentrun.KindToolUse, StreamID: "step:codex-tool-output-3", Text: `/usr/bin/bash -lc 'rg syncInbox'`},
+			agentrun.Event{Kind: agentrun.KindToolResult, StreamID: "step:codex-tool-output-3", Phase: agentrun.StreamEnd},
+			agentrun.Event{Kind: agentrun.KindReasoning, StreamID: "step:codex-reasoning-3", Phase: agentrun.StreamSnapshot, Text: "已找到 syncInbox 定义，继续分析。"},
+		)
+		a.setMessages()
+		check("已搜索")
+		time.Sleep(toolActivityDuration)
+		check("思考中")
+
+		// An in-flight Codex fileChange (StreamSnapshot) must show live 修改文件
+		// before settling to 已修改文件 on StreamEnd.
+		a.run.Events = append(a.run.Events,
+			agentrun.Event{Kind: agentrun.KindFileChange, StreamID: "step:codex-file-change-1", Phase: agentrun.StreamSnapshot, Revision: 1, Text: "internal/app/mobile/app.go"},
+		)
+		a.setMessages()
+		check("修改文件")
+		a.run.Events[len(a.run.Events)-1].Phase = agentrun.StreamEnd
+		a.run.Events[len(a.run.Events)-1].Revision = 2
+		a.setMessages()
+		check("已修改文件")
 	})
 }
 

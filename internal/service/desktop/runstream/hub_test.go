@@ -75,3 +75,16 @@ func TestHubBroadcastsCorrelatedAtomicToolsWithoutSnapshottingThem(t *testing.T)
 		t.Fatalf("atomic tool frames leaked into stream snapshot: %#v", snapshot)
 	}
 }
+
+func TestHubPreservesReasoningStartTimeAcrossDeltasAndEnd(t *testing.T) {
+	hub := NewHub()
+	t0 := time.Unix(1000, 0)
+	hub.Publish(Frame{RunID: "run-1", StepRunID: "step-1", Seq: 1, Event: agentrun.Event{Kind: agentrun.KindReasoning, StreamID: "r1", Phase: agentrun.StreamStart, Revision: 1, At: t0}})
+	hub.Publish(Frame{RunID: "run-1", StepRunID: "step-1", Seq: 2, Event: agentrun.Event{Kind: agentrun.KindReasoning, StreamID: "r1", Phase: agentrun.StreamDelta, Revision: 2, Text: "thinking", At: t0.Add(2 * time.Second)}})
+	hub.Publish(Frame{RunID: "run-1", StepRunID: "step-1", Seq: 3, Event: agentrun.Event{Kind: agentrun.KindReasoning, StreamID: "r1", Phase: agentrun.StreamEnd, Revision: 3, Text: "thinking done", At: t0.Add(5 * time.Second)}})
+
+	frames := hub.Snapshot("run-1")
+	if len(frames) != 1 || !frames[0].At.Equal(t0) || frames[0].Text != "thinking done" {
+		t.Fatalf("reasoning start timestamp was overwritten: %#v", frames)
+	}
+}

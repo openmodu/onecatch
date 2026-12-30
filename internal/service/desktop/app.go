@@ -1833,7 +1833,15 @@ func foldRuntimeEventViewsForRuntime(stepRunID string, items []domainworkflows.R
 		current.Streaming = event.Phase != agentrun.StreamEnd
 		current.Failed = current.Failed || event.Failed
 		current.CommandFailure = event.CommandFailure
-		current.At = view.At
+		if len(event.FileChanges) > 0 {
+			current.FileChanges = event.FileChanges
+		}
+		// Keep start time for prose/file-change streams so chronological sorting
+		// cannot push an earlier reasoning block past a tool that started next.
+		// Tool results keep their latest timestamp for duration calculation.
+		if event.Kind == agentrun.KindToolResult || current.At == "" {
+			current.At = view.At
+		}
 		views[index] = current
 	}
 	return views, usage

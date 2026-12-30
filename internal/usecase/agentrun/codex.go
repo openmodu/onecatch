@@ -562,24 +562,32 @@ func appServerFileChanges(changes []appServerFileChange) []FileChange {
 }
 
 type codexAppState struct {
-	workspace     string
-	remote        bool
-	final         string
-	sessionID     string
-	usage         Usage
-	context       ContextUsage
-	usageEmitted  bool
-	completed     bool
-	failed        bool
-	messageOpen   map[string]bool
-	reasoningOpen map[string]bool
-	toolOpen      map[string]bool
-	toolCalls     map[string]string
-	toolVersions  map[string]uint64
+	workspace      string
+	remote         bool
+	final          string
+	sessionID      string
+	usage          Usage
+	context        ContextUsage
+	usageEmitted   bool
+	completed      bool
+	failed         bool
+	messageOpen    map[string]bool
+	reasoningOpen  map[string]bool
+	fileChangeOpen map[string]bool
+	toolOpen       map[string]bool
+	toolCalls      map[string]string
+	toolVersions   map[string]uint64
 }
 
 func newCodexAppState() *codexAppState {
-	return &codexAppState{messageOpen: make(map[string]bool), reasoningOpen: make(map[string]bool), toolOpen: make(map[string]bool), toolCalls: make(map[string]string), toolVersions: make(map[string]uint64)}
+	return &codexAppState{
+		messageOpen:    make(map[string]bool),
+		reasoningOpen:  make(map[string]bool),
+		fileChangeOpen: make(map[string]bool),
+		toolOpen:       make(map[string]bool),
+		toolCalls:      make(map[string]string),
+		toolVersions:   make(map[string]uint64),
+	}
 }
 
 func (r *CodexRunner) runAppServer(ctx context.Context, req Request, sink Sink) (Result, error) {
@@ -1280,6 +1288,25 @@ func (s *codexAppState) handleItemStarted(item codexAppItem, line string, at tim
 		sink(Event{Kind: KindReasoning, StreamID: id, Phase: StreamStart, Raw: line, At: at})
 	case "commandExecution":
 		s.emitToolCall(item, item.Command, line, at, sink)
+	case "fileChange":
+		if item.ID != "" {
+			changes := appServerFileChanges(item.Changes)
+			text := FileChangePaths(changes)
+			if text == "" {
+				text = "修改文件"
+			}
+			s.fileChangeOpen[item.ID] = true
+			sink(Event{
+				Kind:        KindFileChange,
+				StreamID:    codexStreamID("file-change", item.ID),
+				Phase:       StreamSnapshot,
+				Revision:    1,
+				Text:        text,
+				FileChanges: changes,
+				Raw:         line,
+				At:          at,
+			})
+		}
 	case "mcpToolCall", "dynamicToolCall":
 		s.emitToolCall(item, codexAppToolText(item), line, at, sink)
 	}
@@ -1323,7 +1350,14 @@ func (s *codexAppState) handleItemCompleted(item codexAppItem, line string, at t
 		sink(result)
 	case "fileChange":
 		changes := appServerFileChanges(item.Changes)
-		sink(Event{Kind: KindFileChange, Text: FileChangePaths(changes), FileChanges: changes, Failed: item.Status == "failed", Raw: line, At: at})
+		ev := Event{Kind: KindFileChange, Text: FileChangePaths(changes), FileChanges: changes, Failed: item.Status == "failed", Raw: line, At: at}
+		if s.fileChangeOpen[item.ID] {
+			ev.StreamID = codexStreamID("file-change", item.ID)
+			ev.Phase = StreamEnd
+			ev.Revision = 2
+			delete(s.fileChangeOpen, item.ID)
+		}
+		sink(ev)
 	case "contextCompaction":
 		sink(Event{Kind: KindContextCompaction, Raw: line, At: at})
 	case "mcpToolCall", "dynamicToolCall":

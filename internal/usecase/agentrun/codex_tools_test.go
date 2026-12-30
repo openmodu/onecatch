@@ -109,3 +109,24 @@ func TestCodexCommandFailureDetails(t *testing.T) {
 		t.Fatalf("incorrect decline/success: %+v", results)
 	}
 }
+
+func TestCodexFileChangeStartedAndCompleted(t *testing.T) {
+	state := newCodexAppState()
+	var events []Event
+	sink := func(e Event) { events = append(events, e) }
+	t0 := time.Unix(100, 0)
+	state.handleNotification("item/started", json.RawMessage(`{"item":{"id":"fc-1","type":"fileChange","changes":[{"path":"internal/app/mobile/app.go","kind":{"type":"update"}}]}}`), "", t0, sink)
+	state.handleNotification("item/completed", json.RawMessage(`{"item":{"id":"fc-1","type":"fileChange","status":"completed","changes":[{"path":"internal/app/mobile/app.go","kind":{"type":"update"},"diff":"@@ -1 +1 @@\n-a\n+b\n"}]}}`), "", t0.Add(time.Second), sink)
+	if len(events) != 2 {
+		t.Fatalf("expected started + completed fileChange events, got %+v", events)
+	}
+	if events[0].Kind != KindFileChange || events[0].Phase != StreamSnapshot || events[0].StreamID == "" || events[0].Text != "internal/app/mobile/app.go" {
+		t.Fatalf("unexpected started fileChange event: %+v", events[0])
+	}
+	if events[1].Kind != KindFileChange || events[1].Phase != StreamEnd || events[1].StreamID != events[0].StreamID || events[1].Revision <= events[0].Revision {
+		t.Fatalf("unexpected completed fileChange event: %+v", events[1])
+	}
+	if len(events[1].FileChanges) != 1 || !strings.Contains(events[1].FileChanges[0].Diff, "+b") {
+		t.Fatalf("lost final diff on completed fileChange: %+v", events[1].FileChanges)
+	}
+}
