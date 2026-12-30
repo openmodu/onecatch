@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"image"
+	"image/color"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -55,6 +56,7 @@ type message struct {
 	question                     *questionDraft
 	permNote                     string
 	assistant, streaming         bool
+	read                         bool
 	doc                          *markdown.Doc
 	details                      []toolResultEntry
 	tools                        []message
@@ -531,6 +533,29 @@ func transcript(r mobile.RunView) []message {
 		}
 		cleaned = append(cleaned, m)
 	}
+	// Mark each sent user message as read (Feishu-style) once the agent has
+	// started responding after it (reasoning, tool call, step, reply, question,
+	// permission request, or error), or once the run completed cleanly.
+	// Queued ("待发送") messages always stay unread.
+	for i := range cleaned {
+		if cleaned[i].label != "我" {
+			continue
+		}
+		responded := false
+		for j := i + 1; j < len(cleaned); j++ {
+			next := cleaned[j]
+			if next.label == "我" || next.label == "待发送" {
+				break
+			}
+			if next.assistant || isProcessGroup(next) || next.question != nil || next.label == "请求授权" || next.label == "错误" {
+				responded = true
+				break
+			}
+		}
+		if responded || r.Status == "succeeded" {
+			cleaned[i].read = true
+		}
+	}
 	return cleaned
 }
 
@@ -541,6 +566,9 @@ func messageSignature(m message) string {
 	}
 	if m.streaming {
 		b.WriteString("streaming|")
+	}
+	if m.read {
+		b.WriteString("read|")
 	}
 	if m.canSteer {
 		b.WriteString("steer|")
@@ -1568,10 +1596,10 @@ func (a *client) messageRowFrom(cx *el.Context, msgs []message, i int) el.Elemen
 		key := m.key
 		bodyText := cleanDisplayText(m.body)
 		attGrid := a.renderMessageAttachments(cx, m.attachments, true)
-		bubblePl := float32(48)
+		bubblePl := float32(36)
 		if w, _ := a.usableSize(cx); a.usesWorkspaceShell(w) {
 			readW := min(conversationReadingMaxW, a.detailPaneWidth(cx)-48)
-			bubblePl = max(float32(72), min(float32(200), readW*0.26))
+			bubblePl = max(float32(56), min(float32(180), readW*0.24))
 		}
 		wrap := el.Div().Pl(bubblePl).Items(el.End)
 		if i > 0 && msgs[i-1].label != "我" {
@@ -1598,49 +1626,78 @@ func (a *client) messageRowFrom(cx *el.Context, msgs []message, i int) el.Elemen
 				bubble.Child(a.sentToggle(cx, key, expanded))
 			}
 		}
-		return wrap.Child(bubble)
+		// Feishu-style circular read/unread receipt anchored to the bottom-left of the bubble.
+		receipt := msgReceiptIndicator(cx, m.read)
+		bubbleRow := el.Div().Row().Items(el.End).Justify(el.End).Gap(6).Child(receipt, bubble)
+		return wrap.Child(bubbleRow)
 
 	case "待发送":
 		key := m.key
 		queueID := m.queueID
 		bodyText := cleanDisplayText(m.body)
 		attGrid := a.renderMessageAttachments(cx, m.attachments, false)
-		editBtn := row().Name("编辑待发送消息").W(el.Dp(36)).H(el.Dp(36)).Rounded(9).Justify(el.Center).
-			Active(func(s *el.Style) { s.Bg(ui.subtle) }).
-			OnClick(func() {
-				if !a.busy && queueID != "" {
-					a.openQueuedEdit(queueID, bodyText)
-				}
-			}).
-			Child(assets.Lucide(cx, "square-pen", 15, ui.muted))
-		header := row().Gap(6).Child(
-			el.Text("待发送").TextSize(microSize).Medium().TextColor(ui.muted).Grow(),
-		)
-		if m.canSteer && queueID != "" {
-			header.Child(row().Name("调整方向").Px(8).MinH(el.Dp(32)).Rounded(8).Bg(ui.subtle).
-				Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
-				OnClick(func() { a.steerQueued(queueID) }).
-				Child(el.Text("调整方向").TextSize(microSize).Medium().TextColor(ui.accentInk)))
+		bubblePl := float32(36)
+		if w, _ := a.usableSize(cx); a.usesWorkspaceShell(w) {
+			readW := min(conversationReadingMaxW, a.detailPaneWidth(cx)-48)
+			bubblePl = max(float32(56), min(float32(180), readW*0.24))
 		}
-		header.Child(editBtn)
-		qCard := el.Div().Px(14).Py(11).Rounded(14).Bg(ui.surface).Border(1, ui.seam).Gap(7).
-			Child(header)
+		bubble := el.Div().Px(16).Py(11).Gap(8).
+			RoundedCorners(18, 6, 18, 18).
+			Bg(ui.accentSoft).Border(1, ui.accentBorder).Shadow(theme.ElevationSm)
 		if attGrid != nil {
-			qCard.Child(attGrid)
+			bubble.Child(attGrid)
 		}
 		if bodyText != "" {
-			qCard.Child(
-				el.Div().
-					Active(func(s *el.Style) { s.Bg(ui.subtle) }).
-					OnClick(func() {
-						if !a.busy && queueID != "" {
-							a.openQueuedEdit(queueID, bodyText)
-						}
-					}).
-					Child(el.Text(bodyText).ID("msg-" + key).Selectable().TextSize(bodySize).TextColor(ui.ink).LineHeight(1.45)),
+			bubble.Child(
+				el.Text(bodyText).ID("msg-"+key).Selectable().
+					TextSize(bodySize).TextColor(ui.ink).LineHeight(1.48),
 			)
 		}
-		return el.Div().Pl(36).Items(el.End).Child(qCard)
+		// Unread Feishu hollow circle anchored at the bottom-left of the queued bubble.
+		receipt := msgReceiptIndicator(cx, false)
+		bubbleRow := el.Div().Row().Items(el.End).Justify(el.End).Gap(6).Child(receipt, bubble)
+
+		// Feishu-style compact action strip directly under the unread queued bubble:
+		// supports immediate steering (when running), inline editing, and recall.
+		actionChip := func(name, iconName, label string, fg, bg color.NRGBA, onClick func()) el.Element {
+			c := row().Name(name).Gap(4).H(el.Dp(26)).Px(9).Rounded(13).Bg(bg).NoShrink().
+				Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
+				OnClick(onClick).
+				Child(
+					assets.Lucide(cx, iconName, 12, fg),
+					el.Text(label).TextSize(microSize).Medium().TextColor(fg).MaxLines(1),
+				)
+			return c
+		}
+		actions := row().Gap(6).Pt(5).Justify(el.End)
+		actions.Child(el.Text("待发送").TextSize(microSize).TextColor(ui.faint).Pr(2))
+		if m.canSteer && queueID != "" {
+			actions.Child(actionChip("调整方向", "corner-down-right", "调整方向", ui.accentInk, ui.accentSoft, func() {
+				if !a.busy {
+					a.steerQueued(queueID)
+				}
+			}))
+		}
+		if queueID != "" {
+			actions.Child(
+				actionChip("编辑待发送消息", "square-pen", "编辑", ui.muted, ui.subtle, func() {
+					if !a.busy {
+						a.openQueuedEdit(queueID, bodyText)
+					}
+				}),
+				actionChip("撤回待发送消息", "rotate-ccw", "撤回", ui.muted, ui.subtle, func() {
+					if !a.busy {
+						a.confirmRecallID = queueID
+						a.confirmRecallText = bodyText
+					}
+				}),
+			)
+		}
+		wrap := el.Div().Pl(bubblePl).Items(el.End).Child(bubbleRow, actions)
+		if i > 0 && msgs[i-1].label != "待发送" {
+			wrap.Pt(8)
+		}
+		return wrap
 
 	case "请求授权":
 		approval := el.Div().Rounded(14).Bg(ui.warningSoft).Border(1, ui.warningBorder).P(14).Gap(10)
@@ -1696,6 +1753,18 @@ func (a *client) messageRowFrom(cx *el.Context, msgs []message, i int) el.Elemen
 		el.Text(m.label).TextSize(captionSize).TextColor(ui.muted).Bold(),
 		el.Text(cleanDisplayText(m.body)).ID("msg-"+m.key).Selectable().TextSize(bodySize).TextColor(ui.ink).LineHeight(1.45),
 	)
+}
+
+// msgReceiptIndicator renders a Feishu-style circular read/unread badge to the
+// bottom-left of a right-aligned user bubble: green ring-check when the agent
+// has started responding (已读), muted hollow ring when still pending (未读).
+func msgReceiptIndicator(cx *el.Context, read bool) el.Element {
+	icon, clr, label := "msg-unread", ui.faint, "未读"
+	if read {
+		icon, clr, label = "msg-read", ui.success, "已读"
+	}
+	return el.Div().Name(label).W(el.Dp(16)).H(el.Dp(20)).Pb(4).NoShrink().Center().
+		Child(assets.Lucide(cx, icon, 15, clr))
 }
 
 func (a *client) replyHint() string {

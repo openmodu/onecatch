@@ -321,6 +321,53 @@ func TestQueuedMessageEditSheetFlow(t *testing.T) {
 	if a.queuedEdit.open {
 		t.Fatal("queuedEdit should close on cancel")
 	}
+	// Inline Feishu recall button opens native confirmation alert.
+	ui.Click("撤回待发送消息")
+	ui.Want("撤回这条消息？")
+	ui.Click("取消")
+	if a.confirmRecallID != "" {
+		t.Fatal("confirmRecallID should clear on cancel")
+	}
+}
+
+func TestFeishuMessageReadUnreadReceipts(t *testing.T) {
+	a := &client{
+		page: conversation,
+		run: mobile.RunView{
+			ID: "r-read", Title: "已读未读测试", Status: "running", Runtime: "codex",
+			Prompt: "先帮我查一下日志",
+			Queued: []worker.QueuedInstruction{{ID: "q1", CanSteer: true, Text: "查完顺便跑测试"}},
+		},
+	}
+	a.scroll = kit.MessageScroller(nil, 92, a.row)
+	a.setMessages()
+	if len(a.messages) != 2 || a.messages[0].read || a.messages[1].read {
+		t.Fatalf("expected both unresponded prompt and queued message unread: %+v", a.messages)
+	}
+	sigUnread := messageSignature(a.messages[0])
+	ui := windowtest.New(t, window.Options{Width: 390, Height: 812, Content: el.Root(a)})
+	ui.Want("未读")
+	ui.WantNot("已读")
+
+	// Once the agent begins responding (even reasoning or a tool call), the sent
+	// user bubble flips to 已读 while the queued bubble stays 未读.
+	a.run.Events = []agentrun.Event{{Kind: agentrun.KindReasoning, Text: "正在查看日志文件"}}
+	a.setMessages()
+	if !a.messages[0].read {
+		t.Fatalf("expected user prompt marked read once agent responds: %+v", a.messages[0])
+	}
+	if a.messages[len(a.messages)-1].read {
+		t.Fatalf("queued message must remain unread: %+v", a.messages[len(a.messages)-1])
+	}
+	if messageSignature(a.messages[0]) == sigUnread {
+		t.Fatal("messageSignature did not invalidate on unread -> read transition")
+	}
+	ui.Want("已读")
+	ui.Want("未读")
+	readBadge, promptText := ui.Find("已读"), ui.Find("先帮我查一下日志")
+	if readBadge.X+readBadge.Width > promptText.X {
+		t.Fatalf("read receipt should sit to the left of user bubble: badge=%+v text=%+v", readBadge, promptText)
+	}
 }
 
 func TestProjectAndSessionActivityOrdering(t *testing.T) {

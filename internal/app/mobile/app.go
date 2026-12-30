@@ -99,6 +99,8 @@ type client struct {
 	host                    mobile.HostSnapshot
 	address, code, problem  string
 	busy, confirmStop       bool
+	confirmRecallID         string
+	confirmRecallText       string
 	stale, dark             bool
 	composeSandbox          string
 	accessRun               mobile.RunView
@@ -238,6 +240,11 @@ func (m *mobileRoot) dismissTopmostOverlay() bool {
 		a.closeRunMenu()
 		return true
 	}
+	if a.confirmRecallID != "" {
+		a.confirmRecallID = ""
+		a.confirmRecallText = ""
+		return true
+	}
 	if a.confirmStop {
 		a.confirmStop = false
 		return true
@@ -264,6 +271,8 @@ func (a *client) hasSheetOrPreview() bool {
 	return a.imagePreview.open ||
 		a.composePicker != composePickerNone ||
 		a.queuedEdit.open ||
+		a.confirmRecallID != "" ||
+		a.confirmStop ||
 		a.runMenu.open ||
 		a.hostMenuOpen ||
 		a.team.hasOverlay()
@@ -419,6 +428,8 @@ func (a *client) navigate(p screen) {
 	a.busy = false
 	a.problem = ""
 	a.confirmStop = false
+	a.confirmRecallID = ""
+	a.confirmRecallText = ""
 	a.stale = false
 	a.draft = ""
 	a.pendingImages = nil
@@ -1421,8 +1432,20 @@ func (a *client) removeQueuedEdit() {
 	if a.busy || !a.queuedEdit.open {
 		return
 	}
+	a.recallQueuedByID(a.queuedEdit.id)
+}
+
+func (a *client) recallQueuedByID(instructionID string) {
+	if a.busy || strings.TrimSpace(instructionID) == "" {
+		return
+	}
+	a.confirmRecallID = ""
+	a.confirmRecallText = ""
+	if a.service == nil {
+		a.closeQueuedEdit()
+		return
+	}
 	run := a.run
-	instructionID := a.queuedEdit.id
 	a.request(func(context.Context) (commit, error) {
 		queue, err := a.service.DequeueFollowUp(run.ID, instructionID)
 		if err != nil {

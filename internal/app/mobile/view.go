@@ -207,7 +207,7 @@ func (a *client) navBar(cx *el.Context, title string, back, refresh func(), trai
 }
 
 func (a *client) Render(cx *el.Context) el.Element {
-	if !a.runMenu.open && !a.queuedEdit.open && !a.confirmStop && a.composePicker == composePickerNone && !a.team.hasOverlay() {
+	if !a.runMenu.open && !a.queuedEdit.open && !a.confirmStop && a.confirmRecallID == "" && a.composePicker == composePickerNone && !a.team.hasOverlay() {
 		a.sheet = sheetMotion{}
 	}
 	root := el.Div().WFull().HFull().Bg(ui.canvas).TextColor(ui.ink).TextSize(bodySize)
@@ -248,6 +248,30 @@ func (a *client) Render(cx *el.Context) el.Element {
 			alertAction{label: "取消", onClick: func() { a.confirmStop = false }},
 			alertAction{label: "确认中断", bold: true, destructive: true, disabled: a.busy, onClick: func() { a.control("", "") }},
 			func() { a.confirmStop = false },
+		))
+	}
+	if a.confirmRecallID != "" {
+		recallID := a.confirmRecallID
+		msg := "撤回后该条待发送消息将不会发给 Agent。"
+		if preview := strings.TrimSpace(a.confirmRecallText); preview != "" {
+			if rs := []rune(preview); len(rs) > 36 {
+				preview = string(rs[:36]) + "…"
+			}
+			msg = "「" + preview + "」将从待发送队列中移除。"
+		}
+		clearRecall := func() {
+			a.confirmRecallID = ""
+			a.confirmRecallText = ""
+		}
+		root.Child(a.centerAlertDialog(
+			cx,
+			"confirm-recall",
+			"撤回这条消息？",
+			msg,
+			nil,
+			alertAction{label: "取消", onClick: clearRecall},
+			alertAction{label: "撤回", bold: true, destructive: true, disabled: a.busy, onClick: func() { a.recallQueuedByID(recallID) }},
+			clearRecall,
 		))
 	}
 	if a.queuedEdit.open {
@@ -598,7 +622,7 @@ func (a *client) renderQueuedEditSheet(cx *el.Context) el.Element {
 		Bg(ui.dangerSoft).Border(1, ui.dangerBorder).
 		Active(func(s *el.Style) { s.Bg(ui.dangerBorder) }).
 		OnClick(a.removeQueuedEdit).
-		Child(assets.Lucide(cx, "trash-2", 17, ui.danger))
+		Child(assets.Lucide(cx, "rotate-ccw", 17, ui.danger))
 
 	vw, vh := a.usableSize(cx)
 	compactH := vh > 0 && vh < 520
