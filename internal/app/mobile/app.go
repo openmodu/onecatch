@@ -140,6 +140,8 @@ type client struct {
 	run                     mobile.RunView
 	replyProfile            *replyProfile
 	messages                []message
+	messageKeys             []string
+	streamTrack             messageStreamTrack
 	expanded                map[string]bool
 	toolRowOpen             map[string]bool
 	liveStepsCollapsed      map[string]bool
@@ -800,6 +802,8 @@ func (a *client) open(run mobile.RunView) {
 	a.expanded = make(map[string]bool)
 	a.opening = true
 	a.messages = nil
+	a.messageKeys = nil
+	a.streamTrack = messageStreamTrack{}
 	a.run = run
 	a.restoreReplyDraft(run)
 	a.read(false)

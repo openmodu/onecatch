@@ -36,10 +36,20 @@ type iconKey struct {
 }
 
 var iconCache = make(map[iconKey]*kit.IconView)
+var lucideCache = make(map[iconKey]*kit.IconView)
 var rasterIconCache = make(map[iconKey]*kit.ImageView)
 
 func Lucide(cx *el.Context, name string, size float32, fg color.NRGBA) el.Element {
-	return Icon(cx, "icons/"+name+".svg", size, fg, false)
+	key := iconKey{name: name, size: size, color: fg}
+	if view := lucideCache[key]; view != nil {
+		return view.Render(cx)
+	}
+	view := loadIconView("icons/"+name+".svg", size, fg, false)
+	if view == nil {
+		return kit.Icon(kit.IconFile).Size(size).Color(fg).Render(cx)
+	}
+	lucideCache[key] = view
+	return view.Render(cx)
 }
 func Outline(cx *el.Context, name kit.IconName, size float32, fg color.NRGBA) el.Element {
 	if path, ok := iconNames[name]; ok {
@@ -48,24 +58,32 @@ func Outline(cx *el.Context, name kit.IconName, size float32, fg color.NRGBA) el
 	return kit.Icon(name).Size(size).Color(fg).Render(cx)
 }
 
+func loadIconView(path string, size float32, fg color.NRGBA, original bool) *kit.IconView {
+	data, err := iconAssets.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	data, err = nativeSVG(data)
+	if err != nil {
+		return nil
+	}
+	view, err := kit.SVGIcon(data)
+	if err != nil {
+		return nil
+	}
+	view.Size(size).Color(fg).OriginalColors(original)
+	return view
+}
+
 // All callers run under Keel's frame lock.
 func Icon(cx *el.Context, path string, size float32, fg color.NRGBA, original bool) el.Element {
 	key := iconKey{name: path, size: size, color: fg, original: original}
 	view := iconCache[key]
 	if view == nil {
-		data, err := iconAssets.ReadFile(path)
-		if err != nil {
+		view = loadIconView(path, size, fg, original)
+		if view == nil {
 			return kit.Icon(kit.IconFile).Size(size).Color(fg).Render(cx)
 		}
-		data, err = nativeSVG(data)
-		if err != nil {
-			return kit.Icon(kit.IconFile).Size(size).Color(fg).Render(cx)
-		}
-		view, err = kit.SVGIcon(data)
-		if err != nil {
-			return kit.Icon(kit.IconFile).Size(size).Color(fg).Render(cx)
-		}
-		view.Size(size).Color(fg).OriginalColors(original)
 		iconCache[key] = view
 	}
 	return view.Render(cx)

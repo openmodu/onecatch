@@ -43,6 +43,18 @@ type stepChecklistItem struct {
 	Status string // "done", "in_progress", "pending", "skipped", "failed"
 }
 
+type messageStreamTrack struct {
+	runID        string
+	status       string
+	errMsg       string
+	eventsOffset int
+	eventCount   int
+	queuedCount  int
+	lastStreamID string
+	lastKind     agentrun.EventKind
+	lastMsgKey   string
+}
+
 type message struct {
 	key, label, body, permission string
 	kind                         agentrun.EventKind
@@ -60,6 +72,7 @@ type message struct {
 	permNote                     string
 	assistant, streaming         bool
 	read                         bool
+	sig                          uint64
 	doc                          *markdown.Doc
 	details                      []toolResultEntry
 	tools                        []message
@@ -114,6 +127,14 @@ func parseStepChecklistEvent(kind agentrun.EventKind, raw string) ([]stepCheckli
 }
 
 func parseToolStepChecklist(body string) ([]stepChecklistItem, bool) {
+	// Fast-reject 99%+ of tool calls (run_command, read_file, edit_file, etc.)
+	// without allocating or running json.Unmarshal.
+	if !strings.Contains(body, `"steps"`) &&
+		!strings.Contains(body, `"todos"`) &&
+		!strings.Contains(body, `"plan"`) &&
+		!strings.Contains(body, `"entries"`) {
+		return nil, false
+	}
 	name := ""
 	rawJSON := body
 	if start := strings.IndexByte(body, '{'); start > 0 {
@@ -198,7 +219,11 @@ func parseToolStepChecklist(body string) ([]stepChecklistItem, bool) {
 }
 
 func parseMarkdownStepChecklist(body string) ([]stepChecklistItem, bool) {
-	lines := strings.Split(body, "\n")
+	trimmed := strings.TrimSpace(body)
+	if !strings.HasPrefix(trimmed, "- [") {
+		return nil, false
+	}
+	lines := strings.Split(trimmed, "\n")
 	items := make([]stepChecklistItem, 0, len(lines))
 	for _, raw := range lines {
 		line := strings.TrimSpace(raw)
@@ -265,7 +290,7 @@ func isProcessGroup(m message) bool {
 }
 
 func transcript(r mobile.RunView) []message {
-	var out []message
+	out := make([]message, 0, len(r.Events)/2+4)
 	if r.EventsOffset > 0 {
 		out = append(out, message{key: "earlier"})
 	} else if r.Prompt != "" || len(r.Attachments) > 0 {
@@ -279,14 +304,20 @@ func transcript(r mobile.RunView) []message {
 	}
 	// Track the latest resolution index per ID so a reused request ID in a
 	// later turn (for example ACP's per-process "agy-1") is not hidden by an
-	// earlier turn's resolution.
-	answeredAt := map[string]int{}
-	resolvedAt := map[string]int{}
+	// earlier turn's resolution. Allocate maps lazily only when such events exist.
+	var answeredAt map[string]int
+	var resolvedAt map[string]int
 	for i, e := range r.Events {
 		if e.Kind == agentrun.KindUserInputResolved && e.UserInput != nil {
+			if answeredAt == nil {
+				answeredAt = map[string]int{}
+			}
 			answeredAt[e.UserInput.ID] = i
 		}
 		if e.Kind == agentrun.KindPermissionResolved && e.Permission != nil {
+			if resolvedAt == nil {
+				resolvedAt = map[string]int{}
+			}
 			resolvedAt[e.Permission.ID] = i
 		}
 	}
@@ -297,11 +328,11 @@ func transcript(r mobile.RunView) []message {
 		groupIdx int
 		toolIdx  int
 	}
-	callsByStream := map[string]toolRef{}
+	var callsByStream map[string]toolRef
 	var legacyQueue []toolRef
-	stepCallStream := map[string]bool{}
+	var stepCallStream map[string]bool
 	pendingLegacyStepResult := false
-	stepOwnerByScope := map[string]int{}
+	var stepOwnerByScope map[string]int
 	turnSeq := 0
 
 	ensureGroup := func(key string, at time.Time) int {
@@ -433,9 +464,15 @@ func transcript(r mobile.RunView) []message {
 				out[prev].steps = nil
 			}
 			out[gIdx].steps = steps
+			if stepOwnerByScope == nil {
+				stepOwnerByScope = map[string]int{}
+			}
 			stepOwnerByScope[scope] = gIdx
 			if e.Kind == agentrun.KindToolUse {
 				if e.StreamID != "" {
+					if stepCallStream == nil {
+						stepCallStream = map[string]bool{}
+					}
 					stepCallStream[e.StreamID] = true
 				} else {
 					pendingLegacyStepResult = true
@@ -490,6 +527,9 @@ func transcript(r mobile.RunView) []message {
 			if e.Kind == agentrun.KindToolUse {
 				ref := toolRef{groupIdx: gIdx, toolIdx: tIdx}
 				if e.StreamID != "" {
+					if callsByStream == nil {
+						callsByStream = map[string]toolRef{}
+					}
 					callsByStream[e.StreamID] = ref
 				} else {
 					legacyQueue = append(legacyQueue, ref)
@@ -623,20 +663,92 @@ func messageSignature(m message) uint64 {
 	return h.Sum64()
 }
 
+func sameStringSlice(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *client) tryFastUpdateStreamingTail() bool {
+	n := len(a.run.Events)
+	if n == 0 || len(a.messages) == 0 || a.run.Error != "" {
+		return false
+	}
+	tr := a.streamTrack
+	if tr.runID == "" ||
+		tr.runID != a.run.ID ||
+		tr.status != a.run.Status ||
+		tr.errMsg != a.run.Error ||
+		tr.eventsOffset != a.run.EventsOffset ||
+		tr.eventCount != n ||
+		tr.queuedCount != len(a.run.Queued) ||
+		tr.lastKind != agentrun.KindMessage {
+		return false
+	}
+	lastEv := a.run.Events[n-1]
+	if lastEv.Kind != agentrun.KindMessage || lastEv.StreamID != tr.lastStreamID {
+		return false
+	}
+	if strings.TrimSpace(lastEv.Text) == "" {
+		return false
+	}
+	m := &a.messages[len(a.messages)-1]
+	if !m.assistant || m.key != tr.lastMsgKey {
+		return false
+	}
+	nextStreaming := a.run.Status == "running" && lastEv.Phase != "" && lastEv.Phase != agentrun.StreamEnd
+	if m.body == lastEv.Text && m.streaming == nextStreaming {
+		return true
+	}
+	m.body = lastEv.Text
+	m.streaming = nextStreaming
+	if d := m.doc; d != nil && d.Source() != m.body {
+		if rest, ok := strings.CutPrefix(m.body, d.Source()); ok {
+			d.Append(rest)
+		} else {
+			d.SetSource(m.body)
+		}
+	}
+	sig := messageSignature(*m)
+	if sig != m.sig {
+		m.sig = sig
+		if a.scroll != nil {
+			a.scroll.Invalidate(m.key)
+		}
+	}
+	return true
+}
+
 func (a *client) setMessages() {
+	if a.tryFastUpdateStreamingTail() {
+		return
+	}
 	// Reuse documents across snapshots, including when prepending older history.
-	docs := map[string]*markdown.Doc{}
+	docs := make(map[string]*markdown.Doc, len(a.messages))
 	var previousActive string
-	drafts := map[string]*questionDraft{}
+	var drafts map[string]*questionDraft
 	prevSigs := make(map[string]uint64, len(a.messages))
 	for _, m := range a.messages {
 		if m.activeProcess {
 			previousActive = m.key
 		}
 		if d := m.question; d != nil && d.runID == a.run.ID {
+			if drafts == nil {
+				drafts = map[string]*questionDraft{}
+			}
 			drafts[d.request.ID] = d
 		}
-		prevSigs[m.key] = messageSignature(m)
+		sig := m.sig
+		if sig == 0 {
+			sig = messageSignature(m)
+		}
+		prevSigs[m.key] = sig
 		if m.doc != nil {
 			docs[m.key] = m.doc
 		}
@@ -646,11 +758,12 @@ func (a *client) setMessages() {
 			}
 		}
 	}
-	a.messages = nil
-	var keys []string
+	built := transcript(a.run)
+	a.messages = make([]message, 0, len(built))
+	keys := make([]string, 0, len(built))
 	var changed []string
-	for _, m := range transcript(a.run) {
-		if d := m.question; d != nil {
+	for _, m := range built {
+		if d := m.question; d != nil && drafts != nil {
 			if old := drafts[d.request.ID]; old != nil {
 				m.question = old
 			}
@@ -676,7 +789,8 @@ func (a *client) setMessages() {
 				m.tools[i].doc = d
 			}
 		}
-		if prev, existed := prevSigs[m.key]; existed && prev != messageSignature(m) {
+		m.sig = messageSignature(m)
+		if prev, existed := prevSigs[m.key]; existed && prev != m.sig {
 			changed = append(changed, m.key)
 		}
 		a.messages = append(a.messages, m)
@@ -686,9 +800,31 @@ func (a *client) setMessages() {
 	if previousActive != "" {
 		delete(a.expanded, previousActive)
 	}
-	a.scroll.SetKeys(keys)
+	if !sameStringSlice(a.messageKeys, keys) {
+		a.messageKeys = keys
+		a.scroll.SetKeys(keys)
+	}
 	if len(changed) > 0 {
 		a.scroll.Invalidate(changed...)
+	}
+	// Record trailing streaming message metadata for O(1) incremental deltas.
+	a.streamTrack = messageStreamTrack{}
+	if n := len(a.run.Events); n > 0 && len(a.messages) > 0 && a.run.Error == "" && a.run.Status == "running" {
+		lastEv := a.run.Events[n-1]
+		lastMsg := a.messages[len(a.messages)-1]
+		if lastEv.Kind == agentrun.KindMessage && lastMsg.assistant && lastMsg.key == strconv.Itoa(n-1+a.run.EventsOffset) {
+			a.streamTrack = messageStreamTrack{
+				runID:        a.run.ID,
+				status:       a.run.Status,
+				errMsg:       a.run.Error,
+				eventsOffset: a.run.EventsOffset,
+				eventCount:   n,
+				queuedCount:  len(a.run.Queued),
+				lastStreamID: lastEv.StreamID,
+				lastKind:     lastEv.Kind,
+				lastMsgKey:   lastMsg.key,
+			}
+		}
 	}
 }
 

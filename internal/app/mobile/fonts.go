@@ -2,10 +2,10 @@ package mobile
 
 import (
 	"bytes"
-	"os"
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"unicode"
 
 	"github.com/dyike/keel/gio/font"
@@ -17,15 +17,43 @@ import (
 
 var ansiEscapePattern = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
 
-type variableFontFace struct {
+// mobileFontBytes exposes Bytes() so Keel's typesetting package reads OpenType
+// tables directly from mmap'd system font files without copying into Go heap.
+type mobileFontBytes struct {
+	*bytes.Reader
+	data []byte
+}
+
+func (f mobileFontBytes) Bytes() []byte { return f.data }
+
+type lazyFontHolder struct {
+	once   sync.Once
+	loader *ot.Loader
 	shared *gotext.Font
+}
+
+func (h *lazyFontHolder) font() *gotext.Font {
+	h.once.Do(func() {
+		if h.loader != nil {
+			h.shared, _ = gotext.NewFont(h.loader)
+		}
+	})
+	return h.shared
+}
+
+type variableFontFace struct {
+	holder *lazyFontHolder
 	wght   float32
 }
 
 // Face returns an independent gotext.Face instance with its own variable-axis
-// coordinates while sharing immutable OpenType tables.
+// coordinates while lazily parsing and sharing immutable OpenType tables.
 func (v *variableFontFace) Face() *gotext.Face {
-	face := gotext.NewFace(v.shared)
+	shared := v.holder.font()
+	if shared == nil {
+		return nil
+	}
+	face := gotext.NewFace(shared)
 	if v.wght > 0 {
 		face.SetVariations([]gotext.Variation{{Tag: ot.MustNewTag("wght"), Value: v.wght}})
 	}
@@ -33,26 +61,27 @@ func (v *variableFontFace) Face() *gotext.Face {
 }
 
 type staticFontFace struct {
-	shared *gotext.Font
+	holder *lazyFontHolder
 }
 
 func (s *staticFontFace) Face() *gotext.Face {
-	return gotext.NewFace(s.shared)
+	shared := s.holder.font()
+	if shared == nil {
+		return nil
+	}
+	return gotext.NewFace(shared)
 }
 
 func loadVariableFamily(path string, family font.Typeface, style font.Style) []font.FontFace {
-	data, err := os.ReadFile(path)
+	data, err := mapMobileFontFile(path)
 	if err != nil {
 		return nil
 	}
-	ld, err := ot.NewLoader(bytes.NewReader(data))
+	ld, err := ot.NewLoader(mobileFontBytes{bytes.NewReader(data), data})
 	if err != nil {
 		return nil
 	}
-	shared, err := gotext.NewFont(ld)
-	if err != nil {
-		return nil
-	}
+	holder := &lazyFontHolder{loader: ld}
 	weights := []struct {
 		weight font.Weight
 		wght   float32
@@ -66,37 +95,37 @@ func loadVariableFamily(path string, family font.Typeface, style font.Style) []f
 	for _, w := range weights {
 		out = append(out, font.FontFace{
 			Font: font.Font{Typeface: family, Style: style, Weight: w.weight},
-			Face: &variableFontFace{shared: shared, wght: w.wght},
+			Face: &variableFontFace{holder: holder, wght: w.wght},
 		})
 	}
 	return out
 }
 
 func loadStaticFaces(path string, aliases ...font.Typeface) []font.FontFace {
-	data, err := os.ReadFile(path)
+	data, err := mapMobileFontFile(path)
 	if err != nil {
 		return nil
 	}
-	lds, err := ot.NewLoaders(bytes.NewReader(data))
+	lds, err := ot.NewLoaders(mobileFontBytes{bytes.NewReader(data), data})
 	if err != nil {
 		return nil
 	}
 	var out []font.FontFace
 	for _, ld := range lds {
-		desc, _ := gotext.Describe(ld, nil)
-		f := opentype.DescriptionToFont(desc)
-		shared, err := gotext.NewFont(ld)
+		desc, err := gotext.Describe(ld, nil)
 		if err != nil {
 			continue
 		}
+		f := opentype.DescriptionToFont(desc)
+		holder := &lazyFontHolder{loader: ld}
 		if len(aliases) == 0 {
-			out = append(out, font.FontFace{Font: f, Face: &staticFontFace{shared: shared}})
+			out = append(out, font.FontFace{Font: f, Face: &staticFontFace{holder: holder}})
 			continue
 		}
 		for _, alias := range aliases {
 			fa := f
 			fa.Typeface = alias
-			out = append(out, font.FontFace{Font: fa, Face: &staticFontFace{shared: shared}})
+			out = append(out, font.FontFace{Font: fa, Face: &staticFontFace{holder: holder}})
 		}
 	}
 	return out

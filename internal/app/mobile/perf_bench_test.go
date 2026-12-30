@@ -126,3 +126,36 @@ func BenchmarkMobileConversationStreamDelta(b *testing.B) {
 		frame()
 	}
 }
+
+func TestSetMessagesStreamingFastPath(t *testing.T) {
+	a, _ := mobileConversationBenchClient(true, 3)
+	a.run.Events = append(a.run.Events, agentrun.Event{
+		Kind:     agentrun.KindMessage,
+		StreamID: "live-msg",
+		Phase:    agentrun.StreamSnapshot,
+		Text:     "第一段结论。",
+	})
+	a.setMessages()
+	if a.streamTrack.lastStreamID != "live-msg" {
+		t.Fatalf("expected streamTrack to arm on trailing streaming message, got %+v", a.streamTrack)
+	}
+	// Trigger O(1) trailing streaming update.
+	lastIdx := len(a.run.Events) - 1
+	a.run.Events[lastIdx].Text = "第一段结论。继续追加增量。"
+	if !a.tryFastUpdateStreamingTail() {
+		t.Fatalf("expected trailing streaming text delta to take O(1) fast path")
+	}
+	got := a.messages[len(a.messages)-1]
+	if got.body != "第一段结论。继续追加增量。" {
+		t.Fatalf("fast path body = %q, want updated streaming text", got.body)
+	}
+	// Status transition must fall back to full rebuild so read receipts & completion settle.
+	a.run.Status = "succeeded"
+	if a.tryFastUpdateStreamingTail() {
+		t.Fatalf("status change must bypass streaming fast path")
+	}
+	a.setMessages()
+	if a.streamTrack.runID != "" {
+		t.Fatalf("completed run should disarm streamTrack, got %+v", a.streamTrack)
+	}
+}
