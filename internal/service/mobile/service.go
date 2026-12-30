@@ -152,6 +152,9 @@ func (s *Service) loadRuns() error {
 		}
 		s.runs[view.ID] = &runState{view: view}
 	}
+	if s.trimCachedSharedTranscriptsLocked("") {
+		changed = true
+	}
 	if changed {
 		return s.persistRunsLocked()
 	}

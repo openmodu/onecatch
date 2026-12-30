@@ -158,9 +158,12 @@ func TestPreview(t *testing.T) {
 		{Kind: agentrun.KindToolResult, StreamID: "t1", At: t0.Add(4 * time.Second), Text: "ok  \tgithub.com/openmodu/onecatch/internal/app/keel\t0.412s"},
 		{Kind: agentrun.KindMessage, At: t0.Add(5 * time.Second), Text: "### 排查结果\n\n我检查了 **conversation.go** 和 [sidebar.go](file:///tmp/sidebar.go)，问题出在切换项目时提前清空了 `a.messages`：\n\n- 切出项目前未保留当前 `conversationID`\n- 刷新列表回来后命中了空快照\n\n```go\nif prev := a.activeConversation(); prev != nil {\n    a.cache[prev.ID] = prev\n}\n```"},
 	}
-	a.run.Queued = []worker.QueuedInstruction{{ID: "q1", Text: "完成后顺便检查一下暗色模式的对比度"}}
+	a.run.Queued = []worker.QueuedInstruction{{ID: "q1", CanSteer: true, Text: "完成后顺便检查一下暗色模式的对比度"}}
 	a.setMessages()
 	shot(conversation, "chat")
+	a.queuedMenuID = "q1"
+	shot(conversation, "chat_queued_menu")
+	a.queuedMenuID = ""
 	a.draft = "继续检查其他项目的切换逻辑。"
 	a.replyGrowth = replyGrowth{}
 	shot(conversation, "chat_draft")
@@ -222,6 +225,9 @@ func TestPreview(t *testing.T) {
 	a.dark = true
 	shot(inbox, "tasks_dark")
 	shot(conversation, "chat_dark")
+	a.queuedMenuID = "q1"
+	shot(conversation, "chat_queued_menu_dark")
+	a.queuedMenuID = ""
 	a.stale, a.problem = true, reconnectNotice
 	wide("chat_reconnecting", 360, 680)
 	a.stale, a.problem = false, ""

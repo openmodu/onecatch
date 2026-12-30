@@ -9,11 +9,13 @@ import (
 	"net"
 	"net/url"
 	"reflect"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/dyike/keel/gio/io/key"
+	"github.com/dyike/keel/gio/op/paint"
 	"github.com/dyike/keel/ui/core"
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/kit"
@@ -99,6 +101,7 @@ type client struct {
 	host                    mobile.HostSnapshot
 	address, code, problem  string
 	busy, confirmStop       bool
+	queuedMenuID            string
 	confirmRecallID         string
 	confirmRecallText       string
 	stale, dark             bool
@@ -167,10 +170,12 @@ type client struct {
 	pollFailures            int
 	unfocused               bool
 	syncing                 bool
+	inboxInFlight           bool
 	generation              uint64
 }
 
 func Run(root string) {
+	configureMobileMemoryBudget()
 	syncLocalTimezone()
 	s, err := mobile.NewService(root)
 	if err != nil {
@@ -245,6 +250,10 @@ func (m *mobileRoot) dismissTopmostOverlay() bool {
 		a.confirmRecallText = ""
 		return true
 	}
+	if a.queuedMenuID != "" {
+		a.queuedMenuID = ""
+		return true
+	}
 	if a.confirmStop {
 		a.confirmStop = false
 		return true
@@ -289,7 +298,7 @@ func (m *mobileRoot) Layout(gtx core.C) core.D {
 	if a.win != nil {
 		a.setForeground(a.win.Focused())
 	}
-	hasOverlay := m.hasModalOverlay() || a.confirmStop || a.overlayDrawerOpen
+	hasOverlay := m.hasModalOverlay() || a.queuedMenuID != "" || a.confirmStop || a.overlayDrawerOpen
 	teamCanBack := a.inTeamMode() && a.page != pairing && a.page != usage && a.teamCanGoBack()
 	if hasOverlay || teamCanBack || a.page == conversation || a.page == compose || a.page == usage || a.page == pairing && a.device.ID != "" {
 		if ev, ok := gtx.Event(key.Filter{Name: key.NameBack}); ok {
@@ -398,6 +407,7 @@ func (a *client) stopPoll() {
 	}
 	a.pollFailures = 0
 	a.syncing = false
+	a.inboxInFlight = false
 	if a.poll != nil {
 		a.poll.Stop()
 		a.poll = nil
@@ -428,6 +438,7 @@ func (a *client) navigate(p screen) {
 	a.busy = false
 	a.problem = ""
 	a.confirmStop = false
+	a.queuedMenuID = ""
 	a.confirmRecallID = ""
 	a.confirmRecallText = ""
 	a.stale = false
@@ -579,13 +590,13 @@ func (a *client) loadUsage(refresh bool) {
 }
 
 func (a *client) refresh() {
-	if a.busy || a.syncing {
+	if a.busy || a.syncing || a.inboxInFlight {
 		return
 	}
 	a.stopPoll()
 	a.problem = ""
 	a.sidebarProblem = ""
-	a.syncInbox()
+	a.syncInbox(true)
 }
 
 // refreshSidebar updates the session/project sidebar without interrupting an
@@ -639,9 +650,61 @@ func (a *client) refreshSidebar() {
 	}()
 }
 
-func (a *client) syncInbox() {
+func (a *client) inboxPollInterval() time.Duration {
+	for _, r := range a.host.Runs {
+		if r.Status == "running" || r.Status == "queued" || r.Status == "dispatching" {
+			return 3 * time.Second
+		}
+	}
+	return 8 * time.Second
+}
+
+func sameHostSnapshot(left, right mobile.HostSnapshot) bool {
+	if left.DefaultRuntime != right.DefaultRuntime ||
+		left.DefaultSandbox != right.DefaultSandbox ||
+		left.TeamSupported != right.TeamSupported ||
+		len(left.Projects) != len(right.Projects) ||
+		len(left.Runtimes) != len(right.Runtimes) ||
+		len(left.Runs) != len(right.Runs) {
+		return false
+	}
+	for k, v := range left.Runtimes {
+		if right.Runtimes[k] != v {
+			return false
+		}
+	}
+	for i := range left.Projects {
+		if left.Projects[i] != right.Projects[i] {
+			return false
+		}
+	}
+	for i := range left.Runs {
+		a, b := left.Runs[i], right.Runs[i]
+		sameWT := (a.Worktree == nil && b.Worktree == nil) ||
+			(a.Worktree != nil && b.Worktree != nil && *a.Worktree == *b.Worktree)
+		if a.ID != b.ID || a.ConversationID != b.ConversationID ||
+			a.WorkspaceID != b.WorkspaceID || a.Runtime != b.Runtime ||
+			a.Title != b.Title || a.Category != b.Category ||
+			a.Status != b.Status || a.Sandbox != b.Sandbox ||
+			a.Model != b.Model || a.ReasoningEffort != b.ReasoningEffort ||
+			a.Branch != b.Branch || !sameWT || a.TurnCount != b.TurnCount ||
+			a.Error != b.Error || len(a.Queued) != len(b.Queued) ||
+			!a.UpdatedAt.Equal(b.UpdatedAt) {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *client) syncInbox(showBusy bool) {
+	if a.service == nil || a.device.ID == "" || a.inboxInFlight {
+		return
+	}
 	id, generation := a.device.ID, a.generation
-	a.syncing = true
+	a.inboxInFlight = true
+	if showBusy {
+		a.syncing = true
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
@@ -653,6 +716,8 @@ func (a *client) syncInbox() {
 			if generation != a.generation {
 				return false
 			}
+			a.inboxInFlight = false
+			wasSyncing := a.syncing
 			a.syncing = false
 			if err != nil {
 				var remote worker.RemoteError
@@ -670,8 +735,9 @@ func (a *client) syncInbox() {
 					}
 					a.host = host
 				}
-				return a.syncFailed(err)
+				return a.syncFailed(err) || wasSyncing
 			}
+			changed := wasSyncing || a.sidebarProblem != "" || a.problem != "" || !sameHostSnapshot(a.host, host)
 			a.sidebarProblem = ""
 			a.host = host
 			if a.runMenu.open || a.composePicker == composePickerRunAccess {
@@ -683,7 +749,10 @@ func (a *client) syncInbox() {
 			a.rememberProjectNames()
 			a.ensureDefaultCompose()
 			a.syncComposeWorktree()
-			return true
+			if a.page == inbox && !a.inTeamMode() && !a.unfocused && a.device.ID != "" {
+				a.scheduleSync(a.inboxPollInterval())
+			}
+			return changed
 		})
 	}()
 }
@@ -804,11 +873,91 @@ func (a *client) loadReplyProfile() {
 	}()
 }
 
+// sameRunStreamView compares two RunView snapshots without reflection-heavy
+// DeepEqual allocations on 200-event streaming transcripts.
+func sameRunStreamView(left, right mobile.RunView) bool {
+	if left.ID != right.ID || left.Status != right.Status || left.Title != right.Title ||
+		left.Error != right.Error || left.Sandbox != right.Sandbox ||
+		left.Model != right.Model || left.ReasoningEffort != right.ReasoningEffort ||
+		left.Branch != right.Branch || left.EventsOffset != right.EventsOffset ||
+		left.EventsTotal != right.EventsTotal ||
+		!left.UpdatedAt.Equal(right.UpdatedAt) ||
+		len(left.Events) != len(right.Events) || len(left.Queued) != len(right.Queued) {
+		return false
+	}
+	if (left.Result == nil) != (right.Result == nil) {
+		return false
+	}
+	if left.Result != nil && *left.Result != *right.Result {
+		return false
+	}
+	for i := range left.Queued {
+		if left.Queued[i].ID != right.Queued[i].ID ||
+			left.Queued[i].Text != right.Queued[i].Text ||
+			left.Queued[i].CanSteer != right.Queued[i].CanSteer {
+			return false
+		}
+	}
+	for i := range left.Events {
+		a, b := left.Events[i], right.Events[i]
+		if a.Kind != b.Kind || a.StreamID != b.StreamID || a.Phase != b.Phase ||
+			a.Revision != b.Revision || a.Failed != b.Failed || a.Text != b.Text {
+			return false
+		}
+	}
+	return true
+}
+
 func (a *client) show(view mobile.RunView) {
 	a.stale = false
 	a.pollFailures = 0
 	a.run = view
+	// Mirror live conversation state back into the inbox/sidebar list immediately
+	// so status badges stay fresh without waiting for the next RefreshHost round trip.
+	convKey := conversationKey(view)
+	for i := range a.host.Runs {
+		if a.host.Runs[i].ID == view.ID || (convKey != "" && conversationKey(a.host.Runs[i]) == convKey) {
+			a.host.Runs[i].Status = view.Status
+			if view.Title != "" {
+				a.host.Runs[i].Title = view.Title
+			}
+			if !view.UpdatedAt.IsZero() {
+				a.host.Runs[i].UpdatedAt = view.UpdatedAt
+			}
+			if view.TurnCount > 0 {
+				a.host.Runs[i].TurnCount = view.TurnCount
+			}
+			a.host.Runs[i].Error = view.Error
+			if view.Sandbox != "" {
+				a.host.Runs[i].Sandbox = view.Sandbox
+			}
+			if view.Model != "" {
+				a.host.Runs[i].Model = view.Model
+			}
+			if view.Branch != "" {
+				a.host.Runs[i].Branch = view.Branch
+			}
+			if view.Worktree != nil {
+				a.host.Runs[i].Worktree = view.Worktree
+			}
+			a.host.Runs[i].Queued = view.Queued
+			a.host.Runs[i].Category = sessionCategory(a.host.Runs[i])
+			break
+		}
+	}
 	a.syncRunActions(&view)
+	if a.queuedMenuID != "" {
+		stillQueued := false
+		for _, q := range view.Queued {
+			if q.ID == a.queuedMenuID {
+				stillQueued = true
+				break
+			}
+		}
+		if !stillQueued {
+			a.queuedMenuID = ""
+		}
+	}
 	a.loadReplyProfile()
 	a.setMessages()
 	if a.opening {
@@ -838,7 +987,7 @@ func (a *client) followRun() {
 	go func() {
 		err := a.service.WatchRun(ctx, workerID, id, func(view mobile.RunView) {
 			core.UpdateIf(func() bool {
-				if generation != a.generation || reflect.DeepEqual(a.run, view) {
+				if generation != a.generation || sameRunStreamView(a.run, view) {
 					return false
 				}
 				a.show(view)
@@ -939,8 +1088,24 @@ func (a *client) setForeground(focused bool) {
 	if !focused {
 		if a.stopStream != nil {
 			a.stopPoll()
+		} else if a.poll != nil {
+			a.poll.Stop()
+			a.poll = nil
 		}
 		a.stopTeamPoll()
+		if !wasUnfocused {
+			// Drop heavyweight decoded full-resolution images when backgrounded
+			// and return freed Go heap pages to the OS so Android's lmkd does
+			// not kill or recreate the Activity under memory pressure.
+			if !a.imagePreview.open && len(a.remoteImages) > 0 {
+				for _, st := range a.remoteImages {
+					if st != nil {
+						st.full = paint.ImageOp{}
+					}
+				}
+			}
+			go debug.FreeOSMemory()
+		}
 	}
 	if !wasUnfocused || !focused {
 		return
@@ -974,7 +1139,7 @@ func (a *client) scheduleSync(delay time.Duration) {
 			}
 			switch a.page {
 			case inbox:
-				a.syncInbox()
+				a.syncInbox(false)
 			case conversation:
 				a.pollRun()
 			}
@@ -1373,7 +1538,12 @@ func (a *client) deleteConversation() {
 	})
 }
 
+func (a *client) closeQueuedMenu() {
+	a.queuedMenuID = ""
+}
+
 func (a *client) openQueuedEdit(id, text string) {
+	a.queuedMenuID = ""
 	a.queuedEdit = queuedEditState{
 		open:         true,
 		id:           id,
@@ -1439,6 +1609,7 @@ func (a *client) recallQueuedByID(instructionID string) {
 	if a.busy || strings.TrimSpace(instructionID) == "" {
 		return
 	}
+	a.queuedMenuID = ""
 	a.confirmRecallID = ""
 	a.confirmRecallText = ""
 	if a.service == nil {

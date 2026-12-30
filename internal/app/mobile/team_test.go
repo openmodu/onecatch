@@ -413,3 +413,52 @@ func TestTeamFailedSessionFollowUpInputFocusStaysActive(t *testing.T) {
 		t.Fatalf("draft = %q, want %q", got, "按刚才发现的风险逐项修一下")
 	}
 }
+
+func TestTeamFeishuReadUnreadReceipts(t *testing.T) {
+	now := time.Now()
+	a := teamTestClient(t)
+	a.mode = "team"
+	a.team.view = "channel"
+	// Add a trailing unanswered owner message and an in-flight pending message.
+	a.team.snapshot.State.Feed = append(a.team.snapshot.State.Feed, domain.FeedItem{
+		ID: "f3", Kind: "owner", From: "我", Text: "顺便检查一下 iPad 布局", At: now,
+	})
+
+	w := windowtest.New(t, window.Options{Width: 390, Height: 820, Content: el.Root(a)})
+	// First owner message (f1) was answered by f2 -> 已读; trailing f3 -> 未读.
+	readNode := w.Find("已读")
+	f1Node := w.Find("检查一下今天移动端构建状态")
+	if readNode.X+readNode.Width > f1Node.X+8 {
+		t.Fatalf("expected team 已读 indicator to the left of owner bubble, read=%+v bubble=%+v", readNode, f1Node)
+	}
+	w.Want("未读")
+
+	// Team session view: answered owner turn is 已读, pending queued turn is 未读.
+	a.team.view = "session"
+	a.team.session = teamSessionState{
+		taskID:   "ts_receipt",
+		jobID:    "j1",
+		jobTitle: "修复构建脚本",
+		session: teamrun.Session{
+			ID:          "ts_receipt",
+			JobID:       "j1",
+			Title:       "修复构建脚本",
+			WorkspaceID: "p1",
+			Harness:     "codex",
+			Status:      "running",
+			Pending: []teamrun.Turn{
+				{Instruction: "检查并修复 CI 构建失败", At: now.Add(-time.Minute)},
+				{Instruction: "修完后顺便跑一下 lint", At: now},
+			},
+		},
+		records: []teamrun.Record{
+			{Turn: 1, Owner: true, Event: agentrun.Event{Kind: agentrun.KindMessage, Text: "检查并修复 CI 构建失败", At: now.Add(-time.Minute)}},
+			{Turn: 1, Event: agentrun.Event{Kind: agentrun.KindReasoning, Text: "正在排查 CI 脚本", At: now.Add(-30 * time.Second)}},
+		},
+	}
+	a.syncTeamSessionMessages(false)
+	ws := windowtest.New(t, window.Options{Width: 390, Height: 820, Content: el.Root(a)})
+	ws.Want("已读")
+	ws.Want("未读")
+	ws.Want("修完后顺便跑一下 lint")
+}

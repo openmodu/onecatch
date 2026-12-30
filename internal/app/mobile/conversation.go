@@ -509,8 +509,12 @@ func transcript(r mobile.RunView) []message {
 	if r.Error != "" {
 		out = append(out, message{key: "error", label: "错误", body: r.Error})
 	}
-	for _, q := range r.Queued {
-		out = append(out, message{key: "queue-" + q.ID, queueID: q.ID, canSteer: q.CanSteer && r.Status == "running", label: "待发送", body: q.Text, attachments: q.Attachments})
+	for idx, q := range r.Queued {
+		qKey := q.ID
+		if qKey == "" {
+			qKey = strconv.Itoa(idx)
+		}
+		out = append(out, message{key: "queue-" + qKey, queueID: q.ID, canSteer: q.CanSteer && r.Status == "running", label: "待发送", body: q.Text, attachments: q.Attachments})
 	}
 	// Strip any process group stubs whose steps were moved to a later group in the same turn.
 	cleaned := out[:0]
@@ -552,7 +556,7 @@ func transcript(r mobile.RunView) []message {
 				break
 			}
 		}
-		if responded || r.Status == "succeeded" {
+		if responded || r.Status == "succeeded" || r.Status == "completed" {
 			cleaned[i].read = true
 		}
 	}
@@ -882,6 +886,7 @@ func mobileToolDuration(t message) string {
 type mobileProcessSummary struct {
 	active       bool
 	liveThinking bool
+	activity     agentActivity
 	tools        int
 	thoughts     int
 	failed       int
@@ -927,8 +932,11 @@ func processSummary(m message) mobileProcessSummary {
 	if len(m.steps) > 0 {
 		s.stepsDone, s.stepsTotal, _, _ = stepChecklistProgress(m.steps)
 	}
-	if s.active && len(m.tools) > 0 && m.tools[len(m.tools)-1].kind == agentrun.KindReasoning {
-		s.liveThinking = true
+	if s.active {
+		s.activity = activeProcessActivity(m)
+		if len(m.tools) > 0 && m.tools[len(m.tools)-1].kind == agentrun.KindReasoning {
+			s.liveThinking = true
+		}
 	}
 	if !s.active && !start.IsZero() && end.After(start) {
 		d := end.Sub(start)
@@ -946,12 +954,16 @@ func processSummary(m message) mobileProcessSummary {
 
 func processHeaderLabel(s mobileProcessSummary) string {
 	switch {
-	case s.active && s.liveThinking && s.tools > 0:
-		return fmt.Sprintf("思考中 · 已运行 %d 个工具", s.tools)
-	case s.active && s.liveThinking:
-		return "思考中…"
-	case s.active && s.tools > 0:
-		return fmt.Sprintf("处理中 · %d 个工具", s.tools)
+	case s.active && s.activity.label != "" && s.tools > 0:
+		if s.liveThinking {
+			return fmt.Sprintf("%s · 已运行 %d 个工具", s.activity.label, s.tools)
+		}
+		return fmt.Sprintf("%s · %d 个工具", s.activity.label, s.tools)
+	case s.active && s.activity.label != "":
+		if s.stepsTotal > 0 {
+			return fmt.Sprintf("%s · %d/%d 步骤", s.activity.label, s.stepsDone, s.stepsTotal)
+		}
+		return s.activity.label + "…"
 	case s.active && s.stepsTotal > 0:
 		return fmt.Sprintf("执行中 · %d/%d 步骤", s.stepsDone, s.stepsTotal)
 	case s.active:
@@ -1298,27 +1310,33 @@ func (a *client) renderProcessToolCard(cx *el.Context, items []message, active, 
 		}
 		open := a.toolRowOpen[t.key]
 		title, body, icon := mobileToolDisplay(t)
+		act := classifyToolActivity(t)
+		if icon == "square-terminal" && act.icon != "" {
+			icon = act.icon
+		}
 		running := active && isTail && i == len(items)-1 && t.kind == agentrun.KindToolUse && !t.settled && !t.failed
 		caret := "chevron-right"
 		if open {
 			caret = "chevron-down"
 		}
 		titleColor := ui.muted
-		if open {
+		if open || running {
 			titleColor = ui.ink
 		}
 		key := t.key
+		var leading el.Element = el.Div().Size(el.Dp(22)).NoShrink().Center().Child(assets.Lucide(cx, icon, 15, ui.muted))
+		if running {
+			leading = agentActivityGlyph(cx, act.icon, act.label, true)
+		}
 		headRow := row().Name(title).Gap(8).MinH(el.Dp(38)).Px(11).Py(7).
 			Active(func(s *el.Style) { s.Bg(ui.subtle) }).
 			OnClick(func() { a.toggleToolRow(key) }).
 			Child(
-				assets.Lucide(cx, icon, 15, ui.muted),
+				leading,
 				el.Text(title).TextSize(subSize).Medium().TextColor(titleColor).MaxLines(1).Grow().W(el.Dp(0)),
 			)
 		if t.failed {
 			headRow.Child(assets.Lucide(cx, "triangle-alert", 13, ui.danger))
-		} else if running {
-			headRow.Child(el.Div().Size(el.Dp(6)).Rounded(3).Bg(ui.accent))
 		}
 		if dur := mobileToolDuration(t); dur != "" {
 			headRow.Child(el.Text(dur).TextSize(microSize).TextColor(ui.faint).NoShrink())
@@ -1390,15 +1408,22 @@ func (a *client) renderProcessGroup(cx *el.Context, m *message) el.Element {
 		caret = "chevron-down"
 	}
 	label := processHeaderLabel(sum)
-	trigger := row().Name(label).Gap(5).MinH(el.Dp(30)).Py(4).Px(2).NoShrink().
+	trigger := row().Name(label).Gap(6).MinH(el.Dp(30)).Py(4).Px(2).NoShrink().
 		Active(func(s *el.Style) { s.Bg(ui.subtle) }).
 		OnClick(func() {
 			if a.expanded == nil {
 				a.expanded = map[string]bool{}
 			}
 			a.expanded[key] = !open
-		}).
-		Child(el.Text(label).TextSize(subSize).TextColor(ui.muted).MaxLines(1))
+		})
+	if sum.active {
+		trigger.Child(agentActivityGlyph(cx, sum.activity.icon, sum.activity.label, true))
+	}
+	labelClr := ui.muted
+	if sum.active {
+		labelClr = ui.ink
+	}
+	trigger.Child(el.Text(label).TextSize(subSize).TextColor(labelClr).MaxLines(1))
 	if sum.stepsTotal > 0 && sum.tools > 0 {
 		trigger.Child(
 			el.Text("·").TextSize(captionSize).TextColor(ui.faint),
@@ -1636,64 +1661,160 @@ func (a *client) messageRowFrom(cx *el.Context, msgs []message, i int) el.Elemen
 		queueID := m.queueID
 		bodyText := cleanDisplayText(m.body)
 		attGrid := a.renderMessageAttachments(cx, m.attachments, false)
+		w, _ := a.usableSize(cx)
+		wide := a.usesWorkspaceShell(w)
 		bubblePl := float32(36)
-		if w, _ := a.usableSize(cx); a.usesWorkspaceShell(w) {
+		if wide {
 			readW := min(conversationReadingMaxW, a.detailPaneWidth(cx)-48)
 			bubblePl = max(float32(56), min(float32(180), readW*0.24))
 		}
+		selected := queueID != "" && a.queuedMenuID == queueID
+		borderClr := ui.accentBorder
+		borderW := float32(1)
+		shadow := theme.ElevationSm
+		if selected {
+			borderClr = ui.accent
+			borderW = 1.5
+			shadow = theme.ElevationMd
+		}
+		toggleMenu := func() {
+			if a.busy || queueID == "" {
+				return
+			}
+			if a.queuedMenuID == queueID {
+				a.queuedMenuID = ""
+			} else {
+				a.queuedMenuID = queueID
+			}
+		}
+		anchorID := ""
+		if queueID != "" {
+			anchorID = "queued-bubble-" + queueID
+		}
 		bubble := el.Div().Px(16).Py(11).Gap(8).
 			RoundedCorners(18, 6, 18, 18).
-			Bg(ui.accentSoft).Border(1, ui.accentBorder).Shadow(theme.ElevationSm)
+			Bg(ui.accentSoft).Border(borderW, borderClr).Shadow(shadow)
+		if anchorID != "" {
+			bubble.ID(anchorID)
+		}
 		if attGrid != nil {
 			bubble.Child(attGrid)
 		}
 		if bodyText != "" {
 			bubble.Child(
-				el.Text(bodyText).ID("msg-"+key).Selectable().
+				el.Text(bodyText).ID("msg-"+key).
 					TextSize(bodySize).TextColor(ui.ink).LineHeight(1.48),
 			)
 		}
+		if queueID != "" {
+			bubble.Active(func(s *el.Style) { s.BorderColor(ui.accent) }).OnClick(toggleMenu)
+		}
 		// Unread Feishu hollow circle anchored at the bottom-left of the queued bubble.
+		// Tapping either the bubble or the unread circle opens the floating Feishu capsule.
 		receipt := msgReceiptIndicator(cx, false)
+		if queueID != "" {
+			if rDiv, ok := receipt.(*el.DivEl); ok {
+				rDiv.OnClick(toggleMenu)
+			}
+		}
 		bubbleRow := el.Div().Row().Items(el.End).Justify(el.End).Gap(6).Child(receipt, bubble)
 
-		// Feishu-style compact action strip directly under the unread queued bubble:
-		// supports immediate steering (when running), inline editing, and recall.
-		actionChip := func(name, iconName, label string, fg, bg color.NRGBA, onClick func()) el.Element {
-			c := row().Name(name).Gap(4).H(el.Dp(26)).Px(9).Rounded(13).Bg(bg).NoShrink().
-				Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
-				OnClick(onClick).
-				Child(
-					assets.Lucide(cx, iconName, 12, fg),
-					el.Text(label).TextSize(microSize).Medium().TextColor(fg).MaxLines(1),
-				)
-			return c
-		}
-		actions := row().Gap(6).Pt(5).Justify(el.End)
-		actions.Child(el.Text("待发送").TextSize(microSize).TextColor(ui.faint).Pr(2))
-		if m.canSteer && queueID != "" {
-			actions.Child(actionChip("调整方向", "corner-down-right", "调整方向", ui.accentInk, ui.accentSoft, func() {
-				if !a.busy {
-					a.steerQueued(queueID)
-				}
-			}))
-		}
-		if queueID != "" {
-			actions.Child(
-				actionChip("编辑待发送消息", "square-pen", "编辑", ui.muted, ui.subtle, func() {
+		if selected && anchorID != "" {
+			capsuleTint := ui.surface
+			capsuleTint.A = 240
+			if ui.dark {
+				capsuleTint.A = 244
+			}
+			type capsuleAction struct {
+				name, icon, label string
+				fg                color.NRGBA
+				onClick           func()
+			}
+			var items []capsuleAction
+			if m.canSteer {
+				items = append(items, capsuleAction{
+					name:  "插队发送",
+					icon:  "corner-down-right",
+					label: "插队发送",
+					fg:    ui.accentInk,
+					onClick: func() {
+						a.closeQueuedMenu()
+						if !a.busy {
+							a.steerQueued(queueID)
+						}
+					},
+				})
+			}
+			items = append(items, capsuleAction{
+				name:  "编辑待发送消息",
+				icon:  "square-pen",
+				label: "编辑",
+				fg:    ui.ink,
+				onClick: func() {
+					a.closeQueuedMenu()
 					if !a.busy {
 						a.openQueuedEdit(queueID, bodyText)
 					}
-				}),
-				actionChip("撤回待发送消息", "rotate-ccw", "撤回", ui.muted, ui.subtle, func() {
+				},
+			})
+			if bodyText != "" {
+				items = append(items, capsuleAction{
+					name:  "复制待发送消息",
+					icon:  "copy",
+					label: "复制",
+					fg:    ui.ink,
+					onClick: func() {
+						el.WriteClipboard(bodyText)
+						a.closeQueuedMenu()
+						a.showToast("已复制")
+					},
+				})
+			}
+			items = append(items, capsuleAction{
+				name:  "撤回待发送消息",
+				icon:  "rotate-ccw",
+				label: "撤回",
+				fg:    ui.danger,
+				onClick: func() {
+					a.closeQueuedMenu()
 					if !a.busy {
 						a.confirmRecallID = queueID
 						a.confirmRecallText = bodyText
 					}
-				}),
+				},
+			})
+			capsule := el.Div().Row().Items(el.Center).Px(4).Py(4).Rounded(18).
+				Bg(ui.surface).Border(1, ui.border).Shadow(theme.ElevationLg).
+				Glass().GlassTint(capsuleTint).GlassClarity(0.72).GlassSpecular(-0.35, -0.9)
+			for idx, it := range items {
+				it := it
+				if idx > 0 {
+					capsule.Child(el.Div().W(el.Dp(1)).H(el.Dp(16)).Bg(ui.seam))
+				}
+				capsule.Child(
+					row().Name(it.name).Gap(4).H(el.Dp(34)).Px(10).Rounded(14).NoShrink().
+						Active(func(s *el.Style) { s.Bg(ui.subtle) }).
+						OnClick(it.onClick).
+						Child(
+							assets.Lucide(cx, it.icon, 13, it.fg),
+							el.Text(it.label).TextSize(captionSize).Medium().TextColor(it.fg).MaxLines(1),
+						),
+				)
+			}
+			topInset := float32(conversationHeaderHeight + 8)
+			if wide {
+				topInset = tabletHeaderHeight + 8
+			}
+			cx.Overlay("queued-menu-"+queueID,
+				el.Anchored(anchorID, capsule).
+					Placement(el.Top, el.End).
+					TopInset(topInset).
+					Offset(8).
+					OnDismiss(a.closeQueuedMenu),
 			)
 		}
-		wrap := el.Div().Pl(bubblePl).Items(el.End).Child(bubbleRow, actions)
+
+		wrap := el.Div().Pl(bubblePl).Items(el.End).Child(bubbleRow)
 		if i > 0 && msgs[i-1].label != "待发送" {
 			wrap.Pt(8)
 		}

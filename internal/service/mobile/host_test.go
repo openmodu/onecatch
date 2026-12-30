@@ -269,3 +269,49 @@ func TestWatchRunDeliversLiveTextBeforeCompletion(t *testing.T) {
 		t.Fatalf("cached after completion: %+v", got)
 	}
 }
+
+func TestTrimCachedSharedTranscriptsBoundsMemory(t *testing.T) {
+	s, err := NewService(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	cfg := worker.Config{ID: "desktop", Name: "Desktop", BaseURL: "https://127.0.0.1:9232", Token: "tok", Enabled: true}
+	base := time.Now().Add(-time.Hour)
+	for i := 0; i < maxCachedSharedTranscripts+3; i++ {
+		id := fmt.Sprintf("run-%d", i)
+		s.cacheSharedRun(cfg, RunView{
+			ID:             id,
+			ConversationID: id,
+			WorkspaceID:    "ws",
+			Title:          id,
+			Status:         "succeeded",
+			Shared:         true,
+			WorkerID:       "desktop",
+			UpdatedAt:      base.Add(time.Duration(i) * time.Minute),
+			EventsTotal:    1,
+			Events:         []agentrun.Event{{Kind: agentrun.KindMessage, Text: "payload-" + id}},
+		})
+	}
+
+	withEvents := 0
+	for i := 0; i < maxCachedSharedTranscripts+3; i++ {
+		id := fmt.Sprintf("run-%d", i)
+		st := s.runs[id]
+		if st == nil {
+			t.Fatalf("missing run metadata for %s", id)
+		}
+		if len(st.view.Events) > 0 {
+			withEvents++
+		}
+	}
+	if withEvents != maxCachedSharedTranscripts {
+		t.Fatalf("cached shared runs with events = %d, want %d", withEvents, maxCachedSharedTranscripts)
+	}
+	// The most recently cached run must retain its events.
+	latest := fmt.Sprintf("run-%d", maxCachedSharedTranscripts+2)
+	if len(s.runs[latest].view.Events) != 1 {
+		t.Fatalf("expected latest run %s to retain events", latest)
+	}
+}

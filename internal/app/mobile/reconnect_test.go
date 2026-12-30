@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dyike/keel/ui/kit"
 	"github.com/openmodu/onecatch/internal/service/mobile"
 	"github.com/openmodu/onecatch/internal/service/worker"
 )
@@ -87,5 +88,59 @@ func TestRunStreamStopsOnBackgroundAndFallsBack(t *testing.T) {
 	defer a.stopPoll()
 	if a.poll == nil || a.stopStream != nil {
 		t.Fatal("missing HTTPS fallback")
+	}
+}
+
+func TestInboxAutoPollIntervalAndLiveStatusMirror(t *testing.T) {
+	now := time.Now()
+	a := &client{
+		page:   inbox,
+		device: worker.Info{ID: "pc"},
+		host: mobile.HostSnapshot{
+			Projects: []worker.WorkspaceMapping{{ID: "p1", Name: "OneCatch"}},
+			Runtimes: map[string]bool{"codex": true},
+			Runs: []mobile.RunView{
+				{ID: "r1", ConversationID: "c1", WorkspaceID: "p1", Title: "任务一", Status: "running", UpdatedAt: now},
+			},
+		},
+	}
+	if got := a.inboxPollInterval(); got != 3*time.Second {
+		t.Fatalf("running inbox poll interval = %v, want 3s", got)
+	}
+	if !sameHostSnapshot(a.host, a.host) {
+		t.Fatal("identical host snapshots should compare equal")
+	}
+
+	next := a.host
+	next.Runs = append([]mobile.RunView(nil), a.host.Runs...)
+	next.Runs[0].Status = "succeeded"
+	if sameHostSnapshot(a.host, next) {
+		t.Fatal("status transition running -> succeeded must invalidate host snapshot")
+	}
+
+	// Backgrounding must stop pending inbox poll timers; returning resumes them.
+	a.scheduleSync(time.Minute)
+	a.setForeground(false)
+	if a.poll != nil {
+		t.Fatal("inbox poll timer should stop when backgrounded")
+	}
+	a.setForeground(true)
+	if a.poll == nil {
+		t.Fatal("inbox poll timer should resume immediately on foreground")
+	}
+	a.stopPoll()
+
+	// show(view) must mirror live conversation completion back into a.host.Runs immediately.
+	a.page = conversation
+	a.scroll = kit.MessageScroller(nil, 92, a.row)
+	updated := a.host.Runs[0]
+	updated.Status = "succeeded"
+	updated.UpdatedAt = now.Add(time.Minute)
+	a.show(updated)
+	if got := a.host.Runs[0].Status; got != "succeeded" {
+		t.Fatalf("host.Runs[0].Status = %q, want succeeded", got)
+	}
+	if got := a.inboxPollInterval(); got != 8*time.Second {
+		t.Fatalf("idle inbox poll interval = %v, want 8s", got)
 	}
 }

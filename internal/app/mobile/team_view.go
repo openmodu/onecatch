@@ -800,8 +800,8 @@ func (a *client) renderTeamChannel(cx *el.Context, root *el.DivEl, wide bool, to
 			),
 		))
 	} else {
-		for _, item := range feed {
-			list.Child(a.renderTeamFeedItem(cx, item))
+		for idx, item := range feed {
+			list.Child(a.renderTeamFeedItem(cx, item, teamFeedOwnerRead(feed, idx)))
 		}
 		if showOptimisticOwner {
 			list.Child(a.renderTeamFeedItem(cx, domain.FeedItem{
@@ -810,14 +810,14 @@ func (a *client) renderTeamChannel(cx *el.Context, root *el.DivEl, wide bool, to
 				From: "我",
 				Text: a.team.pendingChatText,
 				At:   a.team.pendingChatAt,
-			}))
+			}, false))
 		}
 	}
 	if a.team.chatting {
 		list.Child(row().Gap(10).Px(2).Py(4).Child(
 			assets.TeamAvatar(cx, "团队助手", 28),
 			row().Gap(8).Px(12).Py(8).Rounded(14).Bg(ui.surface).Border(1, ui.seam).Child(
-				syncIcon(cx, "loader-circle", true),
+				agentActivityGlyph(cx, "brain-circuit", "思考中", true),
 				el.Text("正在思考并安排任务…").TextSize(subSize).TextColor(ui.muted),
 			),
 		))
@@ -833,7 +833,21 @@ func (a *client) renderTeamChannel(cx *el.Context, root *el.DivEl, wide bool, to
 	return a.renderTeamChatDock(cx, wide, padX)
 }
 
-func (a *client) renderTeamFeedItem(cx *el.Context, item domain.FeedItem) el.Element {
+// teamFeedOwnerRead reports whether an owner feed message has already been
+// followed by any team reply in the visible feed slice.
+func teamFeedOwnerRead(items []domain.FeedItem, idx int) bool {
+	if idx < 0 || idx >= len(items) || items[idx].Kind != "owner" || items[idx].ID == "pending-owner" {
+		return false
+	}
+	for j := idx + 1; j < len(items); j++ {
+		if items[j].Kind != "owner" {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *client) renderTeamFeedItem(cx *el.Context, item domain.FeedItem, read bool) el.Element {
 	if item.Kind == "owner" {
 		bubble := el.Div().MaxW(el.Dp(520)).Px(16).Py(11).
 			RoundedCorners(18, 6, 18, 18).
@@ -841,8 +855,11 @@ func (a *client) renderTeamFeedItem(cx *el.Context, item domain.FeedItem) el.Ele
 			el.Text(item.Text).Selectable().SelectionColors(ui.bubbleSelBg, ui.bubbleHandle).
 				TextSize(bodySize).TextColor(ui.bubbleInk).LineHeight(1.48),
 		)
-		return el.Div().WFull().Pl(48).Items(el.End).Gap(4).Child(
-			bubble,
+		// Feishu-style circular read/unread receipt anchored to bottom-left of the bubble.
+		receipt := msgReceiptIndicator(cx, read)
+		bubbleRow := el.Div().Row().Items(el.End).Justify(el.End).Gap(6).Child(receipt, bubble)
+		return el.Div().WFull().Pl(40).Items(el.End).Gap(4).Child(
+			bubbleRow,
 			el.Text(item.At.Local().Format("15:04")).TextSize(microSize).TextColor(ui.faint),
 		)
 	}
@@ -1425,8 +1442,8 @@ func (a *client) renderTeamTopic(cx *el.Context, root *el.DivEl, wide bool, topI
 				OnClick(func() { a.markTeamRead(slug) }).
 				Child(el.Text("标记已读").TextSize(captionSize).Medium().TextColor(ui.accentInk)),
 		))
-		for _, item := range matched {
-			list.Child(a.renderTeamFeedItem(cx, item))
+		for idx, item := range matched {
+			list.Child(a.renderTeamFeedItem(cx, item, teamFeedOwnerRead(matched, idx)))
 		}
 	}
 	root.Child(list)

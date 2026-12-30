@@ -302,7 +302,10 @@ func TestQueuedMessageEditSheetFlow(t *testing.T) {
 	a.setMessages()
 	ui := windowtest.New(t, window.Options{Width: 360, Height: 740, Content: el.Root(a)})
 	ui.Want("顺便跑一下回归测试")
-	ui.Want("调整方向")
+	// Clean Feishu unread bubble: no permanent "待发送" label or action strip cluttering the stream.
+	ui.WantNot("待发送")
+	ui.WantNot("插队发送")
+	ui.WantNot("编辑待发送消息")
 	ui.Click("中断")
 	ui.Want("中断当前任务？")
 	ui.Click("取消")
@@ -310,7 +313,20 @@ func TestQueuedMessageEditSheetFlow(t *testing.T) {
 	ui.Click("中断任务")
 	ui.Want("中断当前任务？")
 	ui.Click("取消")
+
+	// Tapping the unread bubble reveals the Feishu floating action capsule above it.
+	ui.Click("顺便跑一下回归测试")
+	if a.queuedMenuID != "q1" {
+		t.Fatalf("queuedMenuID = %q, want q1", a.queuedMenuID)
+	}
+	ui.Want("插队发送")
+	ui.Want("编辑待发送消息")
+	ui.Want("复制待发送消息")
+	ui.Want("撤回待发送消息")
 	ui.Click("编辑待发送消息")
+	if a.queuedMenuID != "" {
+		t.Fatal("queuedMenuID should close when opening edit sheet")
+	}
 	ui.Want("编辑待发送消息")
 	ui.Want("保存修改")
 	ui.Want("撤回消息")
@@ -321,7 +337,8 @@ func TestQueuedMessageEditSheetFlow(t *testing.T) {
 	if a.queuedEdit.open {
 		t.Fatal("queuedEdit should close on cancel")
 	}
-	// Inline Feishu recall button opens native confirmation alert.
+	// Tapping unread bubble -> 撤回 opens native confirmation alert.
+	ui.Click("顺便跑一下回归测试")
 	ui.Click("撤回待发送消息")
 	ui.Want("撤回这条消息？")
 	ui.Click("取消")

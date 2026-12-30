@@ -51,15 +51,64 @@ func (s *Service) cacheSharedRun(config worker.Config, view RunView) {
 	}
 }
 
+const maxCachedSharedTranscripts = 4
+
 func (s *Service) cacheSharedRunLocked(config worker.Config, view RunView) bool {
 	view.WorkerID = config.ID
 	view.Shared = true
 	view.UpdatedAt = runActivityTime(view)
 	previous := s.runs[view.ID]
 	s.runs[view.ID] = &runState{config: config, view: copyRunView(view), window: view.EventsOffset, cachedAt: time.Now()}
+	s.trimCachedSharedTranscriptsLocked(view.ID)
 	// Persisting rewrites the whole history file. That is nothing on a laptop
 	// and real work on a phone, so a refresh that changed nothing skips it.
 	return previous == nil || !sameCachedRun(previous.view, view)
+}
+
+// trimCachedSharedTranscriptsLocked bounds how many shared conversations retain
+// full event arrays in memory and runs.json. Metadata stays intact for instant
+// inbox listings, while older transcripts are fetched on demand by GetRun.
+func (s *Service) trimCachedSharedTranscriptsLocked(keepID string) bool {
+	type entry struct {
+		id string
+		at time.Time
+	}
+	var cached []entry
+	for id, state := range s.runs {
+		if !state.view.Shared || len(state.view.Events) == 0 || id == keepID {
+			continue
+		}
+		at := state.cachedAt
+		if at.IsZero() {
+			at = runActivityTime(state.view)
+		}
+		cached = append(cached, entry{id: id, at: at})
+	}
+	limit := maxCachedSharedTranscripts
+	if keepID != "" {
+		if st := s.runs[keepID]; st != nil && st.view.Shared && len(st.view.Events) > 0 {
+			limit--
+		}
+	}
+	if limit < 0 {
+		limit = 0
+	}
+	if len(cached) <= limit {
+		return false
+	}
+	slices.SortFunc(cached, func(a, b entry) int {
+		return b.at.Compare(a.at)
+	})
+	trimmed := false
+	for _, evict := range cached[limit:] {
+		if state := s.runs[evict.id]; state != nil {
+			state.view.Events = nil
+			state.view.EventsOffset = 0
+			state.window = 0
+			trimmed = true
+		}
+	}
+	return trimmed
 }
 
 // RenameConversation and DeleteConversation act on every run of a session at
