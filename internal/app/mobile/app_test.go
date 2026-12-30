@@ -351,7 +351,7 @@ func TestFeishuMessageReadUnreadReceipts(t *testing.T) {
 	a := &client{
 		page: conversation,
 		run: mobile.RunView{
-			ID: "r-read", Title: "已读未读测试", Status: "running", Runtime: "codex",
+			ID: "r-read", Title: "已读未读测试", Status: "queued", Runtime: "codex",
 			Prompt: "先帮我查一下日志",
 			Queued: []worker.QueuedInstruction{{ID: "q1", CanSteer: true, Text: "查完顺便跑测试"}},
 		},
@@ -359,19 +359,20 @@ func TestFeishuMessageReadUnreadReceipts(t *testing.T) {
 	a.scroll = kit.MessageScroller(nil, 92, a.row)
 	a.setMessages()
 	if len(a.messages) != 2 || a.messages[0].read || a.messages[1].read {
-		t.Fatalf("expected both unresponded prompt and queued message unread: %+v", a.messages)
+		t.Fatalf("expected both queued prompt and queued follow-up unread: %+v", a.messages)
 	}
 	sigUnread := messageSignature(a.messages[0])
 	ui := windowtest.New(t, window.Options{Width: 390, Height: 812, Content: el.Root(a)})
 	ui.Want("未读")
 	ui.WantNot("已读")
 
-	// Once the agent begins responding (even reasoning or a tool call), the sent
-	// user bubble flips to 已读 while the queued bubble stays 未读.
-	a.run.Events = []agentrun.Event{{Kind: agentrun.KindReasoning, Text: "正在查看日志文件"}}
+	// Once the run enters running (header already shows "思考中"), the active
+	// user bubble immediately flips to 已读 even before the first reasoning/tool
+	// event arrives, while the queued follow-up bubble stays 未读.
+	a.run.Status = "running"
 	a.setMessages()
 	if !a.messages[0].read {
-		t.Fatalf("expected user prompt marked read once agent responds: %+v", a.messages[0])
+		t.Fatalf("expected active user prompt marked read once agent starts thinking: %+v", a.messages[0])
 	}
 	if a.messages[len(a.messages)-1].read {
 		t.Fatalf("queued message must remain unread: %+v", a.messages[len(a.messages)-1])

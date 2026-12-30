@@ -20,13 +20,26 @@ type agentActivity struct {
 }
 
 func extractShellCommandText(t message, body string) string {
-	var args map[string]any
-	if json.Unmarshal([]byte(body), &args) == nil && len(args) > 0 {
-		for _, k := range []string{"command", "cmd", "CommandLine"} {
-			if s, ok := args[k].(string); ok && strings.TrimSpace(s) != "" {
-				return s
+	parseJSON := func(raw string) string {
+		s := strings.TrimSpace(raw)
+		if start := strings.Index(s, " {"); start > 0 {
+			s = s[start+1:]
+		}
+		var args map[string]any
+		if json.Unmarshal([]byte(s), &args) == nil && len(args) > 0 {
+			for _, k := range []string{"command", "cmd", "CommandLine"} {
+				if v, ok := args[k].(string); ok && strings.TrimSpace(v) != "" {
+					return v
+				}
 			}
 		}
+		return ""
+	}
+	if cmd := parseJSON(body); cmd != "" {
+		return cmd
+	}
+	if cmd := parseJSON(t.body); cmd != "" {
+		return cmd
 	}
 	if strings.TrimSpace(body) != "" {
 		return body
@@ -86,15 +99,15 @@ func computeToolActivity(t message, body, icon string) agentActivity {
 	case agentrun.KindReasoning:
 		return agentActivity{icon: "brain-circuit", label: "思考中"}
 	case agentrun.KindFileChange:
-		return agentActivity{icon: "file-diff", label: "修改代码"}
+		return agentActivity{icon: "file-diff", label: "修改文件"}
 	}
 	switch icon {
 	case "book-open":
-		return agentActivity{icon: "book-open", label: "阅读代码"}
+		return agentActivity{icon: "book-open", label: "读取文件"}
 	case "file-diff":
-		return agentActivity{icon: "file-diff", label: "修改代码"}
+		return agentActivity{icon: "file-diff", label: "修改文件"}
 	case "search":
-		return agentActivity{icon: "search", label: "检索代码"}
+		return agentActivity{icon: "search", label: "搜索"}
 	case "globe":
 		return agentActivity{icon: "search", label: "获取内容"}
 	case "square-terminal":
@@ -104,27 +117,36 @@ func computeToolActivity(t message, body, icon string) agentActivity {
 	}
 }
 
+// activeProcessActivity derives the live activity from the trailing segment of
+// an active process group so the top title spinner, process header, and tool
+// rows always agree with the conversation stream:
+//   - If the newest item is reasoning prose, we are actively thinking.
+//   - If any tool call after the latest reasoning is still in-flight
+//     (!settled && !failed), report the latest in-flight tool.
+//   - Once every tool in the trailing batch has settled (or failed), the agent
+//     is processing those results and thinking about its next step.
 func activeProcessActivity(m message) agentActivity {
-	// Prefer the most recent in-flight tool call if one is still running.
 	for i := len(m.tools) - 1; i >= 0; i-- {
 		t := m.tools[i]
+		if t.kind == agentrun.KindReasoning {
+			return agentActivity{icon: "brain-circuit", label: "思考中"}
+		}
 		if t.kind == agentrun.KindToolUse && !t.settled && !t.failed {
 			return classifyToolActivity(t)
 		}
 	}
-	if len(m.tools) > 0 {
-		return classifyToolActivity(m.tools[len(m.tools)-1])
-	}
-	if len(m.steps) > 0 {
+	if len(m.tools) == 0 && len(m.steps) > 0 {
 		return agentActivity{icon: "list-tree", label: "执行步骤"}
 	}
 	return agentActivity{icon: "brain-circuit", label: "思考中"}
 }
 
-// conversationActiveActivity derives the current semantic activity for a live
-// conversation (workbench run, team session, or team job). Returns false when
-// the conversation is idle, paused, completed, or errored so idle headers draw
-// zero animation frames.
+// conversationActiveActivity derives the current semantic activity from the
+// latest non-queued item in a live conversation (workbench run, team session,
+// or team job). The boolean reports whether the top title orbital indicator
+// should actively spin; waiting-for-user states (permission/question) return a
+// semantic label with spinning=false so the header matches the stream without
+// falsely spinning while blocked.
 func conversationActiveActivity(status, errMsg string, messages []message) (agentActivity, bool) {
 	if strings.TrimSpace(errMsg) != "" {
 		return agentActivity{}, false
@@ -133,12 +155,24 @@ func conversationActiveActivity(status, errMsg string, messages []message) (agen
 	case "running", "dispatching", "in_progress":
 		for i := len(messages) - 1; i >= 0; i-- {
 			m := messages[i]
+			// Queued ("待发送") follow-ups belong to a future turn; look at the
+			// active item immediately preceding them.
+			if m.queueID != "" {
+				continue
+			}
+			if m.permission != "" {
+				return agentActivity{icon: "shield-alert", label: "等待授权"}, false
+			}
+			if m.question != nil {
+				return agentActivity{icon: "message-square", label: "等待回答"}, false
+			}
 			if m.activeProcess {
 				return activeProcessActivity(m), true
 			}
-			if m.streaming {
+			if m.streaming || (m.assistant && strings.TrimSpace(m.body) != "") {
 				return agentActivity{icon: "sparkles", label: "回复中"}, true
 			}
+			break
 		}
 		return agentActivity{icon: "brain-circuit", label: "思考中"}, true
 	case "queued", "pending":

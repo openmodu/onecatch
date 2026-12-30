@@ -581,9 +581,10 @@ func transcript(r mobile.RunView) []message {
 		cleaned = append(cleaned, m)
 	}
 	// Mark each sent user message as read (Feishu-style) once the agent has
-	// started responding after it (reasoning, tool call, step, reply, question,
-	// permission request, or error), or once the run completed cleanly.
-	// Queued ("待发送") messages always stay unread.
+	// started running/thinking on this turn or emitted a response after it
+	// (reasoning, tool call, step, reply, question, permission request, or
+	// error), or once the run completed cleanly. Queued ("待发送") messages
+	// always stay unread until dequeued into an active turn.
 	for i := range cleaned {
 		if cleaned[i].label != "我" {
 			continue
@@ -599,7 +600,7 @@ func transcript(r mobile.RunView) []message {
 				break
 			}
 		}
-		if responded || r.Status == "succeeded" || r.Status == "completed" {
+		if responded || (r.Status == "running" && r.Error == "") || r.Status == "succeeded" || r.Status == "completed" {
 			cleaned[i].read = true
 		}
 	}
@@ -1128,7 +1129,7 @@ func processSummary(m message) mobileProcessSummary {
 	}
 	if s.active {
 		s.activity = activeProcessActivity(m)
-		if len(m.tools) > 0 && m.tools[len(m.tools)-1].kind == agentrun.KindReasoning {
+		if s.activity.icon == "brain-circuit" {
 			s.liveThinking = true
 		}
 	}
@@ -1508,7 +1509,7 @@ func (a *client) renderProcessToolCard(cx *el.Context, items []message, active, 
 		if icon == "square-terminal" && act.icon != "" {
 			icon = act.icon
 		}
-		running := active && isTail && i == len(items)-1 && t.kind == agentrun.KindToolUse && !t.settled && !t.failed
+		running := active && isTail && t.kind == agentrun.KindToolUse && !t.settled && !t.failed
 		caret := "chevron-right"
 		if open {
 			caret = "chevron-down"
@@ -2175,7 +2176,7 @@ func (a *client) conversationHeader(cx *el.Context) el.Element {
 	}
 	status, fg, _ := statusMeta(a.run.Status)
 	liveAct, liveActive := conversationActiveActivity(a.run.Status, a.run.Error, a.messages)
-	if liveActive && liveAct.label != "" {
+	if liveAct.label != "" {
 		status = liveAct.label
 	}
 	width, _ := a.usableSize(cx)

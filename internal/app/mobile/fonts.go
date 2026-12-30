@@ -111,11 +111,10 @@ func loadStaticFaces(path string, aliases ...font.Typeface) []font.FontFace {
 		return nil
 	}
 	var out []font.FontFace
+	var buf []byte
 	for _, ld := range lds {
-		desc, err := gotext.Describe(ld, nil)
-		if err != nil {
-			continue
-		}
+		var desc gotext.Description
+		desc, buf = gotext.Describe(ld, buf)
 		f := opentype.DescriptionToFont(desc)
 		holder := &lazyFontHolder{loader: ld}
 		if len(aliases) == 0 {

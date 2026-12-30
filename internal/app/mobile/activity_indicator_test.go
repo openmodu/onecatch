@@ -64,19 +64,25 @@ func TestClassifyToolActivitySemantics(t *testing.T) {
 			name:      "edit-file",
 			msg:       message{kind: agentrun.KindToolUse, body: `edit_file {"path":"internal/app/mobile/app.go"}`},
 			wantIcon:  "file-diff",
-			wantLabel: "修改代码",
+			wantLabel: "修改文件",
 		},
 		{
 			name:      "read-file",
 			msg:       message{kind: agentrun.KindToolUse, body: `read_file {"path":"README.md"}`},
 			wantIcon:  "book-open",
-			wantLabel: "阅读代码",
+			wantLabel: "读取文件",
 		},
 		{
 			name:      "search",
 			msg:       message{kind: agentrun.KindToolUse, body: `grep {"query":"syncInbox"}`},
 			wantIcon:  "search",
-			wantLabel: "检索代码",
+			wantLabel: "搜索",
+		},
+		{
+			name:      "cmd-description-should-not-hijack-command-type",
+			msg:       message{kind: agentrun.KindToolUse, body: `run_command {"CommandLine":"adb exec-out screencap -p","toolSummary":"Inspect scripts/test.sh mismatch"}`},
+			wantIcon:  "terminal",
+			wantLabel: "执行命令",
 		},
 	}
 	for _, tc := range cases {
@@ -109,6 +115,46 @@ func TestConversationActiveActivityStates(t *testing.T) {
 	act, ok = conversationActiveActivity("queued", "", nil)
 	if !ok || act.icon != "clock" || act.label != "排队中" {
 		t.Fatalf("queued run = %+v, %v; want queued", act, ok)
+	}
+	// Once all tools in the active process group settle, header must switch back
+	// to thinking instead of staying stuck on the finished tool.
+	settledGroup := message{
+		activeProcess: true,
+		tools: []message{
+			{kind: agentrun.KindToolUse, body: `run_command {"CommandLine":"go test ./..."}`, settled: true},
+		},
+	}
+	act, ok = conversationActiveActivity("running", "", []message{settledGroup})
+	if !ok || act.icon != "brain-circuit" || act.label != "思考中" {
+		t.Fatalf("settled tools should switch back to thinking: got %+v, %v", act, ok)
+	}
+	// Newer reasoning after an unsettled tool must show thinking, not the stale tool.
+	reasoningAfterTool := message{
+		activeProcess: true,
+		tools: []message{
+			{kind: agentrun.KindToolUse, body: `run_command {"CommandLine":"go test ./..."}`, settled: false},
+			{kind: agentrun.KindReasoning, body: "正在整理结论"},
+		},
+	}
+	act, ok = conversationActiveActivity("running", "", []message{reasoningAfterTool})
+	if !ok || act.icon != "brain-circuit" || act.label != "思考中" {
+		t.Fatalf("reasoning after tool must show thinking: got %+v, %v", act, ok)
+	}
+	// Waiting for user permission must display label without spinning.
+	act, ok = conversationActiveActivity("running", "", []message{{permission: "perm-1"}})
+	if ok || act.label != "等待授权" {
+		t.Fatalf("permission wait = %+v, %v; want label=等待授权 spinning=false", act, ok)
+	}
+	// Queued follow-up must not mask the active process immediately before it.
+	inFlightGroup := message{
+		activeProcess: true,
+		tools: []message{
+			{kind: agentrun.KindToolUse, body: `read_file {"path":"app.go"}`, settled: false},
+		},
+	}
+	act, ok = conversationActiveActivity("running", "", []message{inFlightGroup, {queueID: "q1", label: "待发送"}})
+	if !ok || act.icon != "book-open" || act.label != "读取文件" {
+		t.Fatalf("queued tail should preserve preceding active tool: got %+v, %v", act, ok)
 	}
 }
 

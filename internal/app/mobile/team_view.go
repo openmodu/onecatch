@@ -535,7 +535,7 @@ func (a *client) teamDetailHeader(cx *el.Context, view string, wide bool) *el.Di
 	titleText := a.teamViewTitle(view)
 	dot, status, metaSuffix := a.teamDetailSubtitle(view)
 	liveAct, liveActive := a.teamDetailActiveActivity(view)
-	if liveActive && liveAct.label != "" {
+	if liveAct.label != "" {
 		status = liveAct.label
 	}
 
@@ -829,7 +829,8 @@ func (a *client) renderTeamChannel(cx *el.Context, root *el.DivEl, wide bool, to
 		))
 	} else {
 		for idx, item := range feed {
-			list.Child(a.renderTeamFeedItem(cx, item, teamFeedOwnerRead(feed, idx)))
+			read := teamFeedOwnerRead(feed, idx) || (a.team.chatting && item.Kind == "owner")
+			list.Child(a.renderTeamFeedItem(cx, item, read))
 		}
 		if showOptimisticOwner {
 			list.Child(a.renderTeamFeedItem(cx, domain.FeedItem{
@@ -838,7 +839,7 @@ func (a *client) renderTeamChannel(cx *el.Context, root *el.DivEl, wide bool, to
 				From: "我",
 				Text: a.team.pendingChatText,
 				At:   a.team.pendingChatAt,
-			}, false))
+			}, a.team.chatting))
 		}
 	}
 	if a.team.chatting {
@@ -1699,7 +1700,7 @@ func (a *client) teamSessionHeader(cx *el.Context, wide bool) el.Element {
 		statusText = teamJobStatusLabel(statusRaw)
 	}
 	liveAct, liveActive := conversationActiveActivity(statusRaw, "", s.messages)
-	if liveActive && liveAct.label != "" {
+	if liveAct.label != "" {
 		statusText = liveAct.label
 	}
 	metaParts := []string{memberName}
