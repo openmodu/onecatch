@@ -143,7 +143,7 @@ func (a *app) rebuildSkillTargetMenus() {
 func (a *app) skillSyncPage(cx *el.Context) el.Element {
 	s := &a.skills
 	root := el.Div().Gap(6).Child(el.Text("同步到 Agent 应用").TextSize(19).Bold(), el.Text("每个 Skill 通过 rsync 单独同步到目标目录；Skill 内已删除的资源会清理，但不会删除目标应用中非 OneCatch 管理的其他 Skill。").TextSize(13).LineHeight(1.625).TextColor(theme.Muted))
-	targetSection := el.Div().Mt(18).Gap(8).Child(el.Div().Row().Items(el.Center).Gap(12).Child(el.Text("同步目标").TextSize(13).Bold().Grow(), el.Text("在「设置 › Skills」里增删").TextSize(11).TextColor(theme.Muted)))
+	targetSection := el.Div().Mt(18).Gap(8).Child(el.Text("同步目标").TextSize(13).Bold())
 	targetRows := el.Div().Bg(mixColor(theme.Subtle, theme.Bg, .3)).Rounded(12).Px(14).Py(6).Gap(2)
 	labels := map[string]string{"synced": "已同步", "missing": "路径未创建", "out-of-sync": "有更新", "partial": "部分同步", "rsync-unavailable": "缺少 rsync", "error": "同步失败"}
 	for _, entry := range s.Targets {

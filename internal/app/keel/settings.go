@@ -125,7 +125,6 @@ func (p *settingsPage) selectRuntime(id string) {
 }
 
 func (p *settingsPage) Render(cx *el.Context) el.Element {
-	p.commitBlurredSkillPaths(cx)
 	a := p.app
 	if p.section == "experimental" {
 		cx.Shortcut("ctrl+alt+s", func() { p.workers.unlocked = true; p.checkEnabledWorkers() })
@@ -213,7 +212,7 @@ func (p *settingsPage) Render(cx *el.Context) el.Element {
 	if p.section == "experimental" && p.workerSettingsDirty() {
 		root.Child(p.workerSettingsSaveBar(cx))
 	}
-	if p.section != "experimental" && p.section != "mobile" && p.section != "skills" && p.section != "workflows" && p.section != "updates" && !isTeamSettingsSection(p.section) || p.status != "" {
+	if p.section != "experimental" && p.section != "mobile" && p.section != "workflows" && p.section != "updates" && !isTeamSettingsSection(p.section) || p.status != "" {
 		root.Child(p.settingsFooter(cx, p.section).(*el.DivEl).Px(24).Py(12).NoShrink())
 	}
 	root.Child(el.Div().Absolute().Top(16).Right(16).Child(iconAction(cx, "close-settings", "关闭设置", "x", func() {
@@ -230,7 +229,6 @@ var settingsSections = []struct {
 }{
 	{"", "外观", "语言、显示与主题", "通用", kit.IconSettings},
 	{"harness", "Harness", "配置各 Harness 的 Agent", "通用", kit.IconComputer},
-	{"skills", "Skills", "Skill 同步目标与目录", "通用", kit.IconSparkles},
 	{"security", "安全", "默认权限与诊断", "通用", kit.IconLock},
 	{"storage", "存储与日志", "本机数据管理", "通用", kit.IconFolder},
 	{"mobile", "手机连接", "把这台电脑作为手机端的远程 Worker", "远程连接", kit.IconPhone},

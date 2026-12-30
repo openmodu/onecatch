@@ -211,6 +211,9 @@ func (a *app) Render(cx *el.Context) el.Element {
 	}
 	root.Child(a.conversationImagePreview(cx), a.projectDialog.Render(cx), a.ui.Customize.Render(cx), a.confirmation.Render(cx), a.ui.TaskDialog.Render(cx))
 	if a.page == "skills" {
+		if a.skills.Create == nil {
+			a.initSkillWorkspace()
+		}
 		root.Child(a.skills.Create.Render(cx), a.skills.Confirm.Render(cx))
 	}
 	if !a.sidebarCollapsed(cx) {

@@ -103,7 +103,7 @@ func (p *settingsPage) settingsFooter(cx *el.Context, id string) el.Element {
 	} else {
 		info.Grow().W(el.Dp(0))
 	}
-	if id != "" && id != "skills" && id != "experimental" && id != "mobile" && id != "updates" && !isTeamSettingsSection(id) {
+	if id != "" && id != "experimental" && id != "mobile" && id != "updates" && !isTeamSettingsSection(id) {
 		save := button("保存", p.saveSection, kit.ButtonPrimary).Loading(p.saving)
 		save.SetDisabled(!p.initialized)
 		reload := button("重新加载", p.reload, kit.ButtonGhost)
@@ -206,8 +206,6 @@ func (p *settingsPage) settingsGroups(id string) []kit.SettingGroup {
 		}}}
 	case "storage":
 		return p.storageActions()
-	case "skills":
-		return []kit.SettingGroup{{Items: []kit.SettingItem{{Label: "Skills 同步目标", Keywords: []string{"Skill", "同步", "目录", "Agent"}, Content: el.ViewFunc(p.skillTargetSettings)}}}}
 	case "mobile":
 		return []kit.SettingGroup{{Items: []kit.SettingItem{{Label: "手机连接", Keywords: []string{"手机", "远程", "Worker", "配对", "二维码"}, Content: el.ViewFunc(p.mobileAccess)}}}}
 	case "team-members":

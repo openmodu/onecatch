@@ -21,7 +21,7 @@ type navigationItem struct {
 	Icon      kit.IconName
 }
 
-var sidebarItems = []navigationItem{{"skills", "Skills", kit.IconSparkles}, {"usage", "用量", kit.IconReceipt}, {"workflows", "工作流", kit.IconArchive}}
+var sidebarItems = []navigationItem{{"usage", "用量", kit.IconReceipt}, {"workflows", "工作流", kit.IconArchive}}
 
 type uiPreferences struct {
 	// DshEfforts stores explicit slider choices by worker and ACP model.
@@ -122,7 +122,7 @@ type uiState struct {
 }
 
 func defaultUIPreferences() uiPreferences {
-	return uiPreferences{Version: 1, Navigation: []string{"skills"}, SidebarWidth: 244, Theme: "system", Accent: "forest"}
+	return uiPreferences{Version: 1, Navigation: []string{}, SidebarWidth: 244, Theme: "system", Accent: "forest"}
 }
 func normalizeUIPreferences(p uiPreferences) uiPreferences {
 	p.Version = 1
@@ -252,15 +252,15 @@ func (a *app) recordNavigation(before location) {
 	}
 }
 func (a *app) goPage(id string) {
+	if id != "" && !slices.ContainsFunc(sidebarItems, func(item navigationItem) bool { return item.ID == id }) {
+		return
+	}
 	if id == "workflows" {
 		a.openWorkflows()
 		return
 	}
 	before := a.currentLocation()
 	a.page, a.errorText = id, ""
-	if id == "skills" {
-		a.loadSkills()
-	}
 	if id == "usage" {
 		a.loadUsage(false)
 	}

@@ -151,7 +151,6 @@ func newApp(b *backend) *app {
 	a.initNavigation()
 	a.initTeamUI()
 	a.initLibrary()
-	a.initSkillWorkspace()
 	a.initWorkbench()
 	a.initTerminal()
 	a.watchWorkspace()

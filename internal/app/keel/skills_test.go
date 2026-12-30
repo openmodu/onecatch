@@ -64,6 +64,7 @@ func skillTestApp(t *testing.T) (*app, *skillFixtureService) {
 		t.Fatal(err)
 	}
 	api := &skillFixtureService{manager}
+	a.initSkillWorkspace()
 	a.skills.api = api
 	a.page = "skills"
 	return a, api
@@ -495,18 +496,6 @@ func TestRenderSkillsPreview(t *testing.T) {
 	a.dark = false
 	applyPalette(false)
 	if err := window.Screenshot(el.Root(a), 860, 560, filepath.Join(dir, "skill-files-narrow.png")); err != nil {
-		t.Fatal(err)
-	}
-	p := workerTestSettings(a)
-	p.section = "skills"
-	p.initSkillTargetSettings()
-	p.skillTargets.Loaded = true
-	p.applySkillTargets(0, a.skills.Targets, nil)
-	if err := window.Screenshot(el.Root(p), 960, 800, filepath.Join(dir, "skill-settings.png")); err != nil {
-		t.Fatal(err)
-	}
-	p.skillTargets.Add.SetValue(true)
-	if err := window.Screenshot(el.Root(p), 960, 800, filepath.Join(dir, "skill-target-add.png")); err != nil {
 		t.Fatal(err)
 	}
 }

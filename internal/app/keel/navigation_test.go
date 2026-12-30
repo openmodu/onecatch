@@ -40,7 +40,7 @@ func TestNavigationHistoryBranching(t *testing.T) {
 func TestUIPreferencesRoundTripAndCorruption(t *testing.T) {
 	root := t.TempDir()
 	p, err := loadUIPreferences(root)
-	if err != nil || p.SidebarWidth != 244 || !reflect.DeepEqual(p.Navigation, []string{"skills"}) {
+	if err != nil || p.SidebarWidth != 244 || len(p.Navigation) != 0 {
 		t.Fatalf("defaults: %+v %v", p, err)
 	}
 	p.Navigation = []string{"usage", "bogus", "templates", "usage", "skills"}
@@ -51,7 +51,7 @@ func TestUIPreferencesRoundTripAndCorruption(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := loadUIPreferences(root)
-	if err != nil || got.SidebarWidth != 480 || !got.Collapsed || got.Theme != "dark" || !reflect.DeepEqual(got.Navigation, []string{"skills", "usage"}) {
+	if err != nil || got.SidebarWidth != 480 || !got.Collapsed || got.Theme != "dark" || !reflect.DeepEqual(got.Navigation, []string{"usage"}) {
 		t.Fatalf("round trip: %+v %v", got, err)
 	}
 	path := filepath.Join(root, "keel-ui.json")
@@ -60,5 +60,27 @@ func TestUIPreferencesRoundTripAndCorruption(t *testing.T) {
 	}
 	if _, err := loadUIPreferences(root); err == nil {
 		t.Fatal("corruption must be reported")
+	}
+}
+
+func TestRemovedSkillsNavigation(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "keel-ui.json"), []byte(`{"navigation":["skills","usage","workflows"]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := loadUIPreferences(root)
+	if err != nil || !reflect.DeepEqual(p.Navigation, []string{"usage", "workflows"}) {
+		t.Fatalf("legacy shortcuts: %v, %v", p.Navigation, err)
+	}
+	a := dagTestApp(t)
+	before := a.page
+	a.goPage("skills")
+	if a.page != before || a.skills.Create != nil {
+		t.Fatal("retired Skills workspace opened or initialized")
+	}
+	for _, section := range settingsSections {
+		if section.ID == "skills" {
+			t.Fatal("retired Skills settings still registered")
+		}
 	}
 }
