@@ -184,6 +184,10 @@ func (a *Service) ChangeTeamPending(ctx context.Context, taskID string, change t
 	return a.teamQueue.ChangePending(ctx, taskID, change)
 }
 
+func (a *Service) RetryTeamDsh(ctx context.Context, taskID string, attempt int) error {
+	return a.teamQueue.RetryDsh(ctx, taskID, attempt)
+}
+
 func (a *Service) setLocalTeamSandbox(ctx context.Context, in teamSandboxRequest) error {
 	s, err := a.teamQueue.Read(in.ID)
 	if err != nil {

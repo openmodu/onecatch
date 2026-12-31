@@ -67,18 +67,18 @@ type Session struct {
 	Attempt                         int
 	Usage                           agentrun.Usage `json:",omitempty"`
 	Pending                         []Turn
-	BeforeQueue                     string `json:",omitempty"`
+	DshResume                       *DshResume `json:",omitempty"`
+	BeforeQueue                     string     `json:",omitempty"`
 	Reports                         []team.ReportEvent
 	Wait                            *githubwait.WaitCondition
 	Created, Updated                time.Time
 	Repair                          bool
 }
 
-// WaitingTurns excludes the turn already being executed. The queue keeps it
-// at the head of Pending until the agent finishes.
+// A rejected DSH resume still owns the head turn, already in the transcript.
 func (s *Session) WaitingTurns() []Turn {
 	turns := s.Pending
-	if s.Status == "running" && len(turns) > 0 {
+	if (s.Status == "running" || s.DshResume != nil) && len(turns) > 0 {
 		turns = turns[1:]
 	}
 	if len(turns) == 0 {
@@ -124,12 +124,14 @@ func (s Session) request(extra []string) (agentrun.Request, error) {
 }
 
 func (s *Session) cancel() {
+	s.DshResume = nil
 	s.Status, s.Summary = "cancelled", "任务已取消"
 	s.BeforeQueue = ""
 	s.Pending, s.Reports, s.Wait = nil, nil, nil
 }
 
 func (s *Session) finish(result agentrun.Result, runErr error) {
+	s.DshResume = nil
 	s.Wait = nil
 	s.Reports = nil
 	if result.SessionID != "" {

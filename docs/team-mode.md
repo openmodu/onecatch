@@ -195,7 +195,21 @@ UI 通过 `core.UpdateIf` 在帧锁内处理更新，未变化的快照不请求
 
 新目标、独立委派和自动修复各自执行。要延续某个成员看到的完整上下文，在该任务中追加指令。用户决定、子任务汇总和等待唤醒都回到对应任务。主脑和成员任务收到 `started` 即保存原生 ID，即使本轮中断也能在下次手动追问时使用。不会自动重放被中断的指令。
 
+### DSH 会话被占用
+
+其他进程持有 DSH 会话的写锁时，ACP 会拒绝 `session/resume`。团队任务只有在确认本轮尚未发出提示词时才会自动重试。原指令和附件留在队首，恢复时沿用原会话和轮次。等待期间不启动 Agent，任务仍计入排队数。调度器依次至少等待 5、15、30、60、120 秒，仍被占用就暂停。取消任务会停止重试。
+
+在其他窗口结束对同一会话的操作后，在电脑端任务对话点击「重试原消息」。旧版已报 `dsh_session_busy` 的任务也可手动恢复。恢复旧记录前会核对原会话、轮次和日志，保留原文和附件，不推断旧日志没有记录的临时授权。如果日志不完整或已有本轮执行记录，请先核对 DSH 中的实际进展。不要删除锁文件或把同一条指令另发到新会话。
+
 ## 验证
+
+### DSH 恢复回归（2026-12-31）
+
+幕僚长巡检截图同时出现只读策略提示和会话占用。团队日志的第 8 轮只有汇总指令，14:42 恢复失败。DSH 本地记录有 7 次完整的开轮和结束，没有第 8 轮。当时的持锁进程未能确认。用本机 DSH 的两个独立 ACP 进程在临时目录复现写锁冲突，释放后可以恢复同一会话，未发送模型请求。
+
+`TestDshResumeAfterLeaseRelease` 用模拟 ACP 验证队列重启后两次恢复只发出一次提示词。`TestDshResumeStopsAndRetriesManually`、`TestDshResumeSafety` 和 `TestLegacyDshRetryRequiresUndeliveredTurn` 覆盖退避上限、手动恢复、取消、执行中崩溃和拒绝重放。`TestDshResumeResponseIdentity` 检查错误会话 ID 和迟到的重复回执。`TestTeamDshRecoveryBanner` 检查桌面提示和按钮。另用该会话副本在暂停调度的离屏桌面测试中点击重试，确认第 8 轮原文重新入队且草稿保留。未在安装客户端重发真实任务。
+
+### 团队模式通用回归
 
 ```sh
 go test ./internal/domain/team ./internal/service/teamrun ./internal/domain/workflows ./internal/usecase/workflows ./internal/usecase/team ./internal/repo/team ./internal/service/desktop

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -421,6 +422,11 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 				return Result{}, err
 			}
 		case acpIDSession:
+			if sessionOpened || client.sessionID != "" {
+				// A late duplicate response must never authorize a second prompt
+				// or be mistaken for a pre-delivery rejection.
+				continue
+			}
 			if len(envelope.Error) > 0 {
 				if launch.runtime == RuntimeDsh && req.ResumeSessionID != "" && DshSessionBusy(string(envelope.Error)) {
 					// A write conflict happens before session/prompt. Never fork
@@ -446,6 +452,9 @@ func runACPSession(ctx context.Context, launch acpLaunch, req Request, sink Sink
 			}
 			if response.SessionID == "" {
 				return Result{}, fmt.Errorf("decode %s session: missing session id", launch.displayName)
+			}
+			if launch.runtime == RuntimeDsh && req.ResumeSessionID != "" && response.SessionID != req.ResumeSessionID {
+				return Result{}, errors.New("DSH 返回了不同的会话，消息未发送")
 			}
 			// Re-selecting an unchanged model can reset its reasoning level
 			// (dsh switches back to off). Keep the resumed selection intact.

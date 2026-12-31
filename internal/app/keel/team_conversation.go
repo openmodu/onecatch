@@ -1,6 +1,7 @@
 package keeldesktop
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"strings"
@@ -218,15 +219,31 @@ func teamDesktopAlertBanner(cx *el.Context, iconName, text string) el.Element {
 	)
 }
 
-func teamDesktopInfoBanner(cx *el.Context, iconName, text string) el.Element {
+func teamDesktopInfoBanner(cx *el.Context, iconName, text string, actions ...el.Element) el.Element {
 	return el.Div().NoShrink().WFull().Items(el.Center).Px(24).Py(6).Child(
 		el.Div().WFull().MaxW(el.Dp(860)).Row().Items(el.Center).Gap(8).Px(14).Py(9).Rounded(10).
 			Bg(theme.Subtle).Border(1, seamColor).
 			Child(
 				uiassets.Lucide(cx, iconName, 14, theme.Muted),
 				el.Text(text).TextSize(12.5).TextColor(theme.Muted).Grow().W(el.Dp(0)),
-			),
+			).Child(actions...),
 	)
+}
+
+func (a *app) teamDshRetryBanner(cx *el.Context) el.Element {
+	c, attempt := a.team.detail, a.team.log.attempt
+	id := c.runID
+	retry := teamActionBtn("重试原消息", func() {
+		a.teamAction(func(ctx context.Context) error {
+			return a.backend.service.RetryTeamDsh(ctx, id, attempt)
+		}, func() {
+			if a.team.detail == c {
+				a.team.log.refreshPending = a.team.log.reading
+				a.pollTeamConversation()
+			}
+		})
+	}, false).Loading(a.team.busy).Render(cx)
+	return teamDesktopInfoBanner(cx, "clock", "上次恢复 DSH 会话时被占用，消息未发送。请确认其他窗口已释放该会话，再重试。", retry)
 }
 
 func (a *app) teamConversation(cx *el.Context) el.Element {
@@ -253,10 +270,14 @@ func (a *app) teamConversation(cx *el.Context) el.Element {
 		if _, items := c.activeRunSteps(); len(items) > 0 {
 			root.Child(el.Div().WFull().Center().Px(24).Pt(6).Child(el.Div().WFull().MaxW(el.Dp(860)).Child(c.liveStepsDock(cx))))
 		}
-		if log.status == "failed" && strings.TrimSpace(log.summary) != "" {
+		switch {
+		case log.canRetryDsh:
+			root.Child(a.teamDshRetryBanner(cx))
+		case log.dshWaiting:
+			root.Child(teamDesktopInfoBanner(cx, "clock", log.summary))
+		case log.status == "failed" && strings.TrimSpace(log.summary) != "":
 			root.Child(teamDesktopAlertBanner(cx, "triangle-alert", formatTeamDisplayText(log.summary)))
-		}
-		if log.status == "ready" || log.status == "queued" {
+		case log.status == "ready" || log.status == "queued":
 			root.Child(teamDesktopInfoBanner(cx, "clock", "等待团队调度，开始执行后会自动显示对话。"))
 		}
 		if log.status == "ready" {
@@ -314,6 +335,7 @@ type teamLog struct {
 	title, status, summary, err          string
 	workspaceID, harness, model, sandbox string
 	reading, refreshPending              bool
+	canRetryDsh, dshWaiting              bool
 	waiting                              []teamrun.Turn
 }
 
@@ -355,6 +377,9 @@ func (a *app) pollTeamConversation() {
 			}
 			changed = changed || l.err != "" || session.Status != l.status || l.summary != session.Summary || l.workspaceID != session.WorkspaceID || l.harness != session.Harness || l.model != session.Model || l.sandbox != session.Sandbox || l.attempt != session.Attempt
 			changed = c.team.pending.sync(session) || changed
+			canRetry, waitingDsh := session.CanRetryDsh(), session.Status == "queued" && session.DshResume != nil
+			changed = changed || l.canRetryDsh != canRetry || l.dshWaiting != waitingDsh
+			l.canRetryDsh, l.dshWaiting = canRetry, waitingDsh
 			l.jobID, l.attempt = session.JobID, session.Attempt
 			c.team.activeStep = ""
 			if session.Status == "running" {

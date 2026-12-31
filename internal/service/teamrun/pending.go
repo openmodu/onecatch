@@ -22,7 +22,7 @@ type PendingChange struct {
 // instructions. Old queues have timestamps but no persistent message IDs.
 func (s Session) PendingID(i int) string {
 	t := s.Pending[i]
-	if t.System || t.Override || s.Status == "cancelling" || i == 0 && (s.Attempt == 0 || s.Status == "running") {
+	if t.System || t.Override || s.Status == "cancelling" || i == 0 && (s.Attempt == 0 || s.Status == "running" || s.DshResume != nil) {
 		return ""
 	}
 	if t.ID != "" {

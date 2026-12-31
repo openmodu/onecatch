@@ -637,3 +637,39 @@ func TestAgyInterruptionKeepsRealErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestDshResumeResponseIdentity(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fixture")
+	}
+	for _, id := range []string{"prior", "other"} {
+		t.Run(id, func(t *testing.T) {
+			dir := t.TempDir()
+			stub := filepath.Join(dir, "dsh")
+			script := `#!/bin/sh
+while IFS= read -r frame; do
+ echo "$frame" >> frames
+ case "$frame" in
+ *'"method":"initialize"'*) echo '{"id":1,"result":{"protocolVersion":1}}';;
+ *'"method":"session/resume"'*) echo '{"id":2,"result":{"sessionId":"` + id + `"}}';;
+ *'"method":"session/prompt"'*)
+   echo '{"id":2,"error":{"message":"session is already owned by an active write handle"}}'
+   echo '{"id":3,"result":{"stopReason":"end_turn"}}';;
+ *) exit 1;;
+ esac
+done
+`
+			if err := os.WriteFile(stub, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			result, err := NewDshRunner(stub).Run(ctx, Request{Workspace: dir, Environment: []string{"HOME=" + dir}, TeamProfile: true, ResumeSessionID: "prior", Prompt: "once"}, nil)
+			raw, _ := os.ReadFile(filepath.Join(dir, "frames"))
+			prompts := strings.Count(string(raw), "session/prompt")
+			if errors.Is(err, ErrDshSessionBusy) || (id == "prior" && (err != nil || !result.Succeeded || prompts != 1)) || (id == "other" && (err == nil || prompts != 0)) {
+				t.Fatalf("unsafe resume: %v %s", err, raw)
+			}
+		})
+	}
+}

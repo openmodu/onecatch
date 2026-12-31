@@ -213,6 +213,9 @@ func (q *Queue) enqueue(ctx context.Context, id, instruction string, attachments
 		if s.Status == "cancelling" {
 			return errors.New("正在取消任务，请等任务停止后再追加指令")
 		}
+		if s.DshResume != nil && s.Status == "paused" {
+			return errors.New("上一条消息未发送，请先恢复 DSH 会话或取消任务")
+		}
 		if instruction == "" && len(attachments) == 0 {
 			if s.Status != "ready" {
 				return errors.New("任务已经派发")
@@ -394,6 +397,7 @@ func (q *Queue) Pump(ctx context.Context) error {
 					s.cancel()
 				} else {
 					s.Status = "failed"
+					s.DshResume = nil
 					s.Summary = "执行被中断，请核对已有变更后再继续"
 					if len(s.Pending) > 0 {
 						s.Pending = s.Pending[1:]
@@ -405,6 +409,9 @@ func (q *Queue) Pump(ctx context.Context) error {
 			case "queued":
 				if len(s.Pending) == 0 {
 					return errors.New("团队队列缺少指令")
+				}
+				if s.DshResume != nil && time.Now().Before(s.DshResume.Next) {
+					continue
 				}
 				if !config.Paused || s.Repair {
 					waiting = append(waiting, s)
@@ -426,9 +433,13 @@ func (q *Queue) Pump(ctx context.Context) error {
 			}
 			s.Status = "running"
 			s.BeforeQueue = ""
-			s.Attempt++
-			if s.Attempt > 1 {
-				s.History = append(s.History, team.FeedItem{ID: fmt.Sprintf("turn/%s/%d", s.ID, s.Attempt), Kind: "owner", Text: s.Pending[0].Instruction, At: s.Pending[0].At})
+			if s.DshResume == nil {
+				s.Attempt++
+				if s.Attempt > 1 {
+					s.History = append(s.History, team.FeedItem{ID: fmt.Sprintf("turn/%s/%d", s.ID, s.Attempt), Kind: "owner", Text: s.Pending[0].Instruction, At: s.Pending[0].At})
+				}
+			} else {
+				s.Summary = ""
 			}
 			s.Reports = nil
 			s.Wait = nil
@@ -456,6 +467,7 @@ func (q *Queue) execute(ctx context.Context, s Session, extra []string, grant <-
 	req, err := s.request(extra)
 	req.FullAccessGranted = grant
 	var result agentrun.Result
+	var resumeRejected bool
 	if err == nil {
 		var f *os.File
 		var base string
@@ -466,7 +478,7 @@ func (q *Queue) execute(ctx context.Context, s Session, extra []string, grant <-
 		if err == nil {
 			var mu sync.Mutex
 			var logErr error
-			var hasMessage bool
+			var hasMessage, agentEvent bool
 			enc := json.NewEncoder(f)
 			write := func(owner bool, e agentrun.Event) {
 				mu.Lock()
@@ -474,6 +486,7 @@ func (q *Queue) execute(ctx context.Context, s Session, extra []string, grant <-
 				if logErr != nil {
 					return
 				}
+				agentEvent = agentEvent || !owner
 				if e.At.IsZero() {
 					e.At = time.Now().UTC()
 				}
@@ -511,14 +524,20 @@ func (q *Queue) execute(ctx context.Context, s Session, extra []string, grant <-
 				}
 				logErr = enc.Encode(Record{s.Attempt, owner, e})
 			}
-			write(true, agentrun.Event{Kind: agentrun.KindMessage, Text: s.Pending[0].Instruction, Attachments: s.Pending[0].Attachments, At: s.Pending[0].At})
+			if s.DshResume == nil {
+				write(true, agentrun.Event{Kind: agentrun.KindMessage, Text: s.Pending[0].Instruction, Attachments: s.Pending[0].Attachments, At: s.Pending[0].At})
+			}
 			if logErr == nil && ctx.Err() == nil {
 				result, err = q.engine.Run(ctx, req, func(e agentrun.Event) { write(false, e) })
 			}
 			if ctx.Err() == nil && !hasMessage && result.FinalMessage != "" {
 				write(false, agentrun.Event{Kind: agentrun.KindMessage, Text: result.FinalMessage})
 			}
-			err = errors.Join(err, logErr, f.Close())
+			closeErr := f.Close()
+			resumeRejected = req.Runtime == agentrun.RuntimeDsh && req.ResumeSessionID != "" &&
+				errors.Is(err, agentrun.ErrDshSessionBusy) && !agentEvent && !result.Succeeded &&
+				result.SessionID == "" && logErr == nil && closeErr == nil
+			err = errors.Join(err, logErr, closeErr)
 		}
 	}
 	// New owner messages may have arrived while the agent was running.
@@ -527,6 +546,13 @@ func (q *Queue) execute(ctx context.Context, s Session, extra []string, grant <-
 		current, readErr := q.Read(s.ID)
 		if readErr != nil {
 			return readErr
+		}
+		if resumeRejected && current.Status == "running" && ctx.Err() == nil {
+			current.deferDshResume(time.Now().UTC())
+			if err := q.save(current); err != nil || current.Status == "queued" {
+				return err
+			}
+			return os.Remove(q.marker(s.ID))
 		}
 		current.finish(result, err)
 		if len(current.Pending) > 0 {
