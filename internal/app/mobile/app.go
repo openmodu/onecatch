@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/url"
+	"reflect"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -94,6 +95,7 @@ type client struct {
 	modeSlide               el.AnimatedFloat
 	modeSlideInit           bool
 	modeTrackW              float32
+	phoneNav                phoneNavigation
 	page                    screen
 	team                    mobileTeamState
 	devices                 []worker.Info
@@ -171,6 +173,8 @@ type client struct {
 	usageRangeDays          int
 	usageSelectedDay        string
 	usageLoading            bool
+	usageChecking           bool
+	usageNextCheck          time.Time
 	usageLoadedFor          string
 	usageErr                string
 	usageReqGen             uint64
@@ -303,7 +307,8 @@ func (m *mobileRoot) Layout(gtx core.C) core.D {
 	// Scale text once at the root, including Markdown, measurement and editors.
 	// Keep the system's preferred text scaling and the original touch geometry.
 	safe := a.safeInsets()
-	if sidebarWidth(float32(gtx.Constraints.Max.X)/max(1, gtx.Metric.PxPerDp)-safe.Left-safe.Right) > 0 {
+	usableW := float32(gtx.Constraints.Max.X)/max(1, gtx.Metric.PxPerDp) - safe.Left - safe.Right
+	if sidebarWidth(usableW) > 0 {
 		gtx.Metric.PxPerSp *= 17.0 / bodySize
 	}
 	if a.win != nil {
@@ -353,9 +358,9 @@ func (m *mobileRoot) Layout(gtx core.C) core.D {
 				core.Call(gtx, func() {
 					switch k.Name {
 					case key.NameReturn, key.NameEnter:
-						canSend := !a.busy && !a.stale &&
-							a.hasDraft() &&
-							(a.page == conversation || a.page == compose || (a.page == inbox && len(a.host.Projects) > 0))
+						inboxComposer := a.page == inbox && a.usesWorkspaceShell(usableW) && len(a.host.Projects) > 0
+						canSend := !a.inTeamMode() && !a.busy && !a.stale && a.hasDraft() &&
+							(a.page == conversation || a.page == compose || inboxComposer)
 						if canSend {
 							a.send()
 						}
@@ -364,9 +369,6 @@ func (m *mobileRoot) Layout(gtx core.C) core.D {
 							a.openOrFocusCompose("")
 						}
 					case "\\":
-						w := float32(gtx.Constraints.Max.X) / max(1, gtx.Metric.PxPerDp)
-						safe := a.safeInsets()
-						usableW := max(0, w-safe.Left-safe.Right)
 						if a.usesWorkspaceShell(usableW) {
 							a.toggleSidebar(usableW)
 						}
@@ -551,6 +553,7 @@ func (a *client) selectHost(device worker.Info) {
 	a.projectLimits = nil
 	a.replyDrafts = nil
 	a.inboxOffset = 0
+	a.phoneNav = phoneNavigation{}
 	a.sidebarSyncing = false
 	a.sidebarProblem = ""
 	a.sidebarGen++
@@ -561,6 +564,8 @@ func (a *client) selectHost(device worker.Info) {
 	a.usageLoadedFor = ""
 	a.usageErr = ""
 	a.usageLoading = false
+	a.usageChecking = false
+	a.usageNextCheck = time.Time{}
 	a.usageReqGen++
 	a.resetTeamForHost(device.ID)
 	if device.ID != "" && a.prefs.LastDeviceID != device.ID {
@@ -574,39 +579,67 @@ func (a *client) selectHost(device worker.Info) {
 }
 
 func (a *client) openUsage() {
-	a.navigate(usage)
+	if a.page == usage || a.busy {
+		return
+	}
+	if a.page == inbox {
+		// Usage is a sibling of the two home views. Keep their drafts and
+		// attachments, and remember which view the system Back key returns to.
+		a.stopPoll()
+		a.stopTeamPoll()
+		a.inboxPull = inboxPullGesture{}
+		a.overlayDrawerOpen = false
+		a.page = usage
+	} else {
+		a.navigate(usage)
+	}
 	if a.usageRangeDays != 30 {
 		a.usageRangeDays = 14
 	}
-	if a.usageLoadedFor != a.device.ID || len(a.usageItems) == 0 {
+	if a.usageLoadedFor != a.device.ID && a.service != nil {
+		a.usageItems = a.service.CachedAccountUsage(a.device.ID)
+		a.usageLoadedFor = a.device.ID
+	}
+	if !time.Now().Before(a.usageNextCheck) {
 		a.loadUsage(false)
 	}
 }
 
 func (a *client) loadUsage(refresh bool) {
-	if a.usageLoading || a.service == nil || a.device.ID == "" {
+	if a.usageLoading || (a.usageChecking && !refresh) || a.service == nil || a.device.ID == "" {
 		return
 	}
 	a.usageReqGen++
 	gen := a.usageReqGen
-	workerID := a.device.ID
-	a.usageLoading = true
+	service, workerID := a.service, a.device.ID
+	// A local snapshot is usable immediately. A silent check should never
+	// disable the explicit refresh button or replace the board with a spinner.
+	a.usageChecking = true
+	a.usageLoading = refresh || len(a.usageItems) == 0
 	a.usageErr = ""
 	go func() {
-		items, err := a.service.AccountUsage(workerID, refresh)
+		items, err := service.AccountUsage(workerID, refresh)
 		core.UpdateIf(func() bool {
 			if a.usageReqGen != gen || a.device.ID != workerID {
 				return false
 			}
+			visible := a.page == usage
+			loading := a.usageLoading
 			a.usageLoading = false
+			a.usageChecking = false
 			if err != nil {
-				a.usageErr = "获取用量失败，请检查电脑连接后重试"
-				return true
+				if loading {
+					a.usageErr = "用量刷新失败，请稍后重试"
+				}
+				return visible && loading
 			}
+			// Revisit the desktop cache on a later visit, without polling
+			// or issuing requests on every tab switch.
+			a.usageNextCheck = time.Now().Add(time.Minute)
+			changed := loading || !reflect.DeepEqual(a.usageItems, items)
 			a.usageItems = items
 			a.usageLoadedFor = workerID
-			a.usageErr = ""
-			return true
+			return visible && changed
 		})
 	}()
 }
@@ -791,6 +824,10 @@ func (a *client) back() {
 }
 
 func (a *client) finishBack() {
+	if a.page == usage {
+		a.switchMode(a.mode)
+		return
+	}
 	a.navigate(inbox)
 	if a.device.ID != "" {
 		if a.inTeamMode() {

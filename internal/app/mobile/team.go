@@ -84,6 +84,7 @@ type mobileTeamState struct {
 	jobFollowDrafts  map[string]*string
 	jobPendingImages map[string][]pendingImage
 	chatGrowth       replyGrowth
+	phoneKeyboard    teamPhoneKeyboard
 	followGrowth     replyGrowth
 	sandboxTargetJob domain.Job
 	docs             map[string]*markdown.Doc

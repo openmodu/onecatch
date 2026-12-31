@@ -592,21 +592,64 @@ func (h *hostedRuns) Remove(ctx context.Context, conversationID string) error {
 	return h.app.DeleteTask(ctx, conversationID)
 }
 
-// Usage reports every runtime this desktop can answer for. One harness failing
-// — not signed in, no local sessions — must not empty the phone's board, so
-// its error is left out rather than returned.
+// Usage serves the same persisted board as the desktop. A missing or stale
+// provider must not hold up the providers that already have data.
 func (h *hostedRuns) Usage(ctx context.Context, refresh bool) ([]agentrun.AccountUsage, error) {
-	items := []agentrun.AccountUsage{}
+	settings, err := h.app.settings.Get(ctx)
+	if err != nil {
+		return nil, mapSettingsError(err)
+	}
+	var ids []string
 	for _, id := range domainharnesses.IDs() {
-		runtime := agentrun.Runtime(id)
-		if !h.app.runtimes.Available(runtime) {
-			continue
+		if settings.Runtimes[id].Enabled && h.app.runtimes.Available(agentrun.Runtime(id)) {
+			ids = append(ids, id)
 		}
-		usage, err := h.app.getAccountUsage(ctx, id, refresh)
-		if err != nil {
-			continue
+	}
+	if !refresh {
+		items, pending := h.app.CachedAccountUsage(ids)
+		if len(items) > 0 {
+			if len(pending) > 0 {
+				select {
+				case h.app.accountUsageCache.pending <- pending:
+				default:
+				}
+			}
+			return items, nil
 		}
-		items = append(items, usage)
+	}
+
+	// A cold start or explicit refresh reads all providers in parallel. Keep
+	// catalog order regardless of which provider finishes first.
+	var reads sync.WaitGroup
+	results := make([]agentrun.AccountUsage, len(ids))
+	for i, id := range ids {
+		reads.Go(func() {
+			item, err := h.app.getAccountUsage(ctx, id, refresh)
+			if err == nil {
+				results[i] = item
+			}
+		})
+	}
+	reads.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	items := make([]agentrun.AccountUsage, 0, len(ids))
+	for i, item := range results {
+		if item.Runtime == "" {
+			// Keep a failed provider's last good data without marking it
+			// fresh in the desktop cache.
+			cached, ok, _ := h.app.accountUsageCache.get(agentrun.Runtime(ids[i]), accountUsageSyncInterval)
+			if !ok {
+				continue
+			}
+			item = cached
+			item.Warning = "刷新失败，已保留上次用量"
+		}
+		items = append(items, item)
+	}
+	if len(items) == 0 && len(ids) > 0 {
+		return nil, coded("runtime_usage_failed", "No provider could report usage")
 	}
 	return items, nil
 }

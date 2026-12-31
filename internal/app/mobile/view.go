@@ -213,7 +213,7 @@ func (a *client) Render(cx *el.Context) el.Element {
 	root := el.Div().WFull().HFull().Bg(ui.canvas).TextColor(ui.ink).TextSize(bodySize)
 	safe := a.safeInsets()
 	width, _ := a.usableSize(cx)
-	if a.usesWorkspaceShell(width) || a.page == inbox || a.page == conversation || (a.inTeamMode() && a.page != pairing && a.page != usage) {
+	if a.usesWorkspaceShell(width) || a.page == inbox || a.page == conversation || a.page == usage || (a.inTeamMode() && a.page != pairing) {
 		a.renderWorkspace(cx, root)
 	} else {
 		limit := float32(720)
@@ -226,8 +226,6 @@ func (a *client) Render(cx *el.Context) el.Element {
 			a.renderPair(cx, page)
 		case compose:
 			a.renderCompose(cx, page)
-		case usage:
-			a.renderUsage(cx, page)
 		}
 		stage := el.Div().Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(safe.Left).Right(safe.Right).
 			Inert(a.hasSheetOrPreview()).Child(page)
@@ -1273,7 +1271,7 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 	}
 	problem := sidebarErr != ""
 	if wide {
-		root.Child(el.Div().Px(12).Pt(10).Pb(4).NoShrink().Bg(ui.subtle).Child(a.modeSwitcher(cx, true)))
+		root.Child(el.Div().Px(12).Pt(10).Pb(4).NoShrink().Bg(ui.subtle).Child(a.tabletModeSwitcher(cx)))
 		sidebarTitle := row().Grow().W(el.Dp(0)).MinH(el.Dp(40)).Rounded(12).Px(8).Child(
 			el.Text("工作台").TextSize(20).Bold().TextColor(ui.ink).MaxLines(1),
 		)
@@ -1297,23 +1295,17 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 			}))
 		}
 		root.Child(topBar)
-	} else {
-		dot := ui.success
-		if problem || busy || a.pollFailures > 0 {
-			dot = ui.muted
-		}
-		root.Child(a.phoneTopChrome(cx, dot, busy && !a.inboxPull.motion.refreshing, a.refresh))
 	}
 
 	contentWrap := el.Div().Grow().H(el.Dp(0))
 	listID := "tasks-" + a.device.ID
 	offset, viewport, content := cx.ScrollState(listID)
 	limit := content - viewport
-	bottom := float32(110)
+	bottom := float32(phoneTabInset + phoneTabCompact + 24)
 	if wide {
 		bottom = 20
 	}
-	list := body(listID).Pt(4).Pb(bottom).Gap(16)
+	list := body(listID).Pt(phoneHeaderHeight + 10).Pb(bottom).Gap(16)
 	if wide {
 		list.Px(10).Pt(2).Gap(14)
 	}
@@ -1469,18 +1461,12 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 				el.Div().W(el.Dp(22)).H(el.Dp(1)).Bg(ui.seam)))
 		}
 	}
-	contentWrap.Child(a.inboxPull.indicator(cx, busy, a.problem != ""), list)
-
-	if projects := a.orderedProjects(); len(projects) > 0 && !wide {
-		fab := row().Name("新建任务").W(el.Dp(54)).H(el.Dp(54)).Rounded(27).Justify(el.Center).
-			Bg(ui.accent).Shadow(theme.ElevationMd).
-			Active(func(s *el.Style) { s.Bg(ui.accentHover) }).
-			OnClick(func() {
-				a.openCompose(projects[0].ID)
-			}).
-			Child(assets.Lucide(cx, "plus", 22, ui.onAccent))
-		contentWrap.Child(el.Div().Absolute().Right(18).Bottom(20).Child(fab))
+	indicator := a.inboxPull.indicator(cx, busy, a.problem != "")
+	if !wide {
+		indicator = el.Div().NoShrink().Translate(0, phoneHeaderHeight).Child(indicator)
 	}
+	contentWrap.Child(indicator, list)
+
 	root.Child(contentWrap)
 	if wide {
 		dot := ui.success
@@ -1490,6 +1476,8 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 			dot = ui.accent
 		}
 		root.Child(a.tabletSidebarFooter(cx, dot))
+	} else {
+		root.Child(a.phoneChrome(cx, phoneWorkbench, listID, phoneHeaderHeight))
 	}
 }
 

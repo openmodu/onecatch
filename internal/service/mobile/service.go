@@ -96,6 +96,7 @@ type Service struct {
 	resolveWorker func(context.Context, string) ([]string, error)
 	runsPath      string
 	teamCachePath string
+	usage         usageCache
 
 	syncMu    sync.Mutex
 	mu        sync.RWMutex
@@ -124,6 +125,7 @@ func NewService(root string) (*Service, error) {
 		return nil, err
 	}
 	service.loadTeamCache()
+	service.usage.load(filepath.Join(root, "usage_cache.json"))
 	return service, nil
 }
 
@@ -176,14 +178,23 @@ func (s *Service) PairWorker(ctx context.Context, baseURL, code string) (worker.
 	if err != nil {
 		return worker.Info{}, err
 	}
-	return s.registry.Save(ctx, worker.Input{
+	info, err := s.registry.Save(ctx, worker.Input{
 		ID: paired.WorkerID, Name: paired.Name, BaseURL: baseURL, Token: paired.Token,
 		ServerCertificateSHA256: paired.ServerCertificateSHA256, Enabled: true,
 	})
+	if err == nil {
+		s.usage.forget(info.ID)
+	}
+	return info, err
 }
 
 func (s *Service) DeleteWorker(ctx context.Context, id string) error {
-	return s.registry.Delete(ctx, strings.TrimSpace(id))
+	id = strings.TrimSpace(id)
+	if err := s.registry.Delete(ctx, id); err != nil {
+		return err
+	}
+	s.usage.forget(id)
+	return nil
 }
 
 func (s *Service) CheckWorker(ctx context.Context, id string) (WorkerStatus, error) {
@@ -698,17 +709,6 @@ func (s *Service) ListRuns() []RunView {
 func (s *Service) ListRunSummaries() []RunView {
 	s.refreshSharedRuns()
 	return s.runSummaries()
-}
-
-// AccountUsage reports the selected worker's quota and daily activity, which
-// is the desktop's usage board seen from the phone. It is read on demand, not
-// polled: nobody is watching it most of the time.
-func (s *Service) AccountUsage(workerID string, refresh bool) ([]agentrun.AccountUsage, error) {
-	config, err := s.enabledWorker(context.Background(), workerID)
-	if err != nil {
-		return nil, err
-	}
-	return s.client.SharedUsage(context.Background(), config, refresh)
 }
 
 // RefreshRuns is the pull-to-refresh answer: the reader asked for fresh

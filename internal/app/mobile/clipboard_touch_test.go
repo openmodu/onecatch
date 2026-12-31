@@ -27,11 +27,6 @@ import (
 )
 
 func TestAndroidReplyDockLongPressPasteAcrossKeyboardAndExpansion(t *testing.T) {
-	locale.Apply(locale.Chinese())
-	prev := theme.ReducedMotion
-	defer func() { theme.ReducedMotion = prev }()
-	theme.ReducedMotion = false
-
 	a := &client{
 		page:   conversation,
 		device: worker.Info{ID: "mac", Name: "MacBook Pro"},
@@ -39,6 +34,21 @@ func TestAndroidReplyDockLongPressPasteAcrossKeyboardAndExpansion(t *testing.T) 
 	}
 	a.scroll = kit.MessageScroller(nil, 92, a.row)
 	a.setMessages()
+	assertDockPressAcrossKeyboard(t, a, "追加指令", &a.draft)
+}
+
+func TestPhoneTeamDockLongPressAcrossKeyboard(t *testing.T) {
+	a := teamTestClient(t)
+	a.mode = "team"
+	assertDockPressAcrossKeyboard(t, a, "团队指令", &a.team.chatDraft)
+}
+
+func assertDockPressAcrossKeyboard(t *testing.T, a *client, label string, draft *string) {
+	t.Helper()
+	locale.Apply(locale.Chinese())
+	prev := theme.ReducedMotion
+	defer func() { theme.ReducedMotion = prev }()
+	theme.ReducedMotion = false
 
 	root := el.Root(a)
 	root.RetainFrames()
@@ -60,7 +70,7 @@ func TestAndroidReplyDockLongPressPasteAcrossKeyboardAndExpansion(t *testing.T) 
 	}
 
 	frame(812)
-	pos, ok := findSemanticTextboxCenter(&router, "追加指令")
+	pos, ok := findSemanticTextboxCenter(&router, label)
 	if !ok {
 		t.Fatal("reply textbox not found")
 	}
@@ -101,8 +111,8 @@ func TestAndroidReplyDockLongPressPasteAcrossKeyboardAndExpansion(t *testing.T) 
 		},
 	})
 	frame(440)
-	if a.draft != "从剪贴板粘贴的消息" {
-		t.Fatalf("draft = %q, want %q", a.draft, "从剪贴板粘贴的消息")
+	if *draft != "从剪贴板粘贴的消息" {
+		t.Fatalf("draft = %q, want %q", *draft, "从剪贴板粘贴的消息")
 	}
 }
 
@@ -399,6 +409,45 @@ func TestRenameAlertCaretAndLongPressScrubAcrossKeyboard(t *testing.T) {
 	}
 }
 
+func TestPhoneTeamChatKeyboardResize(t *testing.T) {
+	a := teamTestClient(t)
+	a.mode = "team"
+	const draft = "检查移动端构建"
+	a.team.chatDraft = draft
+	router, frame := focusTouchInput(t, "team-chat-input", "团队指令", a)
+	want := draft
+	for _, h := range []int{812, 620, 440, 340, 340, 540, 812} {
+		if h == 340 && want == draft {
+			end := len([]rune(draft))
+			router.Queue(key.EditEvent{Range: key.Range{Start: end, End: end}, Text: "状态"})
+			want += "状态"
+		}
+		if state := frame(h); state == input.TextInputClose || a.team.chatDraft != want {
+			t.Fatalf("team chat lost focus or text at height %d: state=%v draft=%q", h, state, a.team.chatDraft)
+		}
+		// The dock follows the bottom edge as the keyboard resizes the viewport.
+		if pos, ok := findSemanticTextboxCenter(router, "团队指令"); !ok || pos.Y < 18 || pos.Y > float32(h)-18 {
+			t.Fatalf("team chat editor outside viewport at height %d: %v", h, pos)
+		}
+	}
+}
+
+func TestPhoneTeamDecisionKeyboardResize(t *testing.T) {
+	a := teamTestClient(t)
+	a.mode, a.team.view = "team", "pending"
+	a.team.snapshot.LivePermissions = nil
+	a.team.snapshot.State.Decisions = []domain.Decision{{ID: "d1", Question: "是否继续？"}}
+	router, frame := focusTouchInput(t, "decision-draft-d1", "自定义回复 d1", a)
+	for _, h := range []int{670, 420, 360, 520, 812} {
+		if frame(h) == input.TextInputClose {
+			t.Fatalf("lost decision input focus at height %d", h)
+		}
+		if _, visible := findSemanticTextboxCenter(router, "用量"); visible != (h == 812) {
+			t.Fatalf("unexpected bottom tab visibility at height %d: %t", h, visible)
+		}
+	}
+}
+
 // TestAllMobileInputsLongPressAndCaretScrub enforces AGENTS.md's team rule:
 // every mobile/tablet input must support focus, visible caret (including empty
 // placeholder), long-press paste/select-all, and horizontal caret scrubbing.
@@ -473,6 +522,17 @@ func TestAllMobileInputsLongPressAndCaretScrub(t *testing.T) {
 				a.scroll = kit.MessageScroller(nil, 92, a.row)
 				a.setMessages()
 				a.openQueuedEdit("q1", "追加测试消息")
+				return a
+			},
+		},
+		{
+			name:  "phone-team-chat-input",
+			label: "团队指令",
+			w:     390, h: 812,
+			setup: func() *client {
+				a := teamTestClient(t)
+				a.mode = "team"
+				a.team.chatDraft = "检查团队指令的光标与滑动定位"
 				return a
 			},
 		},
@@ -586,6 +646,11 @@ func TestAllMobileInputsLongPressAndCaretScrub(t *testing.T) {
 				t.Fatalf("Command-Shift-Up: got %+v, want 0..%d", sel, end)
 			}
 			// 2. Stationary long-press -> magnifier active, release -> 粘贴 pill visible.
+			// The team dock moves into the bottom bar's place after focus.
+			pos, ok = findSemanticTextboxCenter(&router, c.label)
+			if !ok {
+				t.Fatalf("missing focused textbox %q", c.label)
+			}
 			router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Touch, PointerID: 2, Position: pos})
 			frame()
 			now = now.Add(520 * time.Millisecond)

@@ -376,6 +376,13 @@ func (s *Server) usage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *Client) SharedUsage(ctx context.Context, config Config, refresh bool) ([]agentrun.AccountUsage, error) {
+	// A cold board or a manual refresh can spend up to 20s reading a
+	// provider. Leave room for the response without changing other RPCs.
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+	}
 	var usage []agentrun.AccountUsage
 	path := "/v1/usage"
 	if refresh {

@@ -175,6 +175,11 @@ func (a *client) renderWorkspace(cx *el.Context, root *el.DivEl) {
 	if !wide {
 		stage := el.Div().Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(safe.Left).Right(safe.Right).Bg(ui.canvas).
 			Inert(a.hasSheetOrPreview())
+		if a.page == usage {
+			a.renderUsage(cx, stage)
+			root.Child(stage)
+			return
+		}
 		if a.inTeamMode() {
 			a.renderTeamPhone(cx, stage)
 			root.Child(stage)

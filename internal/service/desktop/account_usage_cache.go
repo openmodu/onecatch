@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	domainharnesses "github.com/openmodu/onecatch/internal/domain/harnesses"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 	"github.com/openmodu/onecatch/pkg/localfile"
 )
@@ -15,15 +16,6 @@ const (
 	accountUsageCacheVersion = 3
 	accountUsageSyncInterval = 30 * time.Minute
 )
-
-var accountUsageRuntimes = []agentrun.Runtime{
-	agentrun.RuntimeCodex,
-	agentrun.RuntimeClaude,
-	agentrun.RuntimePi,
-	agentrun.RuntimeGrok,
-	agentrun.RuntimeModu,
-	agentrun.RuntimeTrae,
-}
 
 type accountUsageCacheEntry struct {
 	SyncedAt time.Time             `json:"syncedAt"`
@@ -39,6 +31,9 @@ type accountUsageCacheSnapshot struct {
 // history. The provider owns the account-wide series, while the local file
 // makes opening the page and restarting the app independent of CLI latency.
 type accountUsageCache struct {
+	reads   sync.Map // agentrun.Runtime -> *accountUsageRead
+	pending chan []string
+	writeMu sync.Mutex
 	mu      sync.RWMutex
 	path    string
 	now     func() time.Time
@@ -48,6 +43,7 @@ type accountUsageCache struct {
 func newAccountUsageCache(root string) *accountUsageCache {
 	cache := &accountUsageCache{
 		path:    filepath.Join(root, accountUsageCacheFile),
+		pending: make(chan []string, 1),
 		now:     time.Now,
 		entries: make(map[string]accountUsageCacheEntry),
 	}
@@ -90,9 +86,36 @@ func (a *Service) CachedAccountUsage(ids []string) (items []agentrun.AccountUsag
 	return items, pending
 }
 
-// Service.accountUsageSync serializes writers. Keep disk I/O outside the
-// snapshot lock so page navigation never waits for an atomic file write.
+type accountUsageRead struct {
+	done chan struct{}
+	item agentrun.AccountUsage
+	err  error
+}
+
+// A manual refresh may arrive while a background fill is already reading
+// that provider. Join the live read instead of paying for two CLI timeouts.
+func (c *accountUsageCache) read(ctx context.Context, id agentrun.Runtime, fetch func() (agentrun.AccountUsage, error)) (agentrun.AccountUsage, error) {
+	call := &accountUsageRead{done: make(chan struct{})}
+	if value, loaded := c.reads.LoadOrStore(id, call); loaded {
+		active := value.(*accountUsageRead)
+		select {
+		case <-ctx.Done():
+			return agentrun.AccountUsage{}, ctx.Err()
+		case <-active.done:
+			return active.item, active.err
+		}
+	}
+	defer c.reads.Delete(id)
+	defer close(call.done)
+	call.item, call.err = fetch()
+	return call.item, call.err
+}
+
+// Serialize the entire copy/write/swap so concurrent providers never drop
+// each other's updates. Readers can still see the last snapshot during I/O.
 func (c *accountUsageCache) put(runtime agentrun.Runtime, usage agentrun.AccountUsage) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
 	c.mu.RLock()
 	entries := make(map[string]accountUsageCacheEntry, len(c.entries)+1)
 	for id, entry := range c.entries {
@@ -109,23 +132,30 @@ func (c *accountUsageCache) put(runtime agentrun.Runtime, usage agentrun.Account
 	return nil
 }
 
-// accountUsageSyncLoop keeps the persisted snapshot warm even when the usage
-// page is not open. A page read also enforces the same TTL, so sleep/wake or a
-// delayed ticker can never make a stale cache look current.
+// Use the existing background worker for stale phone reads. At most one
+// follow-up is queued, and getAccountUsage rechecks freshness before reading.
 func (a *Service) accountUsageSyncLoop() {
 	defer a.accountUsageWG.Done()
 	ticker := time.NewTicker(accountUsageSyncInterval)
 	defer ticker.Stop()
 	for {
+		var ids []string
+		var force bool
 		select {
 		case <-a.rootCtx.Done():
 			return
+		case ids = <-a.accountUsageCache.pending:
 		case <-ticker.C:
-			for _, runtime := range accountUsageRuntimes {
-				ctx, cancel := context.WithTimeout(a.rootCtx, 25*time.Second)
-				_, _ = a.getAccountUsage(ctx, string(runtime), true)
-				cancel()
+			ids = domainharnesses.IDs()
+			force = true
+		}
+		for _, id := range ids {
+			if a.rootCtx.Err() != nil {
+				return
 			}
+			ctx, cancel := context.WithTimeout(a.rootCtx, 25*time.Second)
+			_, _ = a.getAccountUsage(ctx, id, force)
+			cancel()
 		}
 	}
 }

@@ -178,7 +178,7 @@ func TestTabletUnifiedWorkspaceNavigationAndModals(t *testing.T) {
 		t.Fatalf("page = %v, want usage", a.page)
 	}
 	w.Want("Alpha session")
-	w.Want("实时限额")
+	w.Want("使用限额")
 	w.Click("收起会话列表")
 	w.WantNot("Alpha session")
 	w.Click("展开会话列表")

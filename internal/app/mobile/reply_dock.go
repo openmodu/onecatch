@@ -103,7 +103,7 @@ func (a *client) replyDock(cx *el.Context, wide bool, padX float32) el.Element {
 	})
 }
 
-func (a *client) renderReplyDock(cx *el.Context, cfg replyDockConfig) el.Element {
+func (a *client) renderReplyDock(cx *el.Context, cfg replyDockConfig) *el.DivEl {
 	replyID := cfg.id
 	g := cfg.growth
 	if g.id != replyID {
@@ -146,8 +146,7 @@ func (a *client) renderReplyDock(cx *el.Context, cfg replyDockConfig) el.Element
 	}
 	input.Pl(left).Pr(right)
 	bottom := 5 + (size+4)*open
-	capsule := el.Div().Rounded(size/2+6*(1-open)).
-		Bg(ui.surface).Border(1, ui.border).Shadow(theme.ElevationSm).
+	capsule := dockGlass(size/2+6*(1-open), nil).
 		Child(el.Div().Row().WFull().Pt(5 + 2*open).Pb(bottom).Child(g.wrap(cx, input)))
 
 	strip := el.Div().Reveal(images)

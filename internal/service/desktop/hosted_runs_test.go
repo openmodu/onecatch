@@ -469,12 +469,20 @@ func TestHostedTranscriptArrivesNewestPageFirst(t *testing.T) {
 func TestPhoneReadsTheHostsUsageBoard(t *testing.T) {
 	ctx := context.Background()
 	app, _ := newLocalTestApp(t, completingEngine{})
+	runner := &cachedUsageRunner{}
+	app.runtimes.mu.Lock()
+	app.runtimes.engine = agentrun.NewEngineWithRunners(runner)
+	app.runtimes.mu.Unlock()
+	if _, err := app.GetAccountUsage(ctx, "codex"); err != nil {
+		t.Fatal(err)
+	}
 	server := worker.NewServer("test-host", "Desktop", "secret", nil, app.runtimes, 1)
 	server.SetSharedRuns(&hostedRuns{app: app})
 	server.EnablePairing("PAIR1234", time.Now().Add(time.Minute), true)
 	httpServer := httptest.NewServer(server.Handler())
 	defer httpServer.Close()
-	phone, err := mobile.NewService(t.TempDir())
+	root := t.TempDir()
+	phone, err := mobile.NewService(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -482,16 +490,35 @@ func TestPhoneReadsTheHostsUsageBoard(t *testing.T) {
 	if _, err := phone.PairWorker(ctx, httpServer.URL, "PAIR1234"); err != nil {
 		t.Fatal(err)
 	}
-	// A harness that cannot report usage is left out; the board still answers,
-	// because one unavailable runtime must not empty the whole screen.
-	usage, err := phone.AccountUsage("test-host", false)
-	if err != nil {
-		t.Fatalf("usage = %v", err)
-	}
-	for _, item := range usage {
-		if !item.Runtime.Valid() {
-			t.Fatalf("usage names an unknown runtime: %+v", item)
+	for _, tc := range []struct {
+		refresh bool
+		want    int
+	}{{false, 1}, {true, 2}, {false, 2}} {
+		usage, err := phone.AccountUsage("test-host", tc.refresh)
+		if err != nil || len(usage) != 1 || usage[0].Runtime != agentrun.RuntimeCodex ||
+			usage[0].DailyUsage[0].Tokens != int64(tc.want) || runner.callCount() != tc.want {
+			t.Fatalf("refresh=%v: calls=%d, usage=%+v, err=%v", tc.refresh, runner.callCount(), usage, err)
 		}
+	}
+	// The next app launch can show the forced result even before reconnecting.
+	httpServer.Close()
+	restarted, err := mobile.NewService(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.Close()
+	if _, err := restarted.AccountUsage("test-host", true); err == nil {
+		t.Fatal("refresh unexpectedly succeeded offline")
+	}
+	cached := restarted.CachedAccountUsage("test-host")
+	if len(cached) != 1 || cached[0].DailyUsage[0].Tokens != 2 || len(restarted.CachedAccountUsage("other")) > 0 {
+		t.Fatalf("wrong cached board after restart: %+v", cached)
+	}
+	if err := restarted.DeleteWorker(ctx, "test-host"); err != nil {
+		t.Fatal(err)
+	}
+	if len(restarted.CachedAccountUsage("test-host")) != 0 {
+		t.Fatal("unpairing retained account data")
 	}
 }
 

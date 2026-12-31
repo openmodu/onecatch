@@ -130,16 +130,11 @@ func (a *client) teamGlassSidebarToggle(cx *el.Context) el.Element {
 	})
 }
 
-// modeSwitcher renders the top-level 「工作台 | 自主团队」 native Liquid Glass
-// segmented capsule shared between phone top chrome and iPad sidebar header.
-func (a *client) modeSwitcher(cx *el.Context, wide bool) el.Element {
+// tabletModeSwitcher sits above the list in the split-view sidebar.
+func (a *client) tabletModeSwitcher(cx *el.Context) el.Element {
 	pending := a.teamPendingCount()
-	outerRadius, innerRadius := float32(19), float32(16)
-	segH, iconSize := float32(34), float32(15)
-	if wide {
-		outerRadius, innerRadius = 22, 19
-		segH, iconSize = 38, 16
-	}
+	const outerRadius, innerRadius = 22, 19
+	const segH, iconSize = 38, 16
 	const pad, gap = float32(3), float32(2)
 
 	target := float32(0)
@@ -155,10 +150,8 @@ func (a *client) modeSwitcher(cx *el.Context, wide bool) el.Element {
 	thumbW := float32(0)
 	if a.modeTrackW > 20 {
 		thumbW = (a.modeTrackW - gap) / 2
-	} else if wide {
-		if sw := sidebarWidth(a.usableWidth(cx)); sw > 40 {
-			thumbW = (sw - 24 - 2*pad - gap) / 2
-		}
+	} else if sw := sidebarWidth(a.usableWidth(cx)); sw > 40 {
+		thumbW = (sw - 24 - 2*pad - gap) / 2
 	}
 
 	pressTint := color.NRGBA{R: 0, G: 0, B: 0, A: 14}
@@ -173,10 +166,7 @@ func (a *client) modeSwitcher(cx *el.Context, wide bool) el.Element {
 			fg = ui.ink
 			iconFg = ui.accentInk
 		}
-		glyph := assets.Lucide(cx, icon, iconSize, iconFg)
-		if wide {
-			glyph = tabletIcon(cx, icon, iconSize, iconFg)
-		}
+		glyph := tabletIcon(cx, icon, iconSize, iconFg)
 		seg := row().ID("mode-"+id).Name(label).Selected(selected).
 			Grow().W(el.Dp(0)).MinH(el.Dp(segH)).Px(10).Rounded(innerRadius).Justify(el.Center).Gap(6).
 			OnClick(fn).
@@ -233,40 +223,6 @@ func (a *client) modeSwitcher(cx *el.Context, wide bool) el.Element {
 	})
 }
 
-// phoneTopChrome renders Plan A's two-row mobile top header:
-// Row 1: paired computer switcher + Usage / Theme / Refresh buttons.
-// Row 2: full-width 「工作台 | 自主团队」 segmented mode switcher.
-func (a *client) phoneTopChrome(cx *el.Context, dot color.NRGBA, spinning bool, onRefresh func()) el.Element {
-	chev := "chevron-down"
-	textClr, chevClr := ui.ink, ui.muted
-	if a.hostMenuOpen {
-		chev = "chevron-up"
-		textClr, chevClr = ui.accentInk, ui.accentInk
-	}
-	switcher := row().Gap(6).MinH(el.Dp(38)).Px(12).Grow().W(el.Dp(0)).Rounded(19).
-		Name("切换电脑").
-		OnClick(a.toggleHostMenu).
-		Child(
-			el.Div().W(el.Dp(7)).H(el.Dp(7)).NoShrink().Rounded(4).Bg(dot),
-			el.Text(cmp.Or(a.device.Name, "电脑连接")).Grow().W(el.Dp(0)).TextSize(subSize).Medium().MaxLines(1).TextColor(textClr),
-			assets.Lucide(cx, chev, 14, chevClr),
-		)
-	if a.hostMenuOpen {
-		accentGlass(switcher)
-	} else {
-		conversationGlass(switcher)
-	}
-
-	utilityRow := row().Gap(7).Px(16).Pt(10).Pb(6).NoShrink().Bg(ui.canvas).Child(
-		switcher,
-		subtleIconButton(cx, "chart-no-axes-column", "用量", a.openUsage),
-		subtleIconButton(cx, "sun-moon", "切换深浅外观", a.toggleTheme),
-		spinningIconButton(cx, "refresh-cw", "刷新", spinning, onRefresh),
-	)
-	modeRow := el.Div().Px(16).Pb(8).NoShrink().Bg(ui.canvas).Child(a.modeSwitcher(cx, false))
-	return el.Div().NoShrink().Bg(ui.canvas).Child(utilityRow, modeRow)
-}
-
 func (a *client) teamSidebarLayer(cx *el.Context, parent *el.DivEl) {
 	side := sidebarWidth(a.usableWidth(cx))
 	panel := el.Div().ID("team-sidebar-page").Absolute().Left(0).Top(0).Bottom(0).W(el.Dp(side)).Bg(ui.subtle)
@@ -280,7 +236,7 @@ func (a *client) usableWidth(cx *el.Context) float32 {
 }
 
 func (a *client) renderTeamSidebar(cx *el.Context, root *el.DivEl) {
-	root.Child(el.Div().Px(12).Pt(10).Pb(4).NoShrink().Bg(ui.subtle).Child(a.modeSwitcher(cx, true)))
+	root.Child(el.Div().Px(12).Pt(10).Pb(4).NoShrink().Bg(ui.subtle).Child(a.tabletModeSwitcher(cx)))
 
 	statusDot := ui.success
 	statusText := "调度中"
@@ -428,26 +384,64 @@ func (a *client) sharedTabletSidebarFooter(cx *el.Context) el.Element {
 }
 
 func (a *client) renderTeamPhone(cx *el.Context, stage *el.DivEl) {
-	view := cmp.Or(a.team.view, "channel")
-	isDetail := view == "job" || view == "session" || view == "topic"
-
 	container := el.Div().ID("team-phone-page").Absolute().Left(0).Right(0).Top(0).Bottom(0).Bg(ui.canvas)
-	if isDetail {
-		a.renderTeamDetail(cx, container, false)
-		stage.Child(container)
-		return
-	}
-
-	dot := ui.success
-	if a.team.snapshot.State.Paused {
-		dot = ui.muted
-	} else if a.team.err != "" || a.team.unsupported {
-		dot = ui.warning
-	}
-	container.Child(a.phoneTopChrome(cx, dot, a.team.syncing, func() { a.refreshTeam(true) }))
-	container.Child(a.renderTeamPhoneTabs(cx, view), rule())
 	a.renderTeamDetail(cx, container, false)
 	stage.Child(container)
+}
+
+type teamPhoneKeyboard struct {
+	width, height float32
+	resized       bool
+	hideTabs      bool
+}
+
+// Android can dismiss its keyboard without blurring the editor. Hide the tabs
+// on focus, then restore them when the viewport returns to its original size.
+// The chrome is built first; share its decision with the list and the dock.
+func (a *client) hidePhoneTabs(cx *el.Context, tab phoneTab) bool {
+	if tab != phoneTeam {
+		return false
+	}
+	editing := cx.Focused("team-chat-input")
+	if !editing && len(a.team.decisionDrafts) > 0 && (cx.FocusWithin("team-pending-list") || cx.FocusWithin("team-channel-feed")) {
+		for id := range a.team.decisionDrafts {
+			if cx.Focused("decision-draft-" + id) {
+				editing = true
+				break
+			}
+		}
+	}
+	w, h := a.usableSize(cx)
+	kb := &a.team.phoneKeyboard
+	if !editing || kb.width != w {
+		*kb = teamPhoneKeyboard{width: w, height: h}
+	}
+	if h < kb.height {
+		kb.resized = true
+	}
+	kb.hideTabs = editing && (!kb.resized || h < kb.height)
+	return kb.hideTabs
+}
+
+func (a *client) teamPhoneChrome(cx *el.Context, view string) (el.Element, float32) {
+	id := "team-" + view + "-list"
+	height := float32(phoneHeaderHeight + phoneTeamTabsHeight)
+	extra := []el.Element{a.renderTeamPhoneTabs(cx, view)}
+	if a.team.err != "" && !a.team.unsupported {
+		_, h := cx.LastSize("team-phone-error")
+		height += max(60, h)
+		extra = append(extra, el.Div().ID("team-phone-error").Px(16).Pb(6).NoShrink().Child(
+			a.errorBannerText(cx, a.team.err, func() { a.team.err = "" }),
+		))
+	}
+	if view == "channel" {
+		id = "team-channel-feed"
+		if count := a.teamPendingCount(); count > 0 && !a.team.unsupported {
+			height += 48
+			extra = append(extra, el.Div().Px(16).H(el.Dp(48)).NoShrink().Child(a.teamPendingBanner(cx, false, count)))
+		}
+	}
+	return a.phoneChrome(cx, phoneTeam, id, height, extra...), height
 }
 
 func (a *client) renderTeamPhoneTabs(cx *el.Context, active string) el.Element {
@@ -488,7 +482,7 @@ func (a *client) renderTeamPhoneTabs(cx *el.Context, active string) el.Element {
 		Name("团队操作").OnClick(func() { a.team.picker = teamPickerActions }).
 		Child(assets.Lucide(cx, "ellipsis", 17, ui.ink))
 
-	return row().Gap(6).Px(16).Pb(8).NoShrink().Bg(ui.canvas).Child(
+	return row().Gap(6).Px(12).H(el.Dp(phoneTeamTabsHeight)).NoShrink().Bg(ui.canvas).Child(
 		tab("channel", "主会话", 0),
 		tab("pending", "待决定", pending),
 		tab("briefing", "简报", briefing),
@@ -691,9 +685,14 @@ func (a *client) renderTeamDetail(cx *el.Context, root *el.DivEl, wide bool) {
 	floating := header != nil
 	topInset := a.teamDetailTopInset(view, wide)
 
+	var phoneBar el.Element
 	bodyArea := root
 	if floating {
 		bodyArea = el.Div().Grow().H(el.Dp(0))
+	} else {
+		var height float32
+		phoneBar, height = a.teamPhoneChrome(cx, view)
+		topInset += height
 	}
 
 	if a.team.unsupported {
@@ -701,18 +700,10 @@ func (a *client) renderTeamDetail(cx *el.Context, root *el.DivEl, wide bool) {
 		if floating {
 			bodyArea.Child(header.Absolute().Top(0).Left(0).Right(0))
 			root.Child(bodyArea)
+		} else {
+			root.Child(phoneBar)
 		}
 		return
-	}
-
-	if !floating {
-		errSlot := el.Div().NoShrink().Hidden(a.team.err == "")
-		if a.team.err != "" {
-			errSlot.Px(16).Pb(6).Child(
-				a.errorBannerText(cx, a.team.err, func() { a.team.err = "" }),
-			)
-		}
-		root.Child(errSlot)
 	}
 
 	var dock el.Element
@@ -750,9 +741,15 @@ func (a *client) renderTeamDetail(cx *el.Context, root *el.DivEl, wide bool) {
 		// captures and refracts the scrollable content underneath it.
 		bodyArea.Child(header.Absolute().Top(0).Left(0).Right(0))
 		root.Child(bodyArea)
+	} else {
+		// Paint the editor above the floating toolbar on short IME viewports.
+		root.Child(phoneBar)
 	}
 	if dock != nil {
 		root.Child(dock)
+		if !wide && view == "channel" && !a.team.phoneKeyboard.hideTabs {
+			root.Child(el.Div().H(el.Dp(phoneTabInset)).NoShrink())
+		}
 	}
 }
 
@@ -820,6 +817,22 @@ func (a *client) renderTeamUnsupported(cx *el.Context, root *el.DivEl, wide bool
 	))
 }
 
+func (a *client) teamPendingBanner(cx *el.Context, wide bool, pending int) el.Element {
+	shieldIcon := assets.Lucide(cx, "shield-alert", 16, ui.warning)
+	chevIcon := assets.Lucide(cx, "chevron-right", 15, ui.warning)
+	if wide {
+		shieldIcon = tabletIcon(cx, "shield-alert", 17, ui.warning)
+		chevIcon = tabletIcon(cx, "chevron-right", 15, ui.warning)
+	}
+	return warningGlass(row().Name("去处理待决定").Gap(8).Px(14).Py(10).Rounded(18)).
+		OnClick(func() { a.openTeamView("pending") }).
+		Child(
+			shieldIcon,
+			el.Text(fmt.Sprintf("有 %d 项待你决定（审批 / 决策）", pending)).TextSize(subSize).Medium().TextColor(ui.warning).Grow().W(el.Dp(0)),
+			chevIcon,
+		)
+}
+
 func (a *client) renderTeamChannel(cx *el.Context, root *el.DivEl, wide bool, topInset float32) el.Element {
 	padX := float32(16)
 	if wide {
@@ -827,35 +840,22 @@ func (a *client) renderTeamChannel(cx *el.Context, root *el.DivEl, wide bool, to
 	}
 
 	pending := a.teamPendingCount()
-	buildPendingBanner := func() el.Element {
-		shieldIcon := assets.Lucide(cx, "shield-alert", 16, ui.warning)
-		chevIcon := assets.Lucide(cx, "chevron-right", 15, ui.warning)
-		if wide {
-			shieldIcon = tabletIcon(cx, "shield-alert", 17, ui.warning)
-			chevIcon = tabletIcon(cx, "chevron-right", 15, ui.warning)
-		}
-		return warningGlass(row().Name("去处理待决定").Gap(8).Px(14).Py(10).Rounded(18)).
-			OnClick(func() { a.openTeamView("pending") }).
-			Child(
-				shieldIcon,
-				el.Text(fmt.Sprintf("有 %d 项待你决定（审批 / 决策）", pending)).TextSize(subSize).Medium().TextColor(ui.warning).Grow().W(el.Dp(0)),
-				chevIcon,
-			)
-	}
-
-	if !wide {
-		pendingSlot := el.Div().NoShrink().Hidden(pending == 0)
-		if pending > 0 {
-			pendingSlot.Px(padX).Pb(8).Child(buildPendingBanner())
-		}
-		root.Child(pendingSlot)
-	}
-
 	listTop := topInset
 	if wide && pending > 0 {
 		listTop += 50
 	}
 	list := el.Div().ID("team-channel-feed").Grow().H(el.Dp(0)).ScrollY().StickToBottom().ScrollToEndOn(a.team.scrollVersion).Px(padX).Pt(listTop).Pb(10).Gap(14)
+	var overlap float32
+	if !wide {
+		a.phoneNav.restore(cx, list, "team-channel-feed")
+		if !a.team.phoneKeyboard.hideTabs {
+			// Let the feed pass behind the glass while keeping the last
+			// message above both controls at the end of the scroll range.
+			_, dockHeight := cx.LastSize("team-chat-dock")
+			overlap = phoneTabInset + dockHeight
+			list.Mb(-overlap).Pb(10 + overlap)
+		}
+	}
 	feed := a.team.snapshot.State.Feed
 	showOptimisticOwner := a.team.chatting && strings.TrimSpace(a.team.pendingChatText) != "" &&
 		(len(feed) == 0 || feed[len(feed)-1].Kind != "owner" || strings.TrimSpace(feed[len(feed)-1].Text) != strings.TrimSpace(a.team.pendingChatText))
@@ -917,12 +917,18 @@ func (a *client) renderTeamChannel(cx *el.Context, root *el.DivEl, wide bool, to
 		))
 	}
 	root.Child(list)
+	if overlap > 0 {
+		from, to := ui.canvas, ui.canvas
+		from.A, to.A = 0, 232
+		root.Child(el.Div().Absolute().Bottom(0).Left(0).Right(0).H(el.Dp(overlap + 32)).
+			BgGradient(theme.Gradient{Angle: 90, From: from, To: to}))
+	}
 	if wide && pending > 0 {
 		pendingTop := topInset
 		if a.team.err != "" {
 			pendingTop += 52
 		}
-		root.Child(el.Div().Absolute().Top(pendingTop).Left(padX).Right(padX).Child(buildPendingBanner()))
+		root.Child(el.Div().Absolute().Top(pendingTop).Left(padX).Right(padX).Child(a.teamPendingBanner(cx, true, pending)))
 	}
 	return a.renderTeamChatDock(cx, wide, padX)
 }
@@ -1032,7 +1038,7 @@ func (a *client) renderTeamChatDock(cx *el.Context, wide bool, padX float32) el.
 	}
 	sandbox := cmp.Or(a.team.chatSandbox, "workspace-write")
 	hint := wsLabel + " · " + runSandboxLabel(sandbox)
-	return a.renderReplyDock(cx, replyDockConfig{
+	dock := a.renderReplyDock(cx, replyDockConfig{
 		id:          "team-chat-input",
 		key:         "team-chat",
 		editorLabel: "团队指令",
@@ -1057,14 +1063,33 @@ func (a *client) renderTeamChatDock(cx *el.Context, wide bool, padX float32) el.
 		onSend:    a.sendTeamChat,
 		sendLabel: "发送团队消息",
 	})
+	if !wide {
+		dock.ID("team-chat-dock")
+		if a.team.phoneKeyboard.hideTabs {
+			dock.Pb(8)
+		} else {
+			dock.Bg(transparent()).Decorate(a.phoneNav.blockThrough)
+		}
+	}
+	return dock
+}
+
+// The channel has a separate composer. The other team tabs scroll behind
+// the bottom bar and need space to reveal their final action.
+func (a *client) teamTabList(cx *el.Context, id string, wide bool, topInset, gap float32) *el.DivEl {
+	list := el.Div().ID(id).Grow().H(el.Dp(0)).ScrollY().Pt(topInset).Gap(gap)
+	if wide {
+		return list.Px(a.detailInsetX(cx, conversationReadingMaxW, 20)).Pb(14)
+	}
+	a.phoneNav.restore(cx, list, id)
+	if a.team.phoneKeyboard.hideTabs {
+		return list.Px(16).Pb(16)
+	}
+	return list.Px(16).Pb(phoneTabInset + 16)
 }
 
 func (a *client) renderTeamPending(cx *el.Context, root *el.DivEl, wide bool, topInset float32) {
-	padX := float32(16)
-	if wide {
-		padX = a.detailInsetX(cx, conversationReadingMaxW, 20)
-	}
-	list := el.Div().ID("team-pending-list").Grow().H(el.Dp(0)).ScrollY().Px(padX).Pt(topInset).Pb(14).Gap(12)
+	list := a.teamTabList(cx, "team-pending-list", wide, topInset, 12)
 
 	count := 0
 	for _, p := range a.team.snapshot.LivePermissions {
@@ -1262,11 +1287,7 @@ func (a *client) renderTeamProposalCard(cx *el.Context, j domain.Job) el.Element
 }
 
 func (a *client) renderTeamBriefing(cx *el.Context, root *el.DivEl, wide bool, topInset float32) {
-	padX := float32(16)
-	if wide {
-		padX = a.detailInsetX(cx, conversationReadingMaxW, 20)
-	}
-	list := el.Div().ID("team-briefing-list").Grow().H(el.Dp(0)).ScrollY().Px(padX).Pt(topInset).Pb(14).Gap(12)
+	list := a.teamTabList(cx, "team-briefing-list", wide, topInset, 12)
 
 	var items []domain.FeedItem
 	for i := len(a.team.snapshot.State.Feed) - 1; i >= 0; i-- {
@@ -1362,11 +1383,7 @@ func (a *client) renderTeamBriefing(cx *el.Context, root *el.DivEl, wide bool, t
 }
 
 func (a *client) renderTeamActivity(cx *el.Context, root *el.DivEl, wide bool, topInset float32) {
-	padX := float32(16)
-	if wide {
-		padX = a.detailInsetX(cx, conversationReadingMaxW, 20)
-	}
-	list := el.Div().ID("team-activity-list").Grow().H(el.Dp(0)).ScrollY().Px(padX).Pt(topInset).Pb(14).Gap(14)
+	list := a.teamTabList(cx, "team-activity-list", wide, topInset, 14)
 
 	paused := a.team.snapshot.State.Paused
 	pauseLabel := "暂停调度"

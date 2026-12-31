@@ -269,7 +269,6 @@ type Service struct {
 	hostWorker        *hostWorkerController
 	hostWorkerOnce    sync.Once
 	accountUsageCache *accountUsageCache
-	accountUsageSync  sync.Mutex
 	accountUsageWG    sync.WaitGroup
 }
 
@@ -433,30 +432,28 @@ func (a *Service) getAccountUsage(ctx context.Context, runtime string, force boo
 		return cached, nil
 	}
 
-	// Provider reads and cache writes are serialized. A second page load that
-	// arrived while the first was syncing rechecks freshness after the lock and
-	// returns the newly written snapshot instead of spawning another CLI.
-	a.accountUsageSync.Lock()
-	defer a.accountUsageSync.Unlock()
-	if !force {
-		if current, _, currentFresh := a.accountUsageCache.get(runtimeID, accountUsageSyncInterval); currentFresh {
-			return current, nil
+	item, err := a.accountUsageCache.read(ctx, runtimeID, func() (agentrun.AccountUsage, error) {
+		if !force {
+			if current, _, currentFresh := a.accountUsageCache.get(runtimeID, accountUsageSyncInterval); currentFresh {
+				return current, nil
+			}
 		}
-	}
-	home, _ := os.UserHomeDir()
-	readCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	usage, err := a.runtimes.ReadAccountUsage(readCtx, runtimeID, home, allowedEnvironment(runtimeSettings.EnvironmentAllowlist))
-	if err != nil {
-		if !force && cachedOK {
-			return cached, nil
+		home, _ := os.UserHomeDir()
+		readCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		usage, err := a.runtimes.ReadAccountUsage(readCtx, runtimeID, home, allowedEnvironment(runtimeSettings.EnvironmentAllowlist))
+		if err != nil {
+			return agentrun.AccountUsage{}, coded("runtime_usage_failed", err.Error())
 		}
-		return agentrun.AccountUsage{}, coded("runtime_usage_failed", err.Error())
+		if err := a.accountUsageCache.put(runtimeID, usage); err != nil {
+			return agentrun.AccountUsage{}, coded("runtime_usage_cache_failed", err.Error())
+		}
+		return usage, nil
+	})
+	if err != nil && !force && cachedOK {
+		return cached, nil
 	}
-	if err := a.accountUsageCache.put(runtimeID, usage); err != nil {
-		return agentrun.AccountUsage{}, coded("runtime_usage_cache_failed", err.Error())
-	}
-	return usage, nil
+	return item, err
 }
 
 // CheckRuntime answers "is this runtime available right now", so unlike

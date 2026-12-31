@@ -1,15 +1,13 @@
 package mobile
 
 import (
-	"image"
 	"testing"
 	"time"
 
-	"github.com/dyike/keel/gio/io/input"
-	"github.com/dyike/keel/gio/layout"
-	"github.com/dyike/keel/gio/op"
-	"github.com/dyike/keel/gio/unit"
 	"github.com/dyike/keel/ui/el"
+	"github.com/dyike/keel/ui/window"
+	"github.com/dyike/keel/ui/window/windowtest"
+	"github.com/openmodu/onecatch/internal/domain/harnesses"
 	"github.com/openmodu/onecatch/internal/service/worker"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
@@ -105,36 +103,56 @@ func TestUsagePageRendersQuotaTrendAndEmptyStates(t *testing.T) {
 					{StartDate: now.Format("2006-01-02"), Tokens: 1_100_000, Breakdown: &agentrun.AccountTokenBreakdown{Input: 700_000, Output: 250_000, CacheRead: 150_000}},
 				},
 			},
+			{
+				Runtime:   "claude",
+				Scope:     agentrun.AccountUsageScopeDevice,
+				FetchedAt: now,
+				DailyUsage: []agentrun.AccountDailyUsage{
+					{StartDate: now.Format("2006-01-02"), Tokens: 120_000},
+				},
+			},
 		},
 	}
 
-	root := el.Root(a)
-	var router input.Router
-	var ops op.Ops
-	renderFrame := func() {
-		ops.Reset()
-		gtx := layout.Context{
-			Ops:         &ops,
-			Source:      router.Source(),
-			Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
-			Constraints: layout.Exact(image.Pt(390, 1400)),
-		}
-		root.Layout(gtx)
-		router.Frame(gtx.Ops)
+	w := windowtest.New(t, window.Options{Width: 390, Height: 1800, Content: el.Root(a)})
+	for _, width := range []int{390, 1200} {
+		w.Resize(width, 1800)
+		w.Want("强制刷新全部用量")
+		w.Want("5 小时限额")
+		w.Want("后重置")
+		w.Want("近 30 天")
+		w.WantNot("更新于")
+		w.WantNot("Codex App Server")
+		w.WantNot("本机统计")
+		w.WantNot("账户")
 	}
 
-	renderFrame()
-	if _, ok := findSemanticTextboxCenter(&router, "近 30 天"); !ok {
-		t.Fatal("expected 30-day range toggle on usage page")
-	}
-	if _, ok := findSemanticTextboxCenter(&router, "刷新用量"); !ok {
-		t.Fatal("expected refresh button on usage page")
-	}
+	w.Click("筛选 Claude")
+	w.Want("强制刷新全部用量")
+	w.Want("今日 Token")
+	w.WantNot("5 小时限额")
 
-	// Empty state renders cleanly without panicking.
+	a.usageErr = "获取用量失败"
+	w.Want("获取用量失败")
+	w.Want("今日 Token")
+	w.Want("强制刷新全部用量")
+	w.WantNot("重试加载用量")
+
+	a.usageErr = ""
 	a.usageItems = nil
-	renderFrame()
-	if _, ok := findSemanticTextboxCenter(&router, "重新查询"); !ok {
-		t.Fatal("expected retry action in empty usage state")
+	w.Want("暂无用量数据")
+	w.Want("强制刷新全部用量")
+	w.WantNot("重新查询")
+}
+
+func TestUsageRefreshRemainsReachableWithAllProviders(t *testing.T) {
+	a := &client{page: usage, device: worker.Info{ID: "mac", Name: "MacBook Pro"}}
+	for _, id := range harnesses.IDs() {
+		a.usageItems = append(a.usageItems, agentrun.AccountUsage{Runtime: agentrun.Runtime(id)})
+	}
+	w := windowtest.New(t, window.Options{Width: 680, Height: 820, Content: el.Root(a)})
+	button := w.Find("强制刷新全部用量")
+	if button.Width < 44 || button.X+button.Width > 680 {
+		t.Fatalf("refresh button clipped by filters: %+v", button)
 	}
 }

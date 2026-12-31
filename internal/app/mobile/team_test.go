@@ -77,12 +77,12 @@ func teamTestClient(t *testing.T) *client {
 	return a
 }
 
-func TestPhonePlanAModeSwitcherAndTeamViews(t *testing.T) {
+func TestPhoneBottomTabsAndTeamViews(t *testing.T) {
 	a := teamTestClient(t)
 	a.draft = "工作台草稿保留"
 	w := windowtest.New(t, window.Options{Width: 390, Height: 820, Content: el.Root(a)})
 
-	// Default landing is Workbench with Plan A top chrome (device switcher + 「工作台 | 自主团队」).
+	// The workbench opens with the device switcher above the list and navigation below it.
 	w.Want("工作台")
 	w.Want("自主团队")
 	w.Want("工作台会话 A")
@@ -114,6 +114,9 @@ func TestPhonePlanAModeSwitcherAndTeamViews(t *testing.T) {
 	// Type a team chat draft, then switch back to Workbench and verify draft isolation.
 	w.Click("团队指令")
 	w.Type("帮我巡检一下 PR")
+	w.Resize(390, 440)
+	w.WantNot("工作台")
+	w.Resize(390, 820)
 	w.Click("工作台")
 	if a.inTeamMode() {
 		t.Fatal("expected workbench mode after tapping 工作台")

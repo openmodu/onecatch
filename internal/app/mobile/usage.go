@@ -202,23 +202,6 @@ func formatResetCountdown(resetsAt int64, usedPercent int, now time.Time) string
 	return fmt.Sprintf("%d 天 %d 小时后重置 · %s", days, remHours, clockStr)
 }
 
-func usageScopeLabel(u agentrun.AccountUsage) string {
-	scope := u.DailyUsageScope
-	if scope == "" {
-		scope = u.Scope
-	}
-	switch scope {
-	case agentrun.AccountUsageScopeAccount:
-		return "账户"
-	case agentrun.AccountUsageScopeDevice:
-		return "本机"
-	case agentrun.AccountUsageScopeMixed:
-		return "账户与本机"
-	default:
-		return ""
-	}
-}
-
 func usageHeatLevel(tokens int64, sorted []int64) int {
 	if tokens <= 0 || len(sorted) == 0 {
 		return 0
@@ -256,6 +239,10 @@ func quotaBarTone(percent int) (barClr, labelClr color.NRGBA) {
 		return ui.accent, ui.accentInk
 	}
 }
+
+const usageRefreshLabel = "强制刷新全部用量"
+
+func (a *client) refreshUsage() { a.loadUsage(true) }
 
 func (a *client) renderUsage(cx *el.Context, root *el.DivEl) {
 	now := time.Now()
@@ -314,13 +301,14 @@ func (a *client) renderUsage(cx *el.Context, root *el.DivEl) {
 		return filterRow
 	}
 
-	inlineHeaderFilter := wide && len(a.usageItems) > 1 && dw >= 620
+	// Keep the refresh button reachable when the provider list needs to scroll.
+	inlineHeaderFilter := wide && dw >= 620 && len(a.usageItems) > 1 && len(a.usageItems) <= 3
 	if wide {
 		right := row().Gap(8).NoShrink()
 		if inlineHeaderFilter {
 			right.Child(buildFilterStrip())
 		}
-		right.Child(toolbarSpinButton(cx, "refresh-cw", "刷新用量", a.usageLoading, func() { a.loadUsage(true) }))
+		right.Child(toolbarSpinButton(cx, "refresh-cw", usageRefreshLabel, a.usageLoading, a.refreshUsage))
 		root.Child(tabletDetailHeader(
 			a.sidebarToggleButton(cx),
 			el.Div().Grow().W(el.Dp(0)).Gap(1).Child(
@@ -329,21 +317,16 @@ func (a *client) renderUsage(cx *el.Context, root *el.DivEl) {
 			),
 			right,
 		))
-	} else {
-		topBar := row().Gap(10).Px(16).Pt(10).Pb(8).NoShrink().Bg(ui.canvas).Child(
-			subtleIconButton(cx, "chevron-left", "返回", func() { a.finishBack() }),
-			el.Div().Grow().W(el.Dp(0)).Gap(1).Child(
-				el.Text("用量").TextSize(navTitleSize+1).Bold().TextColor(ui.ink).MaxLines(1),
-				el.Text(a.device.Name).TextSize(microSize).TextColor(ui.muted).MaxLines(1),
-			),
-			spinningIconButton(cx, "refresh-cw", "刷新用量", a.usageLoading, func() { a.loadUsage(true) }),
-		)
-		root.Child(topBar)
 	}
 
-	panel := body("usage-" + a.device.ID).Pt(4).Pb(36).Gap(14)
+	listID := "usage-" + a.device.ID
+	panel := body(listID).Pt(phoneHeaderHeight + 12).Pb(36).Gap(14)
 	if wide {
 		panel.Px(a.detailInsetX(cx, usageReadingMaxW, 24)).Pt(20).Pb(36).Gap(18)
+	} else {
+		a.phoneNav.restore(cx, panel, listID)
+		panel.Pb(phoneTabInset + 16)
+		defer root.Child(a.phoneChrome(cx, phoneUsage, listID, phoneHeaderHeight))
 	}
 
 	if a.usageErr != "" {
@@ -351,69 +334,35 @@ func (a *client) renderUsage(cx *el.Context, root *el.DivEl) {
 			row().Gap(10).Px(14).Py(11).Rounded(13).Bg(ui.dangerSoft).Border(1, ui.dangerBorder).NoShrink().Child(
 				assets.Lucide(cx, "triangle-alert", 16, ui.danger),
 				el.Text(a.usageErr).Grow().TextSize(captionSize).TextColor(ui.danger).LineHeight(1.35),
-				row().Px(10).Py(5).Rounded(9).Bg(ui.surface).Border(1, ui.dangerBorder).Name("重试加载用量").
-					Active(func(s *el.Style) { s.Bg(ui.subtle) }).
-					OnClick(func() { a.loadUsage(true) }).
-					Child(el.Text("重试").TextSize(microSize).Bold().TextColor(ui.danger)),
 			),
 		)
 	}
 
-	// First-load calm loading state.
 	if len(a.usageItems) == 0 && a.usageLoading {
 		panel.Child(
-			el.Div().Mt(28).P(28).Rounded(16).Bg(ui.surface).Border(1, ui.seam).Items(el.Center).Gap(12).Child(
-				spinningIconButton(cx, "loader-circle", "加载中", true, nil),
-				el.Text("正在读取电脑端用量…").Bold().TextSize(taskTitleSize).TextColor(ui.ink),
-				el.Text("正在向 "+a.device.Name+" 查询各 Agent 限额与近期消耗").
-					TextSize(captionSize).TextColor(ui.muted).TextAlign(el.Center).LineHeight(1.45),
-			),
+			el.Div().Pt(40).Items(el.Center).Child(el.Text("正在读取用量…").TextSize(subSize).TextColor(ui.muted)),
 		)
 		root.Child(panel)
 		return
 	}
 
-	// Empty state when host returned no supported usage providers.
-	if len(a.usageItems) == 0 {
-		panel.Child(
-			el.Div().Mt(28).P(24).Rounded(16).Bg(ui.surface).Border(1, ui.seam).Items(el.Center).Gap(10).Child(
-				el.Div().W(el.Dp(48)).H(el.Dp(48)).Rounded(14).Bg(ui.accentSoft).Center().Child(
-					assets.Lucide(cx, "chart-no-axes-column", 22, ui.accentInk),
-				),
-				el.Text("暂无用量数据").Bold().TextSize(navTitleSize).TextColor(ui.ink),
-				el.Text("电脑端当前没有可查询用量的 Agent，请先在桌面端登录 Codex 或 Claude Code 后点击右上角刷新。").
-					TextSize(subSize).TextColor(ui.muted).TextAlign(el.Center).LineHeight(1.45),
-				el.Div().Pt(4).Child(softButton(cx, "refresh-cw", "重新查询", func() { a.loadUsage(true) })),
-			),
-		)
-		root.Child(panel)
-		return
-	}
-
-	// 1. Horizontal provider filter strip (only shown when > 1 provider and not already in tablet header).
 	if len(a.usageItems) > 1 && !inlineHeaderFilter {
 		panel.Child(
 			el.Div().ID("usage-filter-strip").ScrollX().Scrollbars(el.ScrollbarHidden).NoShrink().Child(buildFilterStrip()),
 		)
 	}
 
-	filtered := make([]agentrun.AccountUsage, 0, len(a.usageItems))
+	var quotaCards []el.Element
 	for _, item := range a.usageItems {
 		if a.usageFilter != "" && string(item.Runtime) != a.usageFilter {
 			continue
 		}
-		filtered = append(filtered, item)
-	}
-
-	// 2. Real-time Rate Limits & Quota Headroom (2-column grid on wide tablet panes).
-	var quotaCards []el.Element
-	for _, item := range filtered {
 		if len(item.RateLimits) > 0 || item.Warning != "" {
 			quotaCards = append(quotaCards, a.renderUsageQuotaCard(cx, item, now))
 		}
 	}
 	if len(quotaCards) > 0 {
-		quotaSection := el.Div().Gap(10).Child(sectionLabel("实时限额"))
+		quotaSection := el.Div().Gap(10).Child(sectionLabel("使用限额"))
 		if wide && dw >= 660 && len(quotaCards) > 1 {
 			for i := 0; i < len(quotaCards); i += 2 {
 				gridRow := el.Div().Row().Gap(14).Items(el.Stretch)
@@ -433,39 +382,23 @@ func (a *client) renderUsage(cx *el.Context, root *el.DivEl) {
 		panel.Child(quotaSection)
 	}
 
-	// 3. Unified Editorial Summary Ledger (no 4-box KPI grid, no nested cards).
 	summary := summarizeMobileUsage(a.usageItems, a.usageFilter, now)
 	if summary.Available[0] || summary.HasDaily {
 		panel.Child(a.renderUsageLedger(cx, summary, now))
+	} else if len(quotaCards) == 0 && a.usageErr == "" {
+		panel.Child(
+			el.Div().Mt(28).P(24).Rounded(16).Bg(ui.surface).Border(1, ui.seam).Items(el.Center).Gap(10).Child(
+				assets.Lucide(cx, "chart-no-axes-column", 22, ui.accentInk),
+				el.Text("暂无用量数据").Bold().TextSize(navTitleSize).TextColor(ui.ink),
+				el.Text("请确认电脑端已登录，再点右上角刷新。").
+					TextSize(subSize).TextColor(ui.muted).TextAlign(el.Center).LineHeight(1.45),
+			),
+		)
 	}
 
-	// 4. Interactive Daily Token Trend (14d / 30d toggle + tappable day breakdown).
 	if summary.HasDaily {
 		panel.Child(a.renderUsageTrendCard(cx, summary, now))
 		panel.Child(a.renderUsageHeatmapCard(cx, summary, now))
-	}
-
-	// 5. Providers without rate-limit buckets still show their source & freshness footer.
-	var sourceNotes []string
-	for _, item := range filtered {
-		if len(item.RateLimits) > 0 {
-			continue
-		}
-		parts := []string{agentName(string(item.Runtime))}
-		if sc := usageScopeLabel(item); sc != "" {
-			parts = append(parts, sc+"统计")
-		}
-		if !item.FetchedAt.IsZero() {
-			parts = append(parts, "更新于 "+item.FetchedAt.Local().Format("15:04"))
-		}
-		sourceNotes = append(sourceNotes, strings.Join(parts, " · "))
-	}
-	if len(sourceNotes) > 0 {
-		panel.Child(
-			el.Div().Px(4).Gap(3).Child(
-				el.Text(strings.Join(sourceNotes, "\n")).TextSize(microSize).TextColor(ui.faint).LineHeight(1.45),
-			),
-		)
 	}
 
 	root.Child(panel)
@@ -475,7 +408,6 @@ func (a *client) renderUsageQuotaCard(cx *el.Context, usage agentrun.AccountUsag
 	id := string(usage.Runtime)
 	cardEl := el.Div().Rounded(16).Bg(ui.surface).Border(1, ui.seam).P(15).Gap(12)
 
-	// Header row: runtime icon + name + plan badge + scope tag.
 	hdr := row().Gap(9).Child(
 		agentIconBadge(cx, id, 28, 16),
 		el.Text(agentName(id)).Bold().TextSize(taskTitleSize).TextColor(ui.ink),
@@ -493,10 +425,6 @@ func (a *client) renderUsageQuotaCard(cx *el.Context, usage agentrun.AccountUsag
 				el.Text(plan).TextSize(microSize).Medium().TextColor(ui.muted),
 			),
 		)
-	}
-	hdr.Child(el.Div().Grow())
-	if sc := usageScopeLabel(usage); sc != "" {
-		hdr.Child(el.Text(sc).TextSize(microSize).TextColor(ui.faint))
 	}
 	cardEl.Child(hdr)
 
@@ -583,14 +511,6 @@ func (a *client) renderUsageQuotaCard(cx *el.Context, usage agentrun.AccountUsag
 				el.Text(usage.Warning).Grow().TextSize(captionSize).TextColor(ui.warning).LineHeight(1.35),
 			),
 		)
-	}
-
-	if !usage.FetchedAt.IsZero() {
-		meta := "更新于 " + usage.FetchedAt.Local().Format("01/02 15:04")
-		if s := strings.TrimSpace(usage.Source); s != "" {
-			meta = s + " · " + meta
-		}
-		cardEl.Child(el.Text(meta).TextSize(microSize).TextColor(ui.faint).MaxLines(1))
 	}
 
 	return cardEl

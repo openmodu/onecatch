@@ -130,3 +130,96 @@ func TestAccountUsageReadCachesAndManualSyncBypassesCache(t *testing.T) {
 		t.Fatal("manual sync should surface the provider failure")
 	}
 }
+
+type gatedUsageRunner struct {
+	cachedUsageRunner
+	id      agentrun.Runtime
+	started chan agentrun.Runtime
+	release <-chan struct{}
+}
+
+func (r *gatedUsageRunner) Runtime() agentrun.Runtime { return r.id }
+func (r *gatedUsageRunner) ReadAccountUsage(ctx context.Context, cwd string, env []string) (agentrun.AccountUsage, error) {
+	r.started <- r.id
+	select {
+	case <-r.release:
+	case <-ctx.Done():
+		return agentrun.AccountUsage{}, ctx.Err()
+	}
+	item, err := r.cachedUsageRunner.ReadAccountUsage(ctx, cwd, env)
+	item.Runtime = r.id
+	return item, err
+}
+
+func TestPhoneUsageReturnsStaleBoardBeforeMissingAndExpiredReads(t *testing.T) {
+	app, _ := newLocalTestApp(t, completingEngine{})
+	started, release := make(chan agentrun.Runtime, 2), make(chan struct{})
+	defer close(release)
+	app.runtimes.mu.Lock()
+	app.runtimes.engine = agentrun.NewEngineWithRunners(
+		&gatedUsageRunner{id: "codex", started: started, release: release},
+		&gatedUsageRunner{id: "claude", started: started, release: release},
+	)
+	app.runtimes.mu.Unlock()
+	now := time.Now()
+	app.accountUsageCache.now = func() time.Time { return now.Add(-time.Hour) }
+	for _, id := range []agentrun.Runtime{"codex", "pi"} {
+		if err := app.accountUsageCache.put(id, agentrun.AccountUsage{Runtime: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app.accountUsageCache.now = time.Now
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	// The phone can render Codex even with two blocked reads. Pi is cached
+	// but is no longer installed, so it must not appear.
+	items, err := (&hostedRuns{app: app}).Usage(ctx, false)
+	if err != nil || len(items) != 1 || items[0].Runtime != "codex" {
+		t.Fatalf("cached usage = %+v, err=%v", items, err)
+	}
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("no background fill after stale cache hit")
+	}
+}
+
+func TestPhoneUsageRefreshReadsAllInParallelAndPersistsInCatalogOrder(t *testing.T) {
+	app, _ := newLocalTestApp(t, completingEngine{})
+	started, release := make(chan agentrun.Runtime, 4), make(chan struct{})
+	codex := &gatedUsageRunner{id: "codex", started: started, release: release}
+	claude := &gatedUsageRunner{id: "claude", started: started, release: release}
+	app.runtimes.mu.Lock()
+	app.runtimes.engine = agentrun.NewEngineWithRunners(claude, codex)
+	app.runtimes.mu.Unlock()
+	host := &hostedRuns{app: app}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := host.Usage(ctx, true)
+		done <- err
+	}()
+	for range 2 {
+		select {
+		case <-started:
+		case <-ctx.Done():
+			t.Fatal("one provider blocked another")
+		}
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	restart := &Service{accountUsageCache: newAccountUsageCache(app.DataRoot())}
+	items, pending := restart.CachedAccountUsage([]string{"codex", "claude"})
+	if len(items) != 2 || len(pending) != 0 {
+		t.Fatalf("parallel writes lost a provider: items=%+v pending=%v", items, pending)
+	}
+	claude.fail(errors.New("offline"))
+	items, err := host.Usage(ctx, true)
+	if err != nil || len(items) != 2 || items[0].Runtime != "codex" || items[1].Runtime != "claude" ||
+		items[0].DailyUsage[0].Tokens != 2 || items[1].DailyUsage[0].Tokens != 1 || items[1].Warning == "" {
+		t.Fatalf("partial refresh did not preserve the board: %+v %v", items, err)
+	}
+}
