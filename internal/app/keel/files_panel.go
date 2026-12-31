@@ -217,7 +217,7 @@ func (a *app) fileInspector(cx *el.Context) el.Element {
 		b.Editor.SoftWrap(!s.NoWrap)
 		palette := theme.Current()
 		palette.CodeBg = theme.Surface
-		editor.Child(cx.Themed(palette, el.ViewFunc(func(cx *el.Context) el.Element { return b.Editor.Render(cx) })).Grow().H(el.Dp(0)))
+		editor.Child(cx.Themed(palette, el.ViewFunc(func(cx *el.Context) el.Element { return renderCodeEditor(cx, b.Editor) })).Grow().H(el.Dp(0)))
 	} else {
 		editor.Child(el.Div().Grow().WFull().Items(el.Center).Justify(el.Center).Gap(8).Child(uiassets.Lucide(cx, "folder", 24, theme.Muted), el.Text("打开的文件会显示在这里").TextSize(12), el.Text("从文件树中选择文件").TextSize(11).TextColor(theme.Muted)))
 	}
@@ -232,7 +232,7 @@ func (a *app) fileInspector(cx *el.Context) el.Element {
 			cx.Focus("files-filter")
 			s.SearchFocus = false
 		}
-		filter := field("files-filter", "筛选文件，? 搜索内容", &s.Query).H(el.Dp(30)).WFull().TextSize(11).Bg(theme.Surface).FocusStyle(neutralFocus).OnChange(func(string) { a.searchFiles(id); cx.ScrollTo("files-results", 0) })
+		filter := field(cx, "files-filter", "筛选文件，? 搜索内容", &s.Query).H(el.Dp(30)).WFull().TextSize(11).Bg(theme.Surface).FocusStyle(neutralFocus).OnChange(func(string) { a.searchFiles(id); cx.ScrollTo("files-results", 0) })
 		filter.CaptureKeys("↓", "↑", "⏎", "⎋").OnKey(func(e el.KeyEvent) bool {
 			if e.State != el.KeyPress {
 				return false

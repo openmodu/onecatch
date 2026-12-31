@@ -13,6 +13,7 @@ import (
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/theme"
 	accessui "github.com/openmodu/onecatch/internal/app/access"
+	"github.com/openmodu/onecatch/internal/app/inputnav"
 	"github.com/openmodu/onecatch/internal/app/keel/assets"
 	domain "github.com/openmodu/onecatch/internal/domain/team"
 	"github.com/openmodu/onecatch/internal/service/worker"
@@ -1214,7 +1215,7 @@ func (a *client) renderTeamDecisionCard(cx *el.Context, d domain.Decision) el.El
 
 	draftPtr := a.teamDraftPtr(&a.team.decisionDrafts, d.ID)
 	inputID := "decision-draft-" + d.ID
-	inp := a.attachPasteReader(el.TextArea().ID(inputID).Name("自定义回复 "+d.ID).Bind(draftPtr).
+	inp := a.attachPasteReader(inputnav.TextArea(cx, inputID).Name("自定义回复 "+d.ID).Bind(draftPtr).
 		Placeholder("输入自定义答复…").ReadOnly(a.team.busy).AutoGrow(1, 3).
 		WFull().MinH(el.Dp(36)).Px(10).Py(8).TextSize(subSize).TextColor(ui.ink).
 		Bg(transparent()).Border(0, transparent()).

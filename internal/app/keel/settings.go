@@ -13,6 +13,7 @@ import (
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/theme"
+	"github.com/openmodu/onecatch/internal/app/inputnav"
 	domainsettings "github.com/openmodu/onecatch/internal/domain/settings"
 )
 
@@ -159,6 +160,7 @@ func (p *settingsPage) Render(cx *el.Context) el.Element {
 	p.ensureSettingsView()
 	w, _ := cx.ViewportSize()
 	panelWidth := min(float32(1120), max(float32(0), w-64))
+	inputnav.Bind(cx, fmt.Sprintf("kit-settings-%p/search", p.view))
 	p.view.AvailableWidth(panelWidth)
 	p.syncSettingsSection()
 	palette := theme.Current()
@@ -240,12 +242,12 @@ var settingsSections = []struct {
 	{"updates", "软件更新", "版本、更新说明与安装", "OneCatch", kit.IconInfo},
 }
 
-func (p *settingsPage) text(id, hint, initial string) el.Element {
+func (p *settingsPage) text(cx *el.Context, id, hint, initial string) el.Element {
 	if p.fields[id] == nil {
 		value := initial
 		p.fields[id] = &value
 	}
-	return field("settings/"+id, hint, p.fields[id]).WFull().MinH(el.Dp(36))
+	return field(cx, "settings/"+id, hint, p.fields[id]).WFull().MinH(el.Dp(36))
 }
 func (p *settingsPage) choice(cx *el.Context, id, value string, values []string) el.Element {
 	s := p.selects[id]

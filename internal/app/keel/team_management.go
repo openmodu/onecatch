@@ -11,6 +11,7 @@ import (
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/theme"
+	"github.com/openmodu/onecatch/internal/app/inputnav"
 	uiassets "github.com/openmodu/onecatch/internal/app/keel/assets"
 	domain "github.com/openmodu/onecatch/internal/domain/team"
 	teamuc "github.com/openmodu/onecatch/internal/usecase/team"
@@ -84,7 +85,7 @@ func (a *app) teamSettingsMembersContent(cx *el.Context) el.Element {
 	if m.memberOpen {
 		editor = el.Div().P(14).Rounded(10).Bg(theme.Subtle).Border(1, seamColor).Gap(10).Child(
 			el.Text("编辑团队成员").TextSize(14).Medium(),
-			field("team-member-name", "成员名称", &m.member.Name).WFull().H(el.Dp(34)).Bg(theme.Surface).Border(1, seamColor),
+			field(cx, "team-member-name", "成员名称", &m.member.Name).WFull().H(el.Dp(34)).Bg(theme.Surface).Border(1, seamColor),
 			el.Div().Grid(2).Gap(10).Items(el.Stretch).Child(
 				el.Div().Gap(4).Items(el.Stretch).Child(
 					el.Text("Harness").TextSize(12).TextColor(theme.Muted),
@@ -92,10 +93,10 @@ func (a *app) teamSettingsMembersContent(cx *el.Context) el.Element {
 				),
 				el.Div().Gap(4).Items(el.Stretch).Child(
 					el.Text("模型（留空使用默认）").TextSize(12).TextColor(theme.Muted),
-					field("team-member-model", "例如 gpt-5.4 / claude-sonnet-4", &m.member.Model).WFull().H(el.Dp(34)).Bg(theme.Surface).Border(1, seamColor),
+					field(cx, "team-member-model", "例如 gpt-5.4 / claude-sonnet-4", &m.member.Model).WFull().H(el.Dp(34)).Bg(theme.Surface).Border(1, seamColor),
 				),
 			),
-			textArea("team-member-profile", "成员职责", &m.member.Profile, 3, 6).WFull(),
+			textArea(cx, "team-member-profile", "成员职责", &m.member.Profile, 3, 6).WFull(),
 			el.Div().Row().Gap(8).Child(
 				teamActionBtn("保存成员", func() {
 					if m.member.ID == "" {
@@ -364,7 +365,7 @@ func (a *app) teamMemoryListContent(cx *el.Context) el.Element {
 				selectBox("适用项目", m.memoryWorkspace),
 				selectBox("适用成员", m.memoryMember),
 			),
-			textArea("team-memory-text", "记忆内容", &m.memory.Text, 3, 6).WFull(),
+			textArea(cx, "team-memory-text", "记忆内容", &m.memory.Text, 3, 6).WFull(),
 			el.Text("经验教训推荐设为「所有成员」，让同项目下的所有角色都能共享并可同步到规则文件。").TextSize(12).TextColor(theme.Muted),
 			el.Div().Row().Gap(8).Child(
 				teamActionBtn("保存记忆", func() {
@@ -672,6 +673,7 @@ func (a *app) teamPolicyMaxActiveControl(cx *el.Context) el.Element {
 		m.maxActiveInput.SetValue(float64(cur))
 	}
 	m.maxActiveInput.SetDisabled(a.team.busy)
+	inputnav.Bind(cx, m.maxActiveInput.FocusID())
 	return el.Div().W(el.Dp(80)).MaxW(el.Full).Bg(theme.Subtle).Rounded(8).Items(el.Stretch).Child(m.maxActiveInput.Render(cx))
 }
 
@@ -744,7 +746,7 @@ func (a *app) teamPolicyHardGatesContent(cx *el.Context) el.Element {
 	root.Child(
 		el.Text("自主团队写任务默认锁定推送 main/master、强推、合并 PR、创建 Release、发布包、pkill/killall 与删库；可在决策卡按需临时解锁本次运行的常规门控，永久禁令与下方自定义禁令始终保持锁定。").TextSize(12).TextColor(theme.Muted).LineHeight(1.5),
 		el.Text("自定义永久硬门控（每行一条规则，例如 Bash(docker push:*)）").TextSize(12).Medium(),
-		textArea("team-extra-gates", "自定义硬门控", &m.extraGatesText, 2, 5).WFull().Mono().TextSize(12).LineHeight(1.45),
+		textArea(cx, "team-extra-gates", "自定义硬门控", &m.extraGatesText, 2, 5).WFull().Mono().TextSize(12).LineHeight(1.45),
 		el.Div().Row().Gap(8).Child(
 			teamActionBtn("保存自定义禁令", func() {
 				lines := strings.Split(m.extraGatesText, "\n")
@@ -760,8 +762,8 @@ func (a *app) teamPolicyChannelsContent(cx *el.Context) el.Element {
 	root := el.Div().WFull().Gap(10).Child(
 		el.Text("按工作主题自动聚合对话、决定与任务，而非按代码仓库映射。").TextSize(12).TextColor(theme.Muted),
 		el.Div().Row().Wrap().Items(el.Center).Gap(8).Child(
-			field("team-channel-name", "主题名称（如 发布质量）", &m.channelName).W(el.Dp(180)).H(el.Dp(34)).Border(1, seamColor),
-			field("team-channel-goal", "一句话主题目标", &m.channelGoal).Grow().W(el.Dp(200)).H(el.Dp(34)).Border(1, seamColor),
+			field(cx, "team-channel-name", "主题名称（如 发布质量）", &m.channelName).W(el.Dp(180)).H(el.Dp(34)).Border(1, seamColor),
+			field(cx, "team-channel-goal", "一句话主题目标", &m.channelGoal).Grow().W(el.Dp(200)).H(el.Dp(34)).Border(1, seamColor),
 			teamActionBtn("新建主题", func() {
 				ch := domain.Channel{Name: m.channelName, Goal: m.channelGoal}
 				a.teamAction(func(ctx context.Context) error { _, err := a.backend.service.SaveTeamChannel(ctx, ch); return err }, func() {

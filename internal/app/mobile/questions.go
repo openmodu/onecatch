@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/dyike/keel/ui/el"
+	"github.com/openmodu/onecatch/internal/app/inputnav"
 	"github.com/openmodu/onecatch/internal/app/keel/assets"
 	"github.com/openmodu/onecatch/internal/service/worker"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
@@ -169,8 +170,7 @@ func (a *client) questionCard(cx *el.Context, d *questionDraft) el.Element {
 			}
 		}
 		id := fmt.Sprintf("question/%s/%s/%d", d.runID, d.request.ID, i)
-		card.Child(a.attachPasteReader(el.TextArea().
-			ID(id).Name(title).Bind(&f.text).ReadOnly(a.busy || d.sent).Placeholder(hint).
+		card.Child(a.attachPasteReader(inputnav.TextArea(cx, id).Name(title).Bind(&f.text).ReadOnly(a.busy || d.sent).Placeholder(hint).
 			AutoGrow(1, 3).TextSize(subSize).TextColor(ui.ink).
 			MinH(el.Dp(44)).Px(12).Py(10).Rounded(10).Bg(ui.canvas).Border(1, ui.border).
 			FocusStyle(func(s *el.Style) { s.BorderColor(ui.accent).Bg(ui.surface) }).

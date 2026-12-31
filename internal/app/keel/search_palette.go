@@ -6,6 +6,7 @@ import (
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/theme"
+	"github.com/openmodu/onecatch/internal/app/inputnav"
 	uiassets "github.com/openmodu/onecatch/internal/app/keel/assets"
 	domaintasks "github.com/openmodu/onecatch/internal/domain/tasks"
 )
@@ -84,5 +85,6 @@ func (a *app) refreshSearchItems() {
 func (a *app) renderSearchPalette(cx *el.Context) el.Element {
 	palette := theme.Current()
 	palette.Border = seamColor
+	inputnav.Bind(cx, a.ui.SearchPalette.FocusID())
 	return cx.Themed(palette, a.ui.SearchPalette)
 }

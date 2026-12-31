@@ -9,6 +9,7 @@ import (
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/theme"
+	"github.com/openmodu/onecatch/internal/app/inputnav"
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
 )
 
@@ -67,6 +68,9 @@ func (a *app) workflowSelect(cx *el.Context, id, label, value string, options []
 			view.Searchable().MenuWidth(320)
 		}
 		a.ui.WorkflowSelects[id] = view
+	}
+	if strings.HasPrefix(id, "dag-model/") {
+		inputnav.Bind(cx, view.FocusID()+"/search")
 	}
 	options = uniqueSelectOptions(options)
 	if !slices.Equal(view.Entries(), options) {

@@ -390,7 +390,7 @@ func (a *app) gitInspector(cx *el.Context) el.Element {
 		w.BranchPicker.SetDisabled(w.Mutating || w.Loading)
 		create := button("创建", func() { a.changeBranch(w.NewBranch, true) }, kit.ButtonSecondary).Size(30).Compact(true)
 		create.SetDisabled(w.Mutating || w.Loading || strings.TrimSpace(w.NewBranch) == "")
-		column.Child(el.Div().Gap(8).Child(el.Text("分支").TextSize(11).TextColor(theme.Muted), el.Div().Rounded(6).Bg(theme.Subtle).Child(w.BranchPicker.Render(cx)), el.Div().Row().Items(el.Center).Gap(6).Child(field("new-git-branch", "新分支名称，例如 feature/login", &w.NewBranch).Grow().W(el.Dp(0)).ReadOnly(w.Mutating), create.Render(cx))))
+		column.Child(el.Div().Gap(8).Child(el.Text("分支").TextSize(11).TextColor(theme.Muted), el.Div().Rounded(6).Bg(theme.Subtle).Child(w.BranchPicker.Render(cx)), el.Div().Row().Items(el.Center).Gap(6).Child(field(cx, "new-git-branch", "新分支名称，例如 feature/login", &w.NewBranch).Grow().W(el.Dp(0)).ReadOnly(w.Mutating), create.Render(cx))))
 	}
 	if w.Source != "local" {
 		column.Child(el.Text("远程 Worker 的 Git 状态仅供查看；分支管理请在对应机器上操作。").TextSize(11).LineHeight(1.625).TextColor(theme.Muted))

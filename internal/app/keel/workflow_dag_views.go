@@ -76,8 +76,8 @@ func (a *app) dagEditor(cx *el.Context) el.Element {
 	} else if narrow {
 		nameW, idW, roundsW = 148, 132, 122
 	}
-	nameInput := a.dagText("workflow-name", "工作流名称", &d.Name)
-	idInput := field("workflow-id", "ID", &d.ID).Mono().TextSize(11.5).H(el.Dp(32)).W(el.Dp(idW)).OnChange(func(string) { a.syncWorkflowDocument() })
+	nameInput := a.dagText(cx, "workflow-name", "工作流名称", &d.Name)
+	idInput := field(cx, "workflow-id", "ID", &d.ID).Mono().TextSize(11.5).H(el.Dp(32)).W(el.Dp(idW)).OnChange(func(string) { a.syncWorkflowDocument() })
 	roundsPicker := el.Div().W(el.Dp(roundsW)).NoShrink().Child(a.workflowSelect(cx, "dag-rework-rounds", "返工上限", strconv.Itoa(max(1, d.Policy.MaxReworkRounds)), rounds, func(value string) {
 		d.Policy.MaxReworkRounds, _ = strconv.Atoi(value)
 	}))
@@ -147,7 +147,7 @@ func (a *app) dagEditor(cx *el.Context) el.Element {
 	// Use an overlay drawer in narrow viewports, narrow split view, or JSON mode so
 	// canvas/code editing keeps full usable width and controls are never clipped.
 	drawerMode := narrow || mode == "source" || (mode == "split" && vw > 0 && vw < 1180)
-	source := el.Div().ID("dag-source-pane").NoShrink().HFull().Child(el.Text("源码 · JSON").TextSize(12).Medium().TextColor(theme.Muted).Px(12).Py(8), a.workflowEditor.Render(cx))
+	source := el.Div().ID("dag-source-pane").NoShrink().HFull().Child(el.Text("源码 · JSON").TextSize(12).Medium().TextColor(theme.Muted).Px(12).Py(8), renderCodeEditor(cx, a.workflowEditor))
 	if mode == "split" {
 		sourceFraction := float32(.36)
 		if a.ui.DAG.InspectorOpen && !drawerMode {
@@ -386,7 +386,7 @@ func (a *app) dagInspector(cx *el.Context, width float32, overlay bool) el.Eleme
 	closeBtn := iconAction(cx, "dag-inspector-close", "收起节点配置", "x", func() { a.ui.DAG.InspectorOpen = false }, false)
 	panel.Child(el.Div().Row().Items(el.Start).Px(16).Py(14).H(el.Dp(77)).NoShrink().Gap(8).Child(el.Div().Grow().W(el.Dp(0)).Gap(4).Child(el.Text("步骤").TextSize(11).TextColor(theme.Muted).Medium(), el.Text(s.Name).TextSize(14).Bold().MaxLines(1)), remove.Render(cx), closeBtn, el.Div().Absolute().Left(0).Right(0).Bottom(0).H(el.Dp(1)).Bg(seamColor)))
 	fields := el.Div().ID("dag-fields").Grow().H(el.Dp(0)).ScrollY().P(16).Gap(16)
-	fields.Child(dagField("名称", a.dagText("dag-node-name", "步骤名称", &s.Name)), dagField("ID", field("dag-node-id", "步骤 ID", &a.ui.WorkflowStepID).Mono().TextSize(14).H(el.Dp(36)).WFull().OnChange(func(id string) {
+	fields.Child(dagField("名称", a.dagText(cx, "dag-node-name", "步骤名称", &s.Name)), dagField("ID", field(cx, "dag-node-id", "步骤 ID", &a.ui.WorkflowStepID).Mono().TextSize(14).H(el.Dp(36)).WFull().OnChange(func(id string) {
 		old := s.ID
 		if err := renameWorkflowStep(d, i, strings.TrimSpace(id)); err != nil {
 			a.ui.DAG.IDError = err.Error()
@@ -404,7 +404,7 @@ func (a *app) dagInspector(cx *el.Context, width float32, overlay bool) el.Eleme
 	}
 	fields.Child(dagField("类型", a.workflowSelect(cx, "dag-kind/"+s.ID, "类型", s.Kind, []kit.SelectOption{{Value: domainworkflows.StepAgent, Label: "Agent"}, {Value: domainworkflows.StepCommand, Label: "命令"}}, func(value string) { a.setDAGKind(i, value) })))
 	if s.Kind == domainworkflows.StepCommand {
-		fields.Child(dagField("命令", textArea("dag-command/"+s.ID, "命令", &s.Command, 3, 8).Placeholder("npm run e2e").WFull().Mono().OnChange(func(string) { a.syncWorkflowDocument() })),
+		fields.Child(dagField("命令", textArea(cx, "dag-command/"+s.ID, "命令", &s.Command, 3, 8).Placeholder("npm run e2e").WFull().Mono().OnChange(func(string) { a.syncWorkflowDocument() })),
 			el.Text("在工作区目录执行。退出码 0 算通过；失败时若有返工连线，输出会作为意见退回给目标步骤，否则重试后暂停。").TextSize(11).TextColor(theme.Muted))
 	} else {
 		a.dagAgentFields(cx, fields, i)
@@ -437,7 +437,7 @@ func (a *app) dagAgentFields(cx *el.Context, fields *el.DivEl, i int) {
 		dagField("推理强度", a.workflowEffortPicker(cx, i)),
 		dagField("沙箱", a.workflowSelect(cx, "dag-sandbox/"+s.ID, "沙箱", s.Sandbox, accessEntries(s.WorkerID != "" && s.WorkerID != "local"), func(value string) { s.Sandbox = value })),
 		dagField("Worker", a.workflowSelect(cx, "dag-worker/"+s.ID, "Worker", s.WorkerID, workers, func(value string) { a.setDAGWorker(i, value) })),
-		dagField("这一步要做什么", textArea("dag-prompt/"+s.ID, "步骤说明", &s.Prompt, 5, 12).Placeholder("留空则直接按任务目标执行").WFull().OnChange(func(string) { a.syncWorkflowDocument() })))
+		dagField("这一步要做什么", textArea(cx, "dag-prompt/"+s.ID, "步骤说明", &s.Prompt, 5, 12).Placeholder("留空则直接按任务目标执行").WFull().OnChange(func(string) { a.syncWorkflowDocument() })))
 }
 
 // dagEdgeList shows the connections of one step so they can be read and
@@ -480,6 +480,6 @@ func (a *app) dagEdgeList(cx *el.Context, id string) el.Element {
 func dagField(label string, content el.Element) el.Element {
 	return el.Div().Gap(8).WFull().Child(el.Text(label).TextSize(12).H(el.Dp(18)).TextColor(theme.Muted), content)
 }
-func (a *app) dagText(id, label string, value *string) el.Element {
-	return field(id, label, value).TextSize(14).H(el.Dp(36)).WFull().OnChange(func(string) { a.syncWorkflowDocument() })
+func (a *app) dagText(cx *el.Context, id, label string, value *string) el.Element {
+	return field(cx, id, label, value).TextSize(14).H(el.Dp(36)).WFull().OnChange(func(string) { a.syncWorkflowDocument() })
 }

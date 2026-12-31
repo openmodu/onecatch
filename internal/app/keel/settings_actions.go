@@ -202,8 +202,8 @@ func (p *settingsPage) storageActions() []kit.SettingGroup {
 			p.settingsNumber("log-age", "日志保留天数", func() int { return p.draft.Storage.LogMaxAgeDays }),
 		}},
 		{Title: "导出诊断", Items: []kit.SettingItem{
-			{Label: "ZIP 保存路径", Description: "留空保存到数据目录。", Control: el.ViewFunc(func(*el.Context) el.Element {
-				return field("diagnostic-path", "onecatch-diagnostics.zip", &p.actions.diagnosticPath).Name("ZIP 保存路径")
+			{Label: "ZIP 保存路径", Description: "留空保存到数据目录。", Control: el.ViewFunc(func(cx *el.Context) el.Element {
+				return field(cx, "diagnostic-path", "onecatch-diagnostics.zip", &p.actions.diagnosticPath).Name("ZIP 保存路径")
 			})},
 			{Label: "包含任务指令", Description: "需先在安全设置中授权，导出前会再次确认。", Control: el.ViewFunc(func(cx *el.Context) el.Element {
 				v := p.diagnosticToggle("export-prompt", p.app.settings.Security.DiagnosticsIncludePrompt, &p.actions.prompt)

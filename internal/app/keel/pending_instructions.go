@@ -184,7 +184,7 @@ func (a *app) pendingInstructionList(cx *el.Context) el.Element {
 		cancel := button("取消编辑", func() { a.instructionEdit = instructionEdit{} }, kit.ButtonGhost)
 		cancel.SetDisabled(busy)
 		panel := el.Div().ID("pending-instruction-editor").P(10).Gap(6).Bg(theme.Subtle).Child(
-			textArea("pending-instruction-text/"+edit.InstructionID, "编辑后续消息内容", &edit.Content, 2, 4).ReadOnly(busy).WFull().P(6).TextSize(13.5),
+			textArea(cx, "pending-instruction-text/"+edit.InstructionID, "编辑后续消息内容", &edit.Content, 2, 4).ReadOnly(busy).WFull().P(6).TextSize(13.5),
 			el.Div().Row().Justify(el.End).Gap(6).Child(cancel.Render(cx), save.Render(cx)),
 		)
 		if _, pending := a.pendingInstruction(edit.InstructionID); !pending {

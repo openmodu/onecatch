@@ -88,11 +88,11 @@ func (a *app) projectForm(cx *el.Context) el.Element {
 	p := &a.project
 	p.Kind.SetDisabled(p.Saving || p.ID != "")
 	p.Auto.SetDisabled(p.Saving || p.Kind.Value() == "remote")
-	column := el.Div().Gap(12).Child(el.Div().Bg(theme.Subtle).Rounded(8).Child(p.Kind.Render(cx)), field("project-name", "项目名称（可选）", &a.projectName).ReadOnly(p.Saving))
+	column := el.Div().Gap(12).Child(el.Div().Bg(theme.Subtle).Rounded(8).Child(p.Kind.Render(cx)), field(cx, "project-name", "项目名称（可选）", &a.projectName).ReadOnly(p.Saving))
 	if p.Kind.Value() == "remote" {
-		column.Child(field("project-host", "SSH Host，例如 my-server", &p.Host).ReadOnly(p.Saving), field("project-user", "SSH 用户名（可选）", &p.Username).ReadOnly(p.Saving), field("project-password", "SSH 密码（可选，保存在系统钥匙串）", &p.Password).Password().ReadOnly(p.Saving), field("project-path", "远端目录，例如 /srv/project", &a.projectPath).ReadOnly(p.Saving), textArea("project-ssh-options", "SSH 参数", &p.SSHOptions, 2, 3).Placeholder("SSH 配置参数，每行一个（可选）"))
+		column.Child(field(cx, "project-host", "SSH Host，例如 my-server", &p.Host).ReadOnly(p.Saving), field(cx, "project-user", "SSH 用户名（可选）", &p.Username).ReadOnly(p.Saving), field(cx, "project-password", "SSH 密码（可选，保存在系统钥匙串）", &p.Password).Password().ReadOnly(p.Saving), field(cx, "project-path", "远端目录，例如 /srv/project", &a.projectPath).ReadOnly(p.Saving), textArea(cx, "project-ssh-options", "SSH 参数", &p.SSHOptions, 2, 3).Placeholder("SSH 配置参数，每行一个（可选）"))
 	} else {
-		column.Child(el.Div().Row().Items(el.Center).Gap(6).Child(field("project-path", "文件夹路径，例如 ~/Code/my-project", &a.projectPath).Grow().W(el.Dp(0)).ReadOnly(p.Saving), iconAction(cx, "project-browse", "选择工作目录", "folder", a.chooseProjectDirectory, false)))
+		column.Child(el.Div().Row().Items(el.Center).Gap(6).Child(field(cx, "project-path", "文件夹路径，例如 ~/Code/my-project", &a.projectPath).Grow().W(el.Dp(0)).ReadOnly(p.Saving), iconAction(cx, "project-browse", "选择工作目录", "folder", a.chooseProjectDirectory, false)))
 	}
 	column.Child(p.Auto.Render(cx))
 	if p.Error != "" {

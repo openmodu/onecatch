@@ -9,6 +9,7 @@ import (
 
 	"github.com/dyike/keel/gio/f32"
 	"github.com/dyike/keel/gio/io/input"
+	"github.com/dyike/keel/gio/io/key"
 	"github.com/dyike/keel/gio/io/pointer"
 	"github.com/dyike/keel/gio/io/transfer"
 	"github.com/dyike/keel/gio/layout"
@@ -571,6 +572,18 @@ func TestAllMobileInputsLongPressAndCaretScrub(t *testing.T) {
 			frame()
 			if st := router.TextInputState(); st != input.TextInputOpen {
 				t.Fatalf("tap did not focus/open IME: state=%v", st)
+			}
+			// Exercise hardware navigation before returning to touch selection.
+			frame()
+			router.Queue(key.Event{Name: key.NameDownArrow, Modifiers: key.ModCommand, State: key.Press})
+			frame()
+			frame()
+			end := router.EditorState().Selection.Start
+			router.Queue(key.Event{Name: key.NameUpArrow, Modifiers: key.ModCommand | key.ModShift, State: key.Press})
+			frame()
+			frame()
+			if sel := router.EditorState().Selection.Range; sel.Start != 0 || sel.End != end {
+				t.Fatalf("Command-Shift-Up: got %+v, want 0..%d", sel, end)
 			}
 			// 2. Stationary long-press -> magnifier active, release -> 粘贴 pill visible.
 			router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Touch, PointerID: 2, Position: pos})

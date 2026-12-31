@@ -190,7 +190,7 @@ func (a *app) terminalSearchView(cx *el.Context) el.Element {
 		cx.Focus("terminal-search-input")
 		s.SearchFocus = false
 	}
-	input := field("terminal-search-input", "搜索终端", &s.Query).TextSize(11).W(el.Dp(max(40, min(180, a.terminalWidth(cx)-170)))).H(el.Dp(26)).Px(0).Bg(color.NRGBA{}).FocusStyle(func(st *el.Style) { st.BorderColor(color.NRGBA{}).Bg(color.NRGBA{}) }).OnChange(func(string) { a.searchTerminal(false) }).CaptureKeys("⏎", "⌤", "⎋").OnKey(func(e el.KeyEvent) bool {
+	input := field(cx, "terminal-search-input", "搜索终端", &s.Query).TextSize(11).W(el.Dp(max(40, min(180, a.terminalWidth(cx)-170)))).H(el.Dp(26)).Px(0).Bg(color.NRGBA{}).FocusStyle(func(st *el.Style) { st.BorderColor(color.NRGBA{}).Bg(color.NRGBA{}) }).OnChange(func(string) { a.searchTerminal(false) }).CaptureKeys("⏎", "⌤", "⎋").OnKey(func(e el.KeyEvent) bool {
 		if e.State != el.KeyPress {
 			return false
 		}

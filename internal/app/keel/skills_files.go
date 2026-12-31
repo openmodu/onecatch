@@ -267,7 +267,7 @@ func (a *app) skillFilesInspector(cx *el.Context, mainWidth float32) el.Element 
 		if b.Error != "" {
 			editor.Child(inspectorNotice(b.Error, true))
 		}
-		editor.Child(textInput("skill-file-editor", s.Active, true).Bind(&b.Draft).Mono().TextSize(11.5).LineHeight(1.7).Border(0, color.NRGBA{}).FocusStyle(func(style *el.Style) { style.BorderColor(color.NRGBA{}) }).Bg(mixColor(theme.Subtle, theme.Bg, .6)).Px(12).Py(6).Grow().H(el.Dp(0)), el.Text("编辑草稿会自动暂存，保存后写入文件 · "+skillSize(int64(len(b.Draft)))).TextSize(10).TextColor(theme.Muted).Px(12).Py(6))
+		editor.Child(textInput(cx, "skill-file-editor", s.Active, true).Bind(&b.Draft).Mono().TextSize(11.5).LineHeight(1.7).Border(0, color.NRGBA{}).FocusStyle(func(style *el.Style) { style.BorderColor(color.NRGBA{}) }).Bg(mixColor(theme.Subtle, theme.Bg, .6)).Px(12).Py(6).Grow().H(el.Dp(0)), el.Text("编辑草稿会自动暂存，保存后写入文件 · "+skillSize(int64(len(b.Draft)))).TextSize(10).TextColor(theme.Muted).Px(12).Py(6))
 	}
 	treeIcon, treeLabel := "panel-right-close", "收起文件树"
 	if effectiveCollapsed {

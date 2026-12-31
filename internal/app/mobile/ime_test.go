@@ -735,3 +735,31 @@ func TestTeamPendingEditorKeyboardResize(t *testing.T) {
 		}
 	}
 }
+
+func TestTouchInputCommandArrowsAcrossKeyboardResize(t *testing.T) {
+	for _, multi := range []bool{false, true} {
+		a := &client{draft: "开头🙂结尾"}
+		var edit el.InputEdit
+		v := el.ViewFunc(func(cx *el.Context) el.Element {
+			edit, _ = cx.InputSelection("reply")
+			if multi {
+				return a.boundDraftEditor(cx, "reply", "输入", "", &a.draft, false, 4, 48)
+			}
+			return a.styledInput(cx, "reply", "输入", "", &a.draft, false)
+		})
+		router, frame := focusTouchInput(t, "command arrows", "输入", v)
+		frame(480)
+		router.Queue(key.Event{Name: key.NameRightArrow, Modifiers: key.ModCommand, State: key.Press})
+		frame(480)
+		frame(480)
+		if edit.Start != 5 || edit.End != 5 {
+			t.Fatalf("multiline=%t: end %+v", multi, edit)
+		}
+		router.Queue(key.Event{Name: key.NameLeftArrow, Modifiers: key.ModCommand | key.ModShift, State: key.Press})
+		frame(812)
+		frame(812)
+		if edit.Start != 0 || edit.End != 5 || a.draft != "开头🙂结尾" {
+			t.Fatalf("multiline=%t: selection %+v", multi, edit)
+		}
+	}
+}

@@ -210,7 +210,7 @@ func (a *app) toolResultSection(cx *el.Context, content toolCodeContent, id stri
 		uiassets.Lucide(cx, "file-code-2", 18, theme.Text),
 		el.Text(label).TextSize(13).Grow(), view.copy.Render(cx),
 	)
-	body := textInput(id+"/text", content.text, true).Document(&view.document).ReadOnly(true).
+	body := textInput(cx, id+"/text", content.text, true).Document(&view.document).ReadOnly(true).
 		AutoGrow(1, 12).MaxH(el.Dp(toolResultMaxHeight-48)).WFull().Mono().TextSize(13).LineHeight(1.6).
 		Border(0, theme.Border).Rounded(0).Bg(color.NRGBA{}).Px(16).Pt(6).Pb(16).
 		Scrollbars(el.ScrollbarAlways).FocusStyle(func(s *el.Style) { s.BorderColor(color.NRGBA{}).Bg(color.NRGBA{}) })

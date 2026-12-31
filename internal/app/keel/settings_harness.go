@@ -84,7 +84,7 @@ func (p *settingsPage) checkHarnessID(id string) {
 	})
 }
 func (p *settingsPage) harnessModel(cx *el.Context, id string) el.Element {
-	root := el.Div().Gap(6).Child(p.text("runtime-model/"+id, "留空使用 Agent 的默认模型", p.draft.Runtimes[id].DefaultModel).(*el.InputEl).Name(uiText("默认模型")))
+	root := el.Div().Gap(6).Child(p.text(cx, "runtime-model/"+id, "留空使用 Agent 的默认模型", p.draft.Runtimes[id].DefaultModel).(*el.InputEl).Name(uiText("默认模型")))
 	result := p.harnesses[id]
 	if result == nil || len(result.configuration.Models) == 0 {
 		return root

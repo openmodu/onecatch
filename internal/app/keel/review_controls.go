@@ -31,7 +31,7 @@ func (a *app) reviewPanelHeader(cx *el.Context) *el.DivEl {
 				s.FileSearchFocus = false
 			}
 			list := a.reviewFileList(cx, s, true)
-			input := field("review-file-search", "搜索改动文件…", &s.FileQuery).H(el.Dp(32)).WFull().Bg(theme.Surface).FocusStyle(func(st *el.Style) { st.Bg(theme.Surface) }).OnChange(func(string) { s.FileSearchIndex = 0 })
+			input := field(cx, "review-file-search", "搜索改动文件…", &s.FileQuery).H(el.Dp(32)).WFull().Bg(theme.Surface).FocusStyle(func(st *el.Style) { st.Bg(theme.Surface) }).OnChange(func(string) { s.FileSearchIndex = 0 })
 			input.CaptureKeys("↓", "↑", "⏎", "⎋").OnKey(func(e el.KeyEvent) bool {
 				if e.State != el.KeyPress {
 					return false

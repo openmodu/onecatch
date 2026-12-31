@@ -1228,7 +1228,7 @@ func (a *app) teamDecisionCard(cx *el.Context, d domain.Decision) el.Element {
 		card.Child(el.Text(d.Error).TextSize(12).TextColor(accessWarningColor()))
 	}
 	customRow := el.Div().Row().Items(el.Center).Gap(8).Child(
-		textInput("team-decision/"+d.ID, "自定义决定", false).Value(m.answers[d.ID]).OnChange(func(value string) { m.answers[d.ID] = value }).Placeholder("或输入其他决定…").Grow().W(el.Dp(0)).Py(6),
+		textInput(cx, "team-decision/"+d.ID, "自定义决定", false).Value(m.answers[d.ID]).OnChange(func(value string) { m.answers[d.ID] = value }).Placeholder("或输入其他决定…").Grow().W(el.Dp(0)).Py(6),
 		teamActionBtn("提交", func() {
 			answer := m.answers[d.ID]
 			unlock := a.team.unlockGate[d.ID]
@@ -1301,7 +1301,7 @@ func (a *app) teamChatComposer(cx *el.Context) el.Element {
 		_ = a.team.chatDocument.SetText(a.team.chatDraft)
 	}
 	a.syncTeamPickers()
-	input := messageInput("team-chat-input", "团队频道输入", "给团队下指令，或询问进度…", 1, 6, a.sendTeamChat, nil).Document(&a.team.chatDocument).OnChange(func(text string) { a.team.chatDraft = text }).WFull()
+	input := messageInput(cx, "team-chat-input", "团队频道输入", "给团队下指令，或询问进度…", 1, 6, a.sendTeamChat, nil).Document(&a.team.chatDocument).OnChange(func(text string) { a.team.chatDraft = text }).WFull()
 	send := sendButton(cx, "team-chat-send", "发送", a.sendTeamChat, a.team.chatting, a.team.chatting || strings.TrimSpace(a.team.chatDraft) == "").Rounded(16)
 	box := teamInputBar("team-composer").Child(a.teamComposerWorkspacePicker(cx), messageEditor(cx, input).Grow().W(el.Dp(0)), a.teamComposerAccessPicker(cx), send)
 	return teamInputWrap(box)
@@ -1474,8 +1474,8 @@ func (a *app) teamForm(cx *el.Context) el.Element {
 	}
 	form.Child(
 		el.Text(heading).TextSize(16).Medium(),
-		field("team-title", "目标名称", &s.title).WFull().Border(1, seamColor).ReadOnly(s.busy),
-		textArea("team-prompt", "团队任务说明", &s.prompt, 3, 8).ReadOnly(s.busy).Placeholder("希望达成什么？有哪些约束和验收标准？").WFull(),
+		field(cx, "team-title", "目标名称", &s.title).WFull().Border(1, seamColor).ReadOnly(s.busy),
+		textArea(cx, "team-prompt", "团队任务说明", &s.prompt, 3, 8).ReadOnly(s.busy).Placeholder("希望达成什么？有哪些约束和验收标准？").WFull(),
 	)
 	cols := 3
 	if width, _ := cx.ViewportSize(); width > 0 && width < 760 {

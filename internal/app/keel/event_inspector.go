@@ -148,7 +148,7 @@ func (a *app) eventInspector(cx *el.Context) el.Element {
 	}
 	palette := theme.Current()
 	palette.CodeBg = theme.Surface
-	card.Child(cx.Themed(palette, el.ViewFunc(func(cx *el.Context) el.Element { return s.Payload.Render(cx) })).Grow().H(el.Dp(0)))
+	card.Child(cx.Themed(palette, el.ViewFunc(func(cx *el.Context) el.Element { return renderCodeEditor(cx, s.Payload) })).Grow().H(el.Dp(0)))
 	stack := el.Div().Grow().W(el.Dp(0)).HFull().Gap(4)
 	if index > 0 {
 		stack.Child(el.Div().H(el.Dp(4)).Mx(22).Rounded(4).Bg(theme.Border), el.Div().H(el.Dp(5)).Mx(10).Rounded(4).Bg(theme.Border))

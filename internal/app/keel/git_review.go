@@ -577,7 +577,7 @@ func (a *app) reviewLineView(cx *el.Context, state *reviewWorkspace, path, scope
 	if state.CommentKey == key {
 		result.Child(el.Div().WFull().Px(14).Py(8).Gap(6).Bg(theme.Subtle).Child(
 			el.Text(fmt.Sprintf("%s · 第 %d 行", path, n)).TextSize(11).TextColor(theme.Muted),
-			textArea("review-comment", "修改意见", &state.Comment, 2, 5).Placeholder("描述希望如何修改这一行…").WFull().TextSize(12),
+			textArea(cx, "review-comment", "修改意见", &state.Comment, 2, 5).Placeholder("描述希望如何修改这一行…").WFull().TextSize(12),
 			el.Div().Row().Gap(6).Child(button("加入对话", func() { a.addReviewComment(state) }, kit.ButtonGhost).Compact(true).Render(cx), button("取消", func() { state.CommentKey = "" }, kit.ButtonGhost).Compact(true).Render(cx))))
 	}
 	return result

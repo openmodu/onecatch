@@ -435,7 +435,7 @@ func (a *app) routineForm(cx *el.Context) el.Element {
 		el.Text("运行时间").TextSize(13).TextColor(theme.Muted),
 		el.Div().W(el.Dp(125)).Child(teamFieldBox(d.period.Render(cx))))
 	if d.usesClock() {
-		when.Child(field("routine-clock", "HH:MM", &d.clock).W(el.Dp(82)).H(el.Dp(34)).Border(1, seamColor).ReadOnly(s.busy))
+		when.Child(field(cx, "routine-clock", "HH:MM", &d.clock).W(el.Dp(82)).H(el.Dp(34)).Border(1, seamColor).ReadOnly(s.busy))
 	}
 	cancel := func() {
 		if !s.busy {
@@ -445,8 +445,8 @@ func (a *app) routineForm(cx *el.Context) el.Element {
 	}
 	return teamCard().P(16).Gap(12).Child(
 		el.Text("添加例行任务").Medium().TextSize(16),
-		field("routine-name", "任务名称", &d.name).WFull().H(el.Dp(36)).Border(1, seamColor).ReadOnly(s.busy),
-		textArea("routine-prompt", "任务内容", &d.prompt, 3, 7).Placeholder("希望团队做什么？例如，整理昨天的团队日志，列出待跟进事项。").WFull().Border(1, seamColor).ReadOnly(s.busy),
+		field(cx, "routine-name", "任务名称", &d.name).WFull().H(el.Dp(36)).Border(1, seamColor).ReadOnly(s.busy),
+		textArea(cx, "routine-prompt", "任务内容", &d.prompt, 3, 7).Placeholder("希望团队做什么？例如，整理昨天的团队日志，列出待跟进事项。").WFull().Border(1, seamColor).ReadOnly(s.busy),
 		project, runtime, when,
 		el.Div().Row().Wrap().Items(el.Center).Gap(10).Child(
 			el.Text("保存后启用，由团队协调员执行。").TextSize(12).TextColor(theme.Muted),

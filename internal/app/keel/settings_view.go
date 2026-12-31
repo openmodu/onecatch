@@ -12,6 +12,7 @@ import (
 	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/locale"
 	"github.com/dyike/keel/ui/theme"
+	"github.com/openmodu/onecatch/internal/app/inputnav"
 	domainharnesses "github.com/openmodu/onecatch/internal/domain/harnesses"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
@@ -114,8 +115,8 @@ func (p *settingsPage) settingsFooter(cx *el.Context, id string) el.Element {
 }
 
 func (p *settingsPage) settingsText(id, label, hint string, initial func() string) kit.SettingItem {
-	return kit.SettingItem{Label: label, Control: el.ViewFunc(func(*el.Context) el.Element {
-		return p.text(id, hint, initial()).(*el.InputEl).Name(uiText(label))
+	return kit.SettingItem{Label: label, Control: el.ViewFunc(func(cx *el.Context) el.Element {
+		return p.text(cx, id, hint, initial()).(*el.InputEl).Name(uiText(label))
 	})}
 }
 func (p *settingsPage) settingsNumber(id, label string, initial func() int) kit.SettingItem {
@@ -123,7 +124,7 @@ func (p *settingsPage) settingsNumber(id, label string, initial func() int) kit.
 		if p.numbers == nil {
 			p.numbers = map[string]*kit.NumberInputView{}
 		}
-		p.text(id, "", strconv.Itoa(initial()))
+		p.text(cx, id, "", strconv.Itoa(initial()))
 		control := p.numbers[id]
 		if control == nil {
 			control = kit.NumberInput("").Size(32).Decimals(0).Range(0, 2147483647).VerticalButtons(true).OnChange(func(value float64) { *p.fields[id] = strconv.FormatInt(int64(value), 10) })
@@ -133,6 +134,7 @@ func (p *settingsPage) settingsNumber(id, label string, initial func() int) kit.
 		if err == nil && control.Value() != value {
 			control.SetValue(value)
 		}
+		inputnav.Bind(cx, control.FocusID())
 		return el.Div().W(el.Dp(80)).MaxW(el.Full).Bg(theme.Subtle).Rounded(8).Items(el.Stretch).Child(control.Render(cx))
 	})}
 }
@@ -471,7 +473,7 @@ func (p *settingsPage) pairDshWeb() {
 }
 
 func (p *settingsPage) dshWebSettings(cx *el.Context) el.Element {
-	input := field("dsh-web-link", "本机配对可留空，或粘贴完整登录链接", &p.dshWebLink).
+	input := field(cx, "dsh-web-link", "本机配对可留空，或粘贴完整登录链接", &p.dshWebLink).
 		Password().PasteReader(p.app.readClipboard).OnPasteError(p.setStatusError).WFull()
 	connect := button("连接", func() {
 		link, ctx := p.dshWebLink, p.workerContext()

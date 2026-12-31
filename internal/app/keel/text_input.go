@@ -1,6 +1,7 @@
 package keeldesktop
 
 import (
+	"fmt"
 	"image/color"
 
 	"github.com/dyike/keel/gio/font"
@@ -8,33 +9,34 @@ import (
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/theme"
+	"github.com/openmodu/onecatch/internal/app/inputnav"
 	uiassets "github.com/openmodu/onecatch/internal/app/keel/assets"
 )
 
 // Keep native input identity, bindings and selection at the caller. Only the
 // editor presentation and keyboard policy are shared across surfaces.
-func textInput(id, name string, multiline bool) *el.InputEl {
+func textInput(cx *el.Context, id, name string, multiline bool) *el.InputEl {
 	var input *el.InputEl
 	if multiline {
-		input = el.TextArea().P(10).LineHeight(1.5)
+		input = inputnav.TextArea(cx, id).P(10).LineHeight(1.5)
 	} else {
-		input = el.Input().Px(12)
+		input = inputnav.Input(cx, id).Px(12)
 	}
-	return input.ID(id).Name(name).Border(0, color.NRGBA{}).Bg(theme.Subtle).Rounded(8).TextSize(13).FocusStyle(neutralInputFocus)
+	return input.Name(name).Border(0, color.NRGBA{}).Bg(theme.Subtle).Rounded(8).TextSize(13).FocusStyle(neutralInputFocus)
 }
 
-func field(id, hint string, value *string) *el.InputEl {
-	return textInput(id, uiText(hint), false).Placeholder(uiText(hint)).Bind(value)
+func field(cx *el.Context, id, hint string, value *string) *el.InputEl {
+	return textInput(cx, id, uiText(hint), false).Placeholder(uiText(hint)).Bind(value)
 }
 
-func textArea(id, name string, value *string, minRows, maxRows int) *el.InputEl {
-	return textInput(id, uiText(name), true).Bind(value).AutoGrow(minRows, maxRows)
+func textArea(cx *el.Context, id, name string, value *string, minRows, maxRows int) *el.InputEl {
+	return textInput(cx, id, uiText(name), true).Bind(value).AutoGrow(minRows, maxRows)
 }
 
 // Capture only unmodified Enter. Keel handles IME confirmation and Shift+Enter.
-func messageInput(id, name, hint string, minRows, maxRows int, send func(), intercept func(el.KeyEvent) bool) *el.InputEl {
+func messageInput(cx *el.Context, id, name, hint string, minRows, maxRows int, send func(), intercept func(el.KeyEvent) bool) *el.InputEl {
 	// The native empty caret needs at least 4dp of horizontal inset.
-	input := textInput(id, uiText(name), true).Placeholder(hint).AutoGrow(minRows, maxRows).
+	input := textInput(cx, id, uiText(name), true).Placeholder(hint).AutoGrow(minRows, maxRows).
 		Bg(color.NRGBA{}).Px(5).Py(3).TextSize(14).Weight(font.Normal).LineHeight(1.6).
 		FocusStyle(func(s *el.Style) { s.BorderColor(color.NRGBA{}).Bg(color.NRGBA{}) })
 	input.CaptureKeys(string(key.NameReturn), string(key.NameEnter)).OnKey(func(e el.KeyEvent) bool {
@@ -69,4 +71,14 @@ func sendButton(cx *el.Context, id, label string, send func(), busy, disabled bo
 		box.DisabledStyle(func(s *el.Style) { s.Bg(mixColor(theme.Primary, theme.Subtle, .42)) })
 	}
 	return box
+}
+
+// The code editor handles Command-arrows itself. Its find and replace
+// fields are regular inputs. Like SettingsView's search box, these have
+// no public FocusID in Keel v0.6.22, so mirror the kit autoID here.
+func renderCodeEditor(cx *el.Context, editor *kit.CodeEditorView) el.Element {
+	prefix := fmt.Sprintf("kit-code-search-%p/", editor)
+	inputnav.Bind(cx, prefix+"query")
+	inputnav.Bind(cx, prefix+"replace")
+	return editor.Render(cx)
 }

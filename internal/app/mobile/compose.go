@@ -15,6 +15,7 @@ import (
 	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/theme"
 	accessui "github.com/openmodu/onecatch/internal/app/access"
+	"github.com/openmodu/onecatch/internal/app/inputnav"
 	"github.com/openmodu/onecatch/internal/app/keel/assets"
 	"github.com/openmodu/onecatch/internal/domain/harnesses"
 	access "github.com/openmodu/onecatch/internal/domain/sandbox"
@@ -473,8 +474,7 @@ func (a *client) tabletTaskInput(cx *el.Context) el.Element {
 	paneW := a.detailPaneWidth(cx)
 	cardW := min(composeReadingMaxW, max(float32(360), paneW-48))
 
-	input := a.attachPasteReader(el.TextArea().
-		ID("task").Name("任务内容").Bind(&a.draft).ReadOnly(a.busy).
+	input := a.attachPasteReader(inputnav.TextArea(cx, "task").Name("任务内容").Bind(&a.draft).ReadOnly(a.busy).
 		Placeholder("输入任务内容…").
 		AutoGrow(4, 12).
 		TextSize(bodySize).TextColor(ui.ink).
@@ -645,8 +645,7 @@ func (a *client) renderPhoneCompose(cx *el.Context, root *el.DivEl, vw float32) 
 	// height inside the scroll view so keyboard resizing never shifts text under
 	// a held finger during long-press paste / selection. Keep at least 8dp of
 	// horizontal padding so Keel's empty-field caret (-2dp before hint) is never clipped.
-	taskInput := a.attachPasteReader(el.TextArea().
-		ID("task").Name("任务内容").Bind(&a.draft).ReadOnly(a.busy).
+	taskInput := a.attachPasteReader(inputnav.TextArea(cx, "task").Name("任务内容").Bind(&a.draft).ReadOnly(a.busy).
 		Placeholder("描述想让 Agent 完成的任务，例如排查 bug、补充测试或修改代码…").
 		AutoGrow(6, 20).
 		TextSize(bodySize).TextColor(ui.ink).
@@ -759,7 +758,7 @@ func (a *client) renderComposeRuntimeContent(cx *el.Context, wide bool, listMaxH
 		doneBtn := row().Name("关闭").H(el.Dp(32)).Px(12).Rounded(16).Bg(ui.subtle).Justify(el.Center).
 			Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
 			OnClick(func() { a.composePicker = composePickerNone }).
-			Child(el.Text("完成").TextSize(captionSize+1).Medium().TextColor(ui.ink))
+			Child(el.Text("完成").TextSize(captionSize + 1).Medium().TextColor(ui.ink))
 		body.Child(row().Child(
 			el.Text("运行配置").Bold().TextSize(navTitleSize).TextColor(ui.ink).Grow(),
 			doneBtn,
@@ -1272,7 +1271,7 @@ func (a *client) renderTabletRuntimePopover(cx *el.Context) el.Element {
 				seg.Active(func(s *el.Style) { s.Bg(pressTint) })
 			}
 			seg.OnClick(func() { a.reasoningEffort = lvl }).Child(
-				el.Text(effortSegmentLabel(lvl)).TextSize(microSize+1).Medium().TextColor(fg).MaxLines(1),
+				el.Text(effortSegmentLabel(lvl)).TextSize(microSize + 1).Medium().TextColor(fg).MaxLines(1),
 			)
 			track.Child(seg)
 		}

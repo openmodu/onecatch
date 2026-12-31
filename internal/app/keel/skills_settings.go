@@ -42,7 +42,7 @@ func (p *settingsPage) initSkillTargetSettings() {
 	s.Focused = map[string]bool{}
 	s.Confirm = kit.Dialog("").Width(448)
 	s.Add = kit.Dialog("添加目标").Width(448).CloseButton(true).BeforeCancel(func() bool { return s.Busy == "" }).Body(el.ViewFunc(func(cx *el.Context) el.Element {
-		body := el.Div().Gap(16).Child(el.Text("为其他兼容 Agent 添加 Skills 目录。目标可以不存在，首次同步时会创建。").TextSize(13).LineHeight(1.625).TextColor(theme.Muted), workflowField("应用名称", field("skill-target-name", "Cursor", &s.Name).ReadOnly(s.Busy != "")), workflowField("Skills 目录", field("skill-target-path", "~/.cursor/skills", &s.Path).Mono().ReadOnly(s.Busy != "")))
+		body := el.Div().Gap(16).Child(el.Text("为其他兼容 Agent 添加 Skills 目录。目标可以不存在，首次同步时会创建。").TextSize(13).LineHeight(1.625).TextColor(theme.Muted), workflowField("应用名称", field(cx, "skill-target-name", "Cursor", &s.Name).ReadOnly(s.Busy != "")), workflowField("Skills 目录", field(cx, "skill-target-path", "~/.cursor/skills", &s.Path).Mono().ReadOnly(s.Busy != "")))
 		if s.Error != "" {
 			body.Child(el.Text(s.Error).TextSize(12).TextColor(theme.DangerText))
 		}
@@ -220,7 +220,7 @@ func (p *settingsPage) skillTargetSettings(cx *el.Context) el.Element {
 		if !target.Builtin {
 			label.Child(el.Text("自定义").TextSize(11).TextColor(theme.Muted))
 		}
-		input := field("skill-target/"+target.ID, target.Name+" · Skills 目录", value).Mono().TextSize(12).Bg(theme.Subtle).H(el.Dp(32)).MinH(el.Dp(32)).Grow().W(el.Dp(0)).ReadOnly(s.Busy != "").OnSubmit(func(string) { p.commitSkillTargetPath(target.ID) })
+		input := field(cx, "skill-target/"+target.ID, target.Name+" · Skills 目录", value).Mono().TextSize(12).Bg(theme.Subtle).H(el.Dp(32)).MinH(el.Dp(32)).Grow().W(el.Dp(0)).ReadOnly(s.Busy != "").OnSubmit(func(string) { p.commitSkillTargetPath(target.ID) })
 		if cx.Focused("skill-target/" + target.ID) {
 			s.Focused[target.ID] = true
 		}

@@ -14,6 +14,7 @@ import (
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/motion"
 	"github.com/dyike/keel/ui/theme"
+	"github.com/openmodu/onecatch/internal/app/inputnav"
 	"github.com/openmodu/onecatch/internal/app/keel/assets"
 	"golang.org/x/image/math/fixed"
 )
@@ -36,13 +37,12 @@ func (a *client) hasDraft() bool {
 }
 
 // Keep at least 8dp on each side so the empty-field caret isn't clipped.
-func (a *client) draftEditor(id, label, hint string, lines int, size float32) *el.InputEl {
-	return a.boundDraftEditor(id, label, hint, &a.draft, a.busy, lines, size)
+func (a *client) draftEditor(cx *el.Context, id, label, hint string, lines int, size float32) *el.InputEl {
+	return a.boundDraftEditor(cx, id, label, hint, &a.draft, a.busy, lines, size)
 }
 
-func (a *client) boundDraftEditor(id, label, hint string, bind *string, readOnly bool, lines int, size float32) *el.InputEl {
-	return a.attachPasteReader(el.TextArea().
-		ID(id).Name(label).Bind(bind).
+func (a *client) boundDraftEditor(cx *el.Context, id, label, hint string, bind *string, readOnly bool, lines int, size float32) *el.InputEl {
+	return a.attachPasteReader(inputnav.TextArea(cx, id).Name(label).Bind(bind).
 		Placeholder(hint).ReadOnly(readOnly).AutoGrow(1, lines).
 		TextSize(bodySize).TextColor(ui.ink).
 		MinH(el.Dp(size)).Px(8).Py((size-22)/2).
@@ -52,28 +52,28 @@ func (a *client) boundDraftEditor(id, label, hint string, bind *string, readOnly
 }
 
 type replyDockConfig struct {
-	id           string
-	key          string
-	editorLabel  string
-	hint         string
-	draft        *string
-	hasImages    bool
-	renderStrip  func(*el.Context) el.Element
-	growth       *replyGrowth
-	sandbox      string
-	accessLabel  string
-	running      bool
-	busy         bool
-	wide         bool
-	padX         float32
-	leftIcon     string
-	leftLabel    string
-	leftActive   bool
-	onLeft       func()
-	onAccess     func()
-	onSend       func()
-	sendLabel    string
-	onStop       func()
+	id          string
+	key         string
+	editorLabel string
+	hint        string
+	draft       *string
+	hasImages   bool
+	renderStrip func(*el.Context) el.Element
+	growth      *replyGrowth
+	sandbox     string
+	accessLabel string
+	running     bool
+	busy        bool
+	wide        bool
+	padX        float32
+	leftIcon    string
+	leftLabel   string
+	leftActive  bool
+	onLeft      func()
+	onAccess    func()
+	onSend      func()
+	sendLabel   string
+	onStop      func()
 }
 
 // Keep the same editor mounted while the capsule expands above the paperclip.
@@ -120,7 +120,7 @@ func (a *client) renderReplyDock(cx *el.Context, cfg replyDockConfig) el.Element
 	}
 	// Pass a space hint so Keel reserves its native 2dp leading caret gap before
 	// replyModelLabel instead of drawing the caret on top of the first glyph.
-	input := a.boundDraftEditor(replyID, cfg.editorLabel, " ", cfg.draft, cfg.busy, maxGrowLines, size)
+	input := a.boundDraftEditor(cx, replyID, cfg.editorLabel, " ", cfg.draft, cfg.busy, maxGrowLines, size)
 	// Use the editor's mixed-script line metrics. A fixed 22dp line can
 	// grow the empty editor past the button on Android and at tablet scale.
 	_, line := cx.MeasureText("国Ag", bodySize, font.Normal)

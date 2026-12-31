@@ -408,7 +408,7 @@ func (p *settingsPage) workerOverlays(cx *el.Context) el.Element {
 	panel := el.Div().Role("dialog").Name(title).W(el.Dp(576)).MaxW(el.Dp(w - 48)).MaxH(el.Dp(h - 48)).Rounded(8).Shadow(theme.ElevationLg).Bg(theme.Bg).Child(el.Text(title).TextSize(18).Bold().LineHeight(1).Px(24).Pt(24).Pb(16))
 	body := el.Div().LineHeight(1.375).MaxH(el.Dp(h - 190)).ScrollY().Px(24).Pb(16).Gap(16).Disabled(f.busy)
 	input := func(id, label, placeholder string, value *string) *el.InputEl {
-		return field("worker/"+id, placeholder, value).Name(label).WFull().H(el.Dp(36)).TextSize(14).Medium().OnSubmit(func(string) { p.saveWorker() })
+		return field(cx, "worker/"+id, placeholder, value).Name(label).WFull().H(el.Dp(36)).TextSize(14).Medium().OnSubmit(func(string) { p.saveWorker() })
 	}
 	if f.input.ID == "" {
 		f.kind.SetDisabled(f.busy)

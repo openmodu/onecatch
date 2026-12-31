@@ -197,7 +197,7 @@ func newManagedSkillTemplate(name, description string) string {
 }
 func (a *app) skillCreateForm(cx *el.Context) el.Element {
 	s := &a.skills
-	root := el.Div().Gap(16).Child(el.Text("创建标准目录和 SKILL.md；名称会同时作为 Modu 的 /skill 命令。").TextSize(13).LineHeight(1.625).TextColor(theme.Muted), workflowField("名称", field("new-skill-name", "release-notes", &s.CreateName).ReadOnly(s.Busy != "")), el.Text("只能用小写字母、数字和连字符；用途描述可以写中文。").TextSize(11).TextColor(theme.Muted), workflowField("用途描述", textArea("new-skill-description", "用途描述", &s.CreateDescription, 3, 5).Placeholder("说明何时应调用此 Skill").ReadOnly(s.Busy != "")))
+	root := el.Div().Gap(16).Child(el.Text("创建标准目录和 SKILL.md；名称会同时作为 Modu 的 /skill 命令。").TextSize(13).LineHeight(1.625).TextColor(theme.Muted), workflowField("名称", field(cx, "new-skill-name", "release-notes", &s.CreateName).ReadOnly(s.Busy != "")), el.Text("只能用小写字母、数字和连字符；用途描述可以写中文。").TextSize(11).TextColor(theme.Muted), workflowField("用途描述", textArea(cx, "new-skill-description", "用途描述", &s.CreateDescription, 3, 5).Placeholder("说明何时应调用此 Skill").ReadOnly(s.Busy != "")))
 	if s.CreateError != "" {
 		root.Child(el.Text(s.CreateError).TextSize(12).TextColor(theme.DangerText))
 	}
@@ -375,7 +375,7 @@ func (a *app) skillsPage(cx *el.Context) el.Element {
 	rail := el.Div().Role("complementary").Name("Skill 库").W(el.Dp(railWidth)).NoShrink().HFull().Bg(mixColor(theme.Bg, sidebarColor, 0.55)).Child(
 		bar,
 		el.Div().Px(10).Pb(10).Child(cardRing(cardBorderColor, 9, el.Div().Bg(theme.Surface).Child(
-			field("skill-search", "搜索 Skill", &a.library.SkillSearch).Bg(theme.Surface).H(el.Dp(30)).MinH(el.Dp(30)).MaxH(el.Dp(30)).Py(0).Px(10).TextSize(12),
+			field(cx, "skill-search", "搜索 Skill", &a.library.SkillSearch).Bg(theme.Surface).H(el.Dp(30)).MinH(el.Dp(30)).MaxH(el.Dp(30)).Py(0).Px(10).TextSize(12),
 		))),
 	)
 	rows := el.Div().ScrollY().Grow().H(el.Dp(0)).Px(8).Pb(10).Gap(4)

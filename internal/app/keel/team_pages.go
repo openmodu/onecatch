@@ -477,7 +477,7 @@ func (a *app) teamFollowUp(cx *el.Context, runID string, waiting []teamrun.Turn)
 			})
 		}()
 	}
-	input := messageInput("team-follow/"+runID, "追加指令", "继续这项任务…", 1, 6, send, nil).Bind(&t.draft).WFull()
+	input := messageInput(cx, "team-follow/"+runID, "追加指令", "继续这项任务…", 1, 6, send, nil).Bind(&t.draft).WFull()
 	btn := sendButton(cx, "team-follow-send", "发送", send, t.sending, t.sending || strings.TrimSpace(t.draft) == "").Rounded(16)
 	wrap := el.Div().NoShrink()
 	if t.err != "" {

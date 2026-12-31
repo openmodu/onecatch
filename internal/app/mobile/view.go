@@ -19,6 +19,7 @@ import (
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/theme"
 	accessui "github.com/openmodu/onecatch/internal/app/access"
+	"github.com/openmodu/onecatch/internal/app/inputnav"
 	"github.com/openmodu/onecatch/internal/app/keel/assets"
 	"github.com/openmodu/onecatch/internal/app/tasklabels"
 	access "github.com/openmodu/onecatch/internal/domain/sandbox"
@@ -164,8 +165,7 @@ func (a *client) styledInput(cx *el.Context, id, name, placeholder string, bind 
 }
 
 func (a *client) styledInputSize(cx *el.Context, id, name, placeholder string, bind *string, readOnly bool, size float32) *el.InputEl {
-	inp := el.Input().
-		ID(id).Name(name).Bind(bind).ReadOnly(readOnly).Placeholder(placeholder).
+	inp := inputnav.Input(cx, id).Name(name).Bind(bind).ReadOnly(readOnly).Placeholder(placeholder).
 		TextSize(size).TextColor(ui.ink).
 		H(el.Dp(48)).Px(14).Rounded(12).Bg(ui.canvas).Border(1, ui.border).
 		FocusStyle(func(s *el.Style) { s.BorderColor(ui.accent).Bg(ui.surface) })
@@ -565,8 +565,7 @@ func (a *client) renderRunMenu(cx *el.Context) el.Element {
 		}
 		// Wrap up to 3 lines so long titles and the blinking caret stay fully
 		// visible and touch long-press / caret scrubbing works on every rune.
-		inputEl := a.attachPasteReader(el.TextArea().
-			ID("rename-title").Name("会话标题").Bind(&a.runMenu.titleDraft).ReadOnly(a.busy).
+		inputEl := a.attachPasteReader(inputnav.TextArea(cx, "rename-title").Name("会话标题").Bind(&a.runMenu.titleDraft).ReadOnly(a.busy).
 			Placeholder("输入新的会话标题").AutoGrow(1, 3).
 			TextSize(subSize+1).TextColor(ui.ink).
 			MinH(el.Dp(44)).Px(12).Py(10).Rounded(11).Bg(ui.canvas).Border(1, ui.border).
@@ -642,8 +641,7 @@ func (a *client) renderQueuedEditSheet(cx *el.Context) el.Element {
 			a.queuedEdit.focusPending = false
 		}
 	}
-	queuedArea := a.attachPasteReader(el.TextArea().
-		ID(queuedID).Name("待发送消息内容").
+	queuedArea := a.attachPasteReader(inputnav.TextArea(cx, queuedID).Name("待发送消息内容").
 		Bind(&a.queuedEdit.draft).ReadOnly(a.queuedBusy()).
 		Placeholder("输入要发送给 Agent 的追加指令…").
 		TextSize(bodySize).TextColor(ui.ink).
@@ -1418,7 +1416,7 @@ func (a *client) renderInbox(cx *el.Context, root *el.DivEl) {
 		}
 		if a.hasProject(g.id) && wide {
 			addBtn := el.Div().Size(el.Dp(44)).NoShrink().Rounded(22).Center().
-				Name("在 "+g.name+" 新建任务").
+				Name("在 " + g.name + " 新建任务").
 				Active(func(s *el.Style) { s.Bg(ui.subtleHover) }).
 				OnClick(func() {
 					if !a.busy {
@@ -1582,7 +1580,7 @@ func (a *client) renderHostSwitcherPopover(cx *el.Context) el.Element {
 			iconFg = ui.accentInk
 		}
 		nameRow := row().Gap(6).Child(
-			el.Text(d.Name).Medium().TextSize(subSize+1).MaxLines(1).TextColor(ui.ink).Grow().W(el.Dp(0)),
+			el.Text(d.Name).Medium().TextSize(subSize + 1).MaxLines(1).TextColor(ui.ink).Grow().W(el.Dp(0)),
 		)
 		if st, ok := a.deviceStatuses[d.ID]; ok || a.service != nil {
 			nameRow.Child(st.badge())

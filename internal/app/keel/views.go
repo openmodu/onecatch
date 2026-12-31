@@ -526,7 +526,7 @@ func (a *app) composer(cx *el.Context) el.Element {
 	if a.task == nil {
 		rows = 3
 	}
-	input := messageInput("prompt", "任务指令", hint, rows, 10, a.send, func(e el.KeyEvent) bool {
+	input := messageInput(cx, "prompt", "任务指令", hint, rows, 10, a.send, func(e el.KeyEvent) bool {
 		return a.composerSkillKey(cx, e) || a.composerMentionKey(cx, e)
 	}).PasteReader(a.readClipboard).OnPaste(a.pasteTaskAttachments).OnPasteError(a.fail).Document(&a.promptDocument).OnChange(func(text string) { a.prompt = text }).Scrollbars(el.ScrollbarAlways).WFull()
 	if a.skillPicker.open || a.mentionPicker.open {
@@ -904,7 +904,7 @@ func (a *app) requestMessage(cx *el.Context, e *entry) el.Element {
 			if question.MultiSelect {
 				placeholder = "可补充其他回答…"
 			}
-			input := field("answer/"+key, placeholder, &answer).ReadOnly(busy || !active).OnChange(func(value string) { a.answers[key] = value }).WFull().MinH(el.Dp(34))
+			input := field(cx, "answer/"+key, placeholder, &answer).ReadOnly(busy || !active).OnChange(func(value string) { a.answers[key] = value }).WFull().MinH(el.Dp(34))
 			if question.IsSecret {
 				input.Password()
 			}
