@@ -824,12 +824,56 @@ func TestTeamInlineToolApproval(t *testing.T) {
 	}
 }
 
+func TestTeamGlobalChatPickerIndependentOfGoal(t *testing.T) {
+	applyPalette(false)
+	a := teamTestApp(t)
+	a.ui.Preferences.Mode = "team"
+	a.ui.Preferences.Collapsed = true
+	a.workspaces = []workspaces.Workspace{
+		{ID: "a", Name: "Alpha"}, {ID: "b", Name: "Beta"},
+		{ID: "secret", Name: "Hidden", Hidden: true}, {ID: "remote", Name: "Remote", RemoteFS: &workspaces.RemoteFS{}},
+	}
+	a.syncTeamPickers()
+	router, frame, click := alignmentRouter(el.Root(a), 480, 800, 1)
+	choose := func(label string) {
+		t.Helper()
+		btn, ok := alignmentButton(router.AppendSemantics(nil), label)
+		if !ok || btn.Bounds.Min.X < 0 || btn.Bounds.Max.X > 480 {
+			t.Fatalf("missing or clipped %q: %v", label, btn.Bounds)
+		}
+		click(btn.Bounds)
+		frame()
+	}
+	choose("全局")
+	for _, label := range []string{"Hidden", "Remote"} {
+		if _, ok := alignmentButton(router.AppendSemantics(nil), label); ok {
+			t.Fatalf("ineligible project %s", label)
+		}
+	}
+	choose("Beta")
+	a.syncTeamPickers()
+	if a.team.chatWorkspaceID != "b" || a.team.workspace.Value() != "a" {
+		t.Fatal("chat and goal pickers must be independent")
+	}
+	choose("Beta")
+	choose("全局 · 跨项目管理")
+	a.team.workspace.SetValue("b")
+	a.syncTeamPickers()
+	if a.team.chatWorkspaceID != "" || a.team.workspace.Value() != "b" {
+		t.Fatal("goal edit or sync overrode global chat")
+	}
+	choose("团队操作")
+	if _, ok := alignmentButton(router.AppendSemantics(nil), "巡检全部本地项目"); !ok {
+		t.Fatal("global inspection action missing")
+	}
+}
+
 func TestTeamDeliverySettingsAreProjectScoped(t *testing.T) {
 	applyPalette(false)
 	a := teamTestApp(t)
 	a.workspaces = []workspaces.Workspace{{ID: "a", Name: "Alpha"}, {ID: "b", Name: "Beta"}}
 	a.team.snapshot.DeliveryPolicies = map[string]domain.DeliveryPolicy{"a": {AutoPR: true}, "b": {Proactive: true}}
-	a.team.workspace.SetValue("b")
+	a.team.chatWorkspaceID = "b"
 	a.team.snapshot.DeliveryDefaults = domain.DeliveryPolicy{Proactive: true, AutoPR: true}
 	router, frame, _ := alignmentRouter(el.Root(el.ViewFunc(a.teamDeliverySettings)), 620, 600, 1)
 	m := &a.team.manage
@@ -848,7 +892,7 @@ func TestTeamDeliverySettingsAreProjectScoped(t *testing.T) {
 	}
 	m.deliveryProject.SetValue("a")
 	frame()
-	if m.proactiveSw.Value() || !m.autoPRSw.Value() || a.team.workspace.Value() != "b" {
+	if m.proactiveSw.Value() || !m.autoPRSw.Value() || a.team.chatWorkspaceID != "b" {
 		t.Fatal("mixed delivery settings or changed chat target")
 	}
 }

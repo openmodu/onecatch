@@ -260,15 +260,19 @@ func buildBrainPrompt(s domain.State, req domain.BrainRequest) string {
 	b.WriteString("2. 只有当老板纯粹在问下方团队面板中已有的信息（例如“现在有几个任务在跑”“我的记忆有哪些”“有哪些例行任务”）时，才直接据实回答而不建新任务。\n")
 	b.WriteString("3. 比例原则：小事或明确检查/修改用 workflowId=\"team_lead\" 一步闭环；只有需要规划、执行和自检的大任务再用 workflowId=\"team_goal\"。\n")
 	b.WriteString("4. 不调用任何文件或 shell 工具，仅根据下方团队状态返回严格 JSON。\n")
-	b.WriteString("5. 创建目标时必须指定 workspaceId（优先使用用户提到的项目，否则用默认项目；若当前有且仅有一个项目直接使用它）。\n")
+	if req.WorkspaceID == "" {
+		fmt.Fprintf(&b, "5. 当前为全局主会话，没有默认项目。结合用户指示、项目列表和已有任务，按项目分别派发 create_goal 或 request_briefing，每个操作必须填写项目列表中的一个 workspaceId。跨项目任务要在本轮分别派单，不能让一个项目的 Agent 进入其他仓库。用户要求全部项目时逐项目处理，每轮最多 %d 个操作，说明剩余范围。不要默认选择首个项目。多个项目无法判断目标时先询问，不要猜测或批量修改。回复按项目列出安排。\n", maxBrainActions)
+	} else {
+		b.WriteString("5. 创建目标时必须指定 workspaceId（优先使用用户提到的项目，否则用默认项目）。\n")
+	}
 	b.WriteString("6. 如果用户问“接下来该做什么 / 帮我巡检项目 / 有什么待办建议”，直接用 request_briefing 唤起幕僚长只读巡检给出候选菜单。\n")
 	b.WriteString("7. 简明安静：回复像靠谱的幕僚长，直接说结论和已安排的行动，不寒暄，不编造不存在的状态。\n")
 	b.WriteString("8. 创建或更改例行任务属于团队配置工作。用 create_goal 派发一次配置任务，workspaceId 为 noop:team，原样引用老板请求，要求 Agent 在团队目录按现有格式维护 config.toml 的 [[routine]]。不得把定时工作派发到项目里立即执行。已经有相关决定时用 answer_decision。只报告实际派发状态，不能声称已创建规则。\n")
+	b.WriteString("代码实现、修复和重构使用 engineer 并设置 implementation=true，提示词保留用户的范围和验收要求。纯问答、调查、只读检查和单独 Review 不设置此字段。不得自行扩大权限或承诺已发布。\n")
 	b.WriteString("9. 仅处理老板本轮最新消息。以本轮团队状态和权限为准，历史对话只用于理解上下文，不重复派发已执行的动作。\n")
 	b.WriteString("\n只返回一个 JSON 对象，不要包含额外解释：\n")
 	b.WriteString("{\"reply\":\"给老板的简洁中文回复\",\"actions\":[...]}\n")
 	b.WriteString("支持的 action type：\n")
-	b.WriteString("代码实现、修复和重构使用 engineer 并设置 implementation=true，提示词保留用户的范围和验收要求。纯问答、调查、只读检查和单独 Review 不设置此字段。不得自行扩大权限或承诺已发布。\n")
 	b.WriteString("- create_goal: {\"type\":\"create_goal\",\"title\":\"简短标题\",\"prompt\":\"清晰可执行的目标和验收标准\",\"workspaceId\":\"项目ID\",\"workflowId\":\"team_lead或team_goal\",\"implementation\":false,\"memberId\":\"成员ID如lead/engineer/reviewer/researcher\",\"sandbox\":\"沿用当前默认权限（full、workspace-write 或 read-only），省略此字段即可继承\",\"channels\":[\"已有频道slug或对象\"]}\n")
 	b.WriteString("- request_briefing: {\"type\":\"request_briefing\",\"workspaceId\":\"项目ID\"}\n")
 	b.WriteString("- manage_channel: {\"type\":\"manage_channel\",\"channelSlug\":\"留空新建\",\"channelName\":\"主题名\",\"channelGoal\":\"一句话主题目标\",\"archived\":false}\n")
@@ -355,7 +359,7 @@ func buildBrainPrompt(s domain.State, req domain.BrainRequest) string {
 	b.WriteString("\n### 最近频道对话\n")
 	start := max(0, len(s.Feed)-10)
 	for _, item := range s.Feed[start:] {
-		b.WriteString(fmt.Sprintf("- [%s] %s: %s\n", item.Kind, item.From, truncateFeedText(item.Text, 200)))
+		b.WriteString(fmt.Sprintf("- [%s] workspace=%q %s: %s\n", item.Kind, item.WorkspaceID, item.From, truncateFeedText(item.Text, 200)))
 	}
 
 	b.WriteString("\n## 老板最新消息\n")
@@ -391,22 +395,53 @@ func parseBrainPlan(raw string) (brainPlan, bool) {
 	return brainPlan{}, false
 }
 
+// Resolve each action independently. An empty chat scope has no implicit
+// first project, even if a previous action already picked a project.
+func brainProject(req domain.BrainRequest, id string) (domain.BrainWorkspace, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		id = req.WorkspaceID
+	}
+	if id == "" && len(req.Workspaces) == 1 {
+		return req.Workspaces[0], nil
+	}
+	if id == "" {
+		return domain.BrainWorkspace{}, errors.New("未指定目标项目，请说明要处理哪些本地项目")
+	}
+	for _, w := range req.Workspaces {
+		if w.ID == id {
+			return w, nil
+		}
+	}
+	if id == req.WorkspaceID && len(req.Workspaces) == 0 {
+		return domain.BrainWorkspace{ID: id}, nil
+	}
+	return domain.BrainWorkspace{}, fmt.Errorf("项目 %q 不在可用本地项目列表中", id)
+}
+
 func (u *Usecase) executeBrainActions(ctx context.Context, s domain.State, req domain.BrainRequest, actions []domain.BrainAction) ([]string, []string) {
 	var summaries []string
 	var failures []string
 	defaultSandbox := access.Resolve(req.Sandbox, "workspace-write", false)
 	for i, act := range actions {
 		if i >= maxBrainActions {
+			failures = append(failures, fmt.Sprintf("本轮最多处理 %d 项操作，剩余 %d 项未执行", maxBrainActions, len(actions)-i))
 			break
 		}
 		switch strings.TrimSpace(act.Type) {
 		case "create_goal":
 			wsID := strings.TrimSpace(act.WorkspaceID)
-			if wsID == "" {
-				wsID = req.WorkspaceID
-			}
-			if wsID == "" && len(req.Workspaces) == 1 {
-				wsID = req.Workspaces[0].ID
+			var projectLabel string
+			if act.IntervalMinutes <= 0 && wsID != domain.RoutineWorkspace {
+				w, err := brainProject(req, wsID)
+				if err != nil {
+					failures = append(failures, err.Error())
+					continue
+				}
+				wsID = w.ID
+				if req.WorkspaceID == "" && w.Name != "" {
+					projectLabel = w.Name + " · "
+				}
 			}
 			wfID := strings.TrimSpace(act.WorkflowID)
 			if wfID == "" {
@@ -465,9 +500,9 @@ func (u *Usecase) executeBrainActions(ctx context.Context, s domain.State, req d
 				Sandbox:        sandbox,
 			})
 			if err != nil {
-				failures = append(failures, "创建目标失败："+err.Error())
+				failures = append(failures, projectLabel+"创建目标失败："+err.Error())
 			} else {
-				summaries = append(summaries, "已创建目标："+created.Title)
+				summaries = append(summaries, "已创建目标："+projectLabel+created.Title)
 			}
 		case "update_goal":
 			existing, ok := findJobByID(s.Jobs, act.JobID)
@@ -550,17 +585,15 @@ func (u *Usecase) executeBrainActions(ctx context.Context, s domain.State, req d
 				summaries = append(summaries, "已保存主题频道："+saved.Name)
 			}
 		case "request_briefing":
-			wsID := strings.TrimSpace(act.WorkspaceID)
-			if wsID == "" {
-				wsID = req.WorkspaceID
+			w, err := brainProject(req, act.WorkspaceID)
+			if err != nil {
+				failures = append(failures, err.Error())
+				continue
 			}
-			if wsID == "" && len(req.Workspaces) == 1 {
-				wsID = req.Workspaces[0].ID
-			}
-			if _, err := u.RequestBriefing(ctx, wsID); err != nil {
-				failures = append(failures, "启动幕僚长巡检失败："+err.Error())
+			if _, err := u.RequestBriefing(ctx, w.ID); err != nil {
+				failures = append(failures, w.Name+"启动幕僚长巡检失败："+err.Error())
 			} else {
-				summaries = append(summaries, "已安排幕僚长只读巡检")
+				summaries = append(summaries, "已安排幕僚长只读巡检："+w.Name)
 			}
 		case "save_memory":
 			if err := u.SaveMemory(ctx, domain.Memory{Category: domain.NormalizeMemoryCategory(act.Category), Text: act.Text, WorkspaceID: strings.TrimSpace(act.WorkspaceID)}); err != nil {

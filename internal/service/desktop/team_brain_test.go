@@ -215,3 +215,53 @@ func TestTeamBrainResumesAcrossModelsAndInterruptions(t *testing.T) {
 		})
 	}
 }
+
+func TestServiceTeamChatGlobalProjectDispatch(t *testing.T) {
+	svc := newTeamTestApp(t)
+	ctx := context.Background()
+	if err := svc.InitializeSettings(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.EnsureBuiltinDefinitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	projects := map[string]string{}
+	for _, name := range []string{"Alpha", "Beta"} {
+		w, err := svc.AddWorkspace(ctx, AddWorkspaceInput{Name: name, Path: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		projects[name] = w.ID
+	}
+	stub := &stubBrainRunner{plan: `{"reply":"分别安排两项检查","actions":[
+	{"type":"create_goal","title":"检查 API","prompt":"核对接口","workspaceId":"` + projects["Alpha"] + `","sandbox":"full"},
+	{"type":"create_goal","title":"检查调用方","prompt":"核对调用方","workspaceId":"` + projects["Beta"] + `"},
+	{"type":"create_goal","title":"无项目","prompt":"查验"},
+	{"type":"request_briefing","workspaceId":"unknown"}]}`}
+	reply, err := svc.teamChatWithRunner(ctx, domain.BrainRequest{Text: "检查 Alpha 和 Beta", Sandbox: "read-only", Workspaces: []domain.BrainWorkspace{{ID: "unknown", Name: "Injected"}}}, stub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range []string{"全局主会话", "Alpha", "Beta"} {
+		if !strings.Contains(stub.seen, part) {
+			t.Fatalf("missing %s in prompt", part)
+		}
+	}
+	if strings.Contains(stub.seen, "Injected") || strings.Contains(stub.seen, "当前默认项目 ID") || !strings.Contains(reply.Reply, "未指定目标项目") || !strings.Contains(reply.Reply, "unknown") || len(reply.Actions) != 2 {
+		t.Fatalf("unexpected routing: %+v", reply)
+	}
+	snap, err := svc.TeamSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Jobs) != 2 || len(snap.Feed) < 2 || snap.Feed[0].WorkspaceID != "" || snap.Feed[1].WorkspaceID != "" {
+		t.Fatal("global feed or job count mismatch")
+	}
+	want := map[string]string{"检查 API": projects["Alpha"], "检查调用方": projects["Beta"]}
+	for _, j := range snap.Jobs {
+		if want[j.Title] != j.WorkspaceID || j.Sandbox != "read-only" {
+			t.Fatalf("unexpected job: %+v", j)
+		}
+		delete(want, j.Title)
+	}
+}

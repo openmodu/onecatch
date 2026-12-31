@@ -113,17 +113,26 @@ func (a *Service) TeamChat(ctx context.Context, req domain.BrainRequest) (domain
 
 func (a *Service) teamChatWithRunner(ctx context.Context, req domain.BrainRequest, override teamuc.BrainRunner) (domain.BrainReply, error) {
 	workspaces, err := a.ListWorkspaces(ctx)
-	if err == nil && len(req.Workspaces) == 0 {
-		for _, w := range workspaces {
-			if w.Hidden || w.RemoteFS != nil {
-				continue
-			}
-			req.Workspaces = append(req.Workspaces, domain.BrainWorkspace{
-				ID:   w.ID,
-				Name: w.Name,
-				Path: w.Path,
-			})
+	if err != nil {
+		return domain.BrainReply{}, err
+	}
+	// Only the host knows which projects are visible and local.
+	req.Workspaces = nil
+	available := req.WorkspaceID == ""
+	for _, w := range workspaces {
+		if w.Hidden || w.RemoteFS != nil {
+			continue
 		}
+		available = available || req.WorkspaceID == w.ID
+		req.Workspaces = append(req.Workspaces, domain.BrainWorkspace{
+			ID:   w.ID,
+			Name: w.Name,
+			Path: w.Path,
+		})
+	}
+
+	if !available {
+		return domain.BrainReply{}, errors.New("主会话项目已不可用，请切换项目")
 	}
 
 	// Noop includes the effective schedule in the brain context. Ordinary chat

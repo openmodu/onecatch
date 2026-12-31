@@ -59,7 +59,7 @@ type teamState struct {
 	view                                            string
 	topicSlug                                       string
 	title, prompt, filter                           string
-	chatDraft, chatSandbox                          string
+	chatDraft, chatSandbox, chatWorkspaceID         string
 	chatDocument                                    el.InputDocument
 	unlockGate                                      map[string]bool
 	workspace, workflow, harness, access, frequency *kit.SelectView
@@ -377,7 +377,11 @@ func (a *app) sendTeamChat() {
 	if text == "" {
 		return
 	}
-	wsID := a.team.workspace.Value()
+	wsID := a.team.chatWorkspaceID
+	if wsID != "" && !a.teamChatProjectAvailable(wsID) {
+		a.team.err = "所选项目已不可用，请重新选择项目或切换到全局"
+		return
+	}
 	sandbox := a.team.chatSandbox
 	if sandbox == "" {
 		sandbox = "workspace-write"
@@ -1069,6 +1073,9 @@ func (a *app) teamFeedRow(cx *el.Context, item domain.FeedItem) el.Element {
 		if a.team.view == "channel" || a.team.view == "job" {
 			sender := item.From
 			meta := el.Div().Row().Items(el.Center).Gap(8).Child(el.Text(sender).TextSize(13).Medium(), el.Text(ts).TextSize(11).TextColor(theme.Muted), a.teamCopy(cx, item.ID, item.Text))
+			if project := a.teamWorkspaceName(item.WorkspaceID); project != "" {
+				meta.Child(el.Text(project).TextSize(11).TextColor(theme.Muted).MaxLines(1))
+			}
 			body := el.Div().Grow().W(el.Dp(0)).Gap(7).Child(meta, a.teamBody(cx, item.ID, item.Text))
 			if a.team.view == "channel" && item.TaskID != "" {
 				open := button("查看对话", func() {
@@ -1320,18 +1327,21 @@ func (a *app) teamComposerWorkspacePicker(cx *el.Context) el.Element {
 	if a.team.chatWorkspacePop == nil {
 		pop := kit.Popover(el.ViewFunc(func(cx *el.Context) el.Element {
 			col := el.Div().ID("team-composer-workspace-options").Gap(2).MaxH(el.Dp(280)).ScrollY()
-			col.Child(el.Text(uiText("选择项目")).TextSize(11).TextColor(theme.Muted).Px(8).Py(4))
+			col.Child(el.Text(uiText("主会话范围")).TextSize(11).TextColor(theme.Muted).Px(8).Py(4))
+			choose := func(id string) {
+				a.team.chatWorkspaceID = id
+				a.team.chatWorkspacePop.SetValue(false)
+			}
+			col.Child(listOption(cx, "team-ws-global", "全局 · 跨项目管理", uiassets.Lucide(cx, "blocks", 15, theme.Muted),
+				func() { choose("") }, a.team.chatWorkspaceID == "", false))
 			count := 0
 			for _, w := range a.workspaces {
 				if w.Hidden || w.RemoteFS != nil {
 					continue
 				}
 				count++
-				ws := w
-				col.Child(listOption(cx, "team-ws/"+ws.ID, ws.Name, uiassets.Lucide(cx, "folder", 15, theme.Muted), func() {
-					a.team.workspace.SetValue(ws.ID)
-					a.team.chatWorkspacePop.SetValue(false)
-				}, a.team.workspace.Value() == ws.ID, false))
+				col.Child(listOption(cx, "team-ws/"+w.ID, w.Name, uiassets.Lucide(cx, "folder", 15, theme.Muted),
+					func() { choose(w.ID) }, a.team.chatWorkspaceID == w.ID, false))
 			}
 			if count == 0 {
 				col.Child(el.Text(uiText("暂无可用项目")).TextSize(12).TextColor(theme.Muted).Px(8).Py(6))
@@ -1342,18 +1352,17 @@ func (a *app) teamComposerWorkspacePicker(cx *el.Context) el.Element {
 			panel.P(6).Rounded(12).Name("选择项目")
 		})
 		pop.Trigger(el.ViewFunc(func(cx *el.Context) el.Element {
-			label := "选择项目"
-			fg := theme.Muted
-			if wsID := a.team.workspace.Value(); wsID != "" {
-				if name := a.teamWorkspaceName(wsID); name != "" {
-					label = name
-					fg = theme.Text
+			label, icon := "全局", "blocks"
+			if id := a.team.chatWorkspaceID; id != "" {
+				label, icon = a.teamWorkspaceName(id), "folder"
+				if !a.teamChatProjectAvailable(id) {
+					label = "项目不可用"
 				}
 			}
-			row := el.Div().ID("team-composer-workspace").Name(label).Role("button").Focusable(true).Row().Items(el.Center).Gap(4).H(el.Dp(30)).Px(7).Rounded(12).CursorPointer().Hover(func(s *el.Style) { s.Bg(theme.SubtleHover) }).FocusStyle(neutralFocus).OnClick(func() { a.team.chatWorkspacePop.Toggle() }).Child(uiassets.Lucide(cx, "plus", 17, theme.Text))
-			if fg != theme.Muted {
-				row.Child(el.Text(label).TextSize(12).TextColor(fg).MaxW(el.Dp(85)).MaxLines(1))
-			}
+			row := el.Div().ID("team-composer-workspace").Name(label).Role("button").Focusable(true).Row().Items(el.Center).Gap(4).H(el.Dp(30)).Px(7).Rounded(12).CursorPointer().Hover(func(s *el.Style) { s.Bg(theme.SubtleHover) }).FocusStyle(neutralFocus).OnClick(func() { a.team.chatWorkspacePop.Toggle() }).Child(
+				uiassets.Lucide(cx, icon, 15, theme.Muted),
+				el.Text(label).TextSize(12).TextColor(theme.Text).MaxW(el.Dp(85)).MaxLines(1),
+				uiassets.Lucide(cx, "chevron-down", 12, theme.Muted))
 			return row
 		}))
 		a.team.chatWorkspacePop = pop

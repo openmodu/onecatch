@@ -2,6 +2,7 @@ package keeldesktop
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image/color"
 	"slices"
@@ -135,7 +136,11 @@ func (a *app) teamSidebar(cx *el.Context, height float32, peek bool) el.Element 
 		if selected {
 			fg = theme.PrimaryText
 		}
-		meta := el.Div().Row().WFull().Items(el.Center).Gap(5).Child(teamDot(c), el.Text(member+" · "+teamStatus(j)).TextSize(11).TextColor(theme.Muted).MaxLines(1).Grow().W(el.Dp(0)))
+		who := member
+		if project := a.teamWorkspaceName(j.WorkspaceID); project != "" {
+			who = project + " · " + member
+		}
+		meta := el.Div().Row().WFull().Items(el.Center).Gap(5).Child(teamDot(c), el.Text(who+" · "+teamStatus(j)).TextSize(11).TextColor(theme.Muted).MaxLines(1).Grow().W(el.Dp(0)))
 		if !teamActivity(j).IsZero() {
 			meta.Child(el.Text(teamAge(j)).TextSize(11).TextColor(theme.Muted).MaxLines(1))
 		}
@@ -252,6 +257,9 @@ func (a *app) teamToolbar(cx *el.Context) el.Element {
 				s.manage.editing = ""
 				s.access.SetValue(s.chatSandbox)
 				a.syncTeamPickers()
+				if a.teamChatProjectAvailable(s.chatWorkspaceID) {
+					s.workspace.SetValue(s.chatWorkspaceID)
+				}
 				s.form = true
 			})
 			action("routine", "例行任务", "play", func() { a.selectTeamPage("routine") })
@@ -262,9 +270,16 @@ func (a *app) teamToolbar(cx *el.Context) el.Element {
 			action("read", "全部已读", "check", func() {
 				a.teamAction(func(ctx context.Context) error { return a.backend.service.MarkTeamFeedRead(ctx, "") })
 			})
-			action("briefing", "幕僚长巡检", "sparkles", func() {
-				ws := s.workspace.Value()
-				a.teamAction(func(ctx context.Context) error { _, err := a.backend.service.RequestTeamBriefing(ctx, ws); return err })
+			briefingID := s.chatWorkspaceID
+			if j := s.conversationJob(); j != nil {
+				briefingID = j.WorkspaceID
+			}
+			briefingLabel := "巡检全部本地项目"
+			if briefingID != "" {
+				briefingLabel = "幕僚长巡检 · " + a.teamWorkspaceName(briefingID)
+			}
+			action("briefing", briefingLabel, "sparkles", func() {
+				a.requestTeamBriefings(briefingID)
 			})
 			pause := !s.snapshot.Paused
 			label := "暂停调度"
@@ -281,4 +296,30 @@ func (a *app) teamToolbar(cx *el.Context) el.Element {
 		}))
 	}
 	return row.Child(s.menu.Render(cx))
+}
+
+// Snapshot the visible local projects on the UI thread before dispatching.
+func (a *app) requestTeamBriefings(id string) {
+	var targets []domain.BrainWorkspace
+	for _, w := range a.workspaces {
+		if !w.Hidden && w.RemoteFS == nil && (id == "" || w.ID == id) {
+			targets = append(targets, domain.BrainWorkspace{ID: w.ID, Name: w.Name})
+		}
+	}
+	if len(targets) == 0 {
+		a.team.err = "没有可巡检的本地项目"
+		return
+	}
+	a.teamAction(func(ctx context.Context) error {
+		var failures []error
+		for _, w := range targets {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if _, err := a.backend.service.RequestTeamBriefing(ctx, w.ID); err != nil {
+				failures = append(failures, fmt.Errorf("%s：%w", w.Name, err))
+			}
+		}
+		return errors.Join(failures...)
+	})
 }
