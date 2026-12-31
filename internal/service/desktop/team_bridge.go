@@ -25,6 +25,10 @@ type teamBridge struct {
 	Token string
 }
 
+type teamSandboxRequest struct {
+	ID, JobID, Sandbox string
+}
+
 type teamCancelRequest struct {
 	ID      string
 	Attempt int
@@ -66,6 +70,11 @@ func (a *Service) ServeTeamReplies(ctx context.Context) (func(), error) {
 		case "/health":
 			w.WriteHeader(http.StatusOK)
 			return
+		case "/sandbox":
+			var in teamSandboxRequest
+			if err = dec.Decode(&in); err == nil {
+				err = a.setLocalTeamSandbox(r.Context(), in)
+			}
 		case "/cancel":
 			var in teamCancelRequest
 			if err = dec.Decode(&in); err == nil {

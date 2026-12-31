@@ -392,6 +392,7 @@ func TestTeamSessionLongUserMessageExpandToggleDoesNotCrash(t *testing.T) {
 	w.Want("发送")
 	w.Click("会话权限")
 	w.Want("任务权限")
+	w.Want("完全访问")
 	w.Click("取消")
 	w.WantNot("任务权限")
 }
@@ -490,4 +491,17 @@ func TestTeamFeishuReadUnreadReceipts(t *testing.T) {
 	ws.Want("复制待发送消息")
 	ws.Want("撤回待发送消息")
 	ws.WantNot("插队发送")
+}
+
+func TestTeamChatFullAccess(t *testing.T) {
+	a := teamTestClient(t)
+	a.prefs.Mode = "team"
+	a.team.view = "channel"
+	a.team.picker = teamPickerSandbox
+	w := windowtest.New(t, window.Options{Width: 390, Height: 820, Content: el.Root(a)})
+	w.Want("选择默认执行权限")
+	w.Click("完全访问")
+	if a.team.chatSandbox != "full" || a.team.picker != teamPickerNone {
+		t.Fatalf("access=%q picker=%v", a.team.chatSandbox, a.team.picker)
+	}
 }

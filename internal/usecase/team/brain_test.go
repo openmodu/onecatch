@@ -204,3 +204,22 @@ func TestBrainScheduleUsesOneConfigurationTask(t *testing.T) {
 		}
 	}
 }
+
+func TestBrainGoalAccessCeiling(t *testing.T) {
+	for _, tc := range []struct{ owner, plan, want string }{
+		{"full", "", "full"},
+		{"full", "full", "full"},
+		{"full", "read-only", "read-only"},
+		{"workspace-write", "full", "workspace-write"},
+		{"read-only", "full", "read-only"},
+		{"", "full", "workspace-write"},
+	} {
+		repo := &memoryRepo{s: domain.State{Version: 1, Members: domain.DefaultMembers()}}
+		u := New(repo, &brainTestExecutor{observed: map[string]Observation{}})
+		brain := &fakeBrainRunner{reply: fmt.Sprintf(`{"actions":[{"type":"create_goal","title":"test","prompt":"check","workspaceId":"ws","sandbox":%q}]}`, tc.plan)}
+		_, err := u.Chat(context.Background(), domain.BrainRequest{Text: "check", WorkspaceID: "ws", Sandbox: tc.owner}, brain)
+		if err != nil || len(repo.s.Jobs) != 1 || repo.s.Jobs[0].Sandbox != tc.want {
+			t.Fatalf("owner=%q plan=%q want=%q jobs=%+v err=%v", tc.owner, tc.plan, tc.want, repo.s.Jobs, err)
+		}
+	}
+}

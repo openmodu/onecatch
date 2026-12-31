@@ -47,7 +47,7 @@ func (e teamExecutor) Run(ctx context.Context, req agentrun.Request, sink agentr
 	if !settings.HarnessEnabled(s.Harness) {
 		return agentrun.Result{}, fmt.Errorf("Agent %q 已停用", s.Harness)
 	}
-	req.Sandbox = agentrun.Sandbox(access.Limit(string(req.Sandbox), "workspace-write"))
+	req.Sandbox = agentrun.Sandbox(access.ResolveStep(string(req.Sandbox), s.Sandbox, false))
 	if s.ConfigurationTask == "" {
 		return e.app.runtimes.Run(ctx, req, sink)
 	}
@@ -184,13 +184,29 @@ func (a *Service) ChangeTeamPending(ctx context.Context, taskID string, change t
 	return a.teamQueue.ChangePending(ctx, taskID, change)
 }
 
+func (a *Service) setLocalTeamSandbox(ctx context.Context, in teamSandboxRequest) error {
+	s, err := a.teamQueue.Read(in.ID)
+	if err != nil {
+		return err
+	}
+	if in.JobID != "" && s.JobID != in.JobID {
+		return errors.New("任务与会话不匹配，请刷新后重试")
+	}
+	return a.teamQueue.SetSandbox(ctx, in.ID, in.Sandbox)
+}
+
 func (a *Service) SetTeamSandbox(ctx context.Context, jobID, taskID, sandbox string) error {
 	sandbox = strings.TrimSpace(sandbox)
-	if sandbox != "read-only" && sandbox != "workspace-write" {
-		return errors.New("自主团队仅支持只读或工作区读写权限")
+	if !access.Valid(sandbox) {
+		return errors.New("团队任务权限无效")
 	}
 	if taskID = strings.TrimSpace(taskID); taskID != "" && teamrun.IsSession(taskID) {
-		if err := a.teamQueue.SetSandbox(ctx, taskID, sandbox); err != nil {
+		in := teamSandboxRequest{ID: taskID, JobID: strings.TrimSpace(jobID), Sandbox: sandbox}
+		err := a.setLocalTeamSandbox(ctx, in)
+		if errors.Is(err, teamrun.ErrNotLocal) {
+			err = a.forwardTeamReply("sandbox", in, err)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -201,7 +217,9 @@ func (a *Service) SetTeamSandbox(ctx context.Context, jobID, taskID, sandbox str
 		}
 		for _, j := range snap.Jobs {
 			if j.ID == jobID {
-				if j.Sandbox == sandbox {
+				// A paused or queued session can change its next turn without
+				// editing the active goal, which is locked until it finishes.
+				if j.Sandbox == sandbox || (teamrun.IsSession(taskID) && domain.Busy(j.Status)) {
 					return nil
 				}
 				j.Sandbox = sandbox

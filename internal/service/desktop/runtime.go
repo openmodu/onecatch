@@ -292,9 +292,9 @@ func (r *RuntimeRegistry) Run(ctx context.Context, request agentrun.Request, sin
 		request.InterruptGrace = interruptGrace
 	}
 	if engine.SupportsInteractivePermissions(request.Runtime, request.Sandbox) && request.RunID != "" && request.PermissionHandler == nil {
-		runID, stepRunID := request.RunID, request.StepRunID
+		runID, stepRunID, grant := request.RunID, request.StepRunID, request.FullAccessGranted
 		request.PermissionHandler = func(ctx context.Context, permission agentrun.PermissionRequest) (agentrun.PermissionDecision, error) {
-			return r.awaitPermission(ctx, runID, stepRunID, permission)
+			return r.awaitPermissionWithGrant(ctx, runID, stepRunID, permission, grant)
 		}
 	}
 	if engine.SupportsInteractiveUserInput(request.Runtime) && request.RunID != "" && request.UserInputHandler == nil {
@@ -342,21 +342,47 @@ func (r *RuntimeRegistry) Close() error {
 }
 
 func (r *RuntimeRegistry) awaitPermission(ctx context.Context, runID, stepRunID string, request agentrun.PermissionRequest) (agentrun.PermissionDecision, error) {
+	return r.awaitPermissionWithGrant(ctx, runID, stepRunID, request, nil)
+}
+
+func (r *RuntimeRegistry) awaitPermissionWithGrant(ctx context.Context, runID, stepRunID string, request agentrun.PermissionRequest, grant <-chan struct{}) (agentrun.PermissionDecision, error) {
+	allow := func() (agentrun.PermissionDecision, error) {
+		if err := ctx.Err(); err != nil {
+			return agentrun.PermissionDecision{}, err
+		}
+		return agentrun.PermissionDecision{Behavior: "allow", DecisionClassification: "user_temporary"}, nil
+	}
+	select {
+	case <-grant:
+		return allow()
+	default:
+	}
 	pending := &pendingPermission{runID: runID, stepRunID: stepRunID, request: request, response: make(chan agentrun.PermissionDecision, 1)}
 	r.permissionMu.Lock()
 	r.pendingPermissions[runtimeRequestKey(runID, request.ID)] = pending
 	r.permissionMu.Unlock()
-	defer func() {
+	remove := func() {
 		r.permissionMu.Lock()
 		if r.pendingPermissions[runtimeRequestKey(runID, request.ID)] == pending {
 			delete(r.pendingPermissions, runtimeRequestKey(runID, request.ID))
 		}
 		r.permissionMu.Unlock()
-	}()
+	}
 	select {
 	case decision := <-pending.response:
+		remove()
 		return decision, nil
+	case <-grant:
+		// Preserve an explicit decision delivered before the mode change.
+		remove()
+		select {
+		case decision := <-pending.response:
+			return decision, nil
+		default:
+			return allow()
+		}
 	case <-ctx.Done():
+		remove()
 		return agentrun.PermissionDecision{}, ctx.Err()
 	}
 }

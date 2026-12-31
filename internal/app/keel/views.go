@@ -817,7 +817,7 @@ func (a *app) requestMessage(cx *el.Context, e *entry) el.Element {
 				el.Text(string(data)).Mono().TextSize(11.5).TextColor(theme.Muted).LineHeight(1.45),
 			))
 		}
-		if a.detail != nil && a.detail.Active {
+		if (a.detail != nil && a.detail.Active) || (a.team.activeStep != "" && e.step == a.team.activeStep) {
 			deny := button("拒绝", func() { a.respondPermission(e, "deny") }, kit.ButtonSecondary).Size(32).Render(cx)
 			allow := button("允许一次", func() { a.respondPermission(e, "allow_once") }, kit.ButtonDanger).Size(32).Render(cx)
 			inner.Child(el.Div().Row().Items(el.Center).Gap(8).Pt(2).Child(deny, allow))

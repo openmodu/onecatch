@@ -21,13 +21,16 @@ import (
 type pollingTeam struct {
 	worker.SharedTeam
 	worker.Engine
-	snapshot    worker.TeamSnapshot
-	calls       atomic.Int32
-	pending     *teamrun.Queue
-	pendingID   string
-	cancelTest  bool
-	cancelCalls atomic.Int32
-	stopped     atomic.Bool
+	snapshot     worker.TeamSnapshot
+	calls        atomic.Int32
+	pending      *teamrun.Queue
+	pendingID    string
+	cancelTest   bool
+	cancelCalls  atomic.Int32
+	stopped      atomic.Bool
+	fullAccess   atomic.Bool
+	approvalTest bool
+	decision     atomic.Value
 }
 
 func (*pollingTeam) Available(agentrun.Runtime) bool { return false }
@@ -59,6 +62,22 @@ func (p *pollingTeam) Session(_ context.Context, id string, offset int64) (worke
 	view.Session.Updated = p.snapshot.State.Jobs[0].LastActivityAt.Add(time.Duration(call) * time.Second)
 	if id != view.Session.ID {
 		return view, fmt.Errorf("unexpected session %s", id)
+	}
+	if p.fullAccess.Load() {
+		view.Session.Sandbox = "full"
+	}
+	if p.approvalTest {
+		view.Session.Attempt = 1
+		view.NextOffset = 125
+		perm := &agentrun.PermissionRequest{ID: "cmd/1", ToolName: "shell"}
+		if offset == 0 {
+			view.Records = []teamrun.Record{{Turn: 1, Event: agentrun.Event{Kind: agentrun.KindPermissionRequest, Permission: perm}}}
+		}
+		if p.decision.Load() != nil && offset == 125 {
+			view.NextOffset = 250
+			view.Records = []teamrun.Record{{Turn: 1, Event: agentrun.Event{Kind: agentrun.KindPermissionResolved, Permission: perm}}}
+		}
+		return view, nil
 	}
 	if p.cancelTest {
 		view.Session.Attempt = 8
@@ -440,5 +459,56 @@ func TestTeamPendingMenuThroughPairedService(t *testing.T) {
 	w.Want("消息已被修改")
 	if !a.queuedEdit.open || a.queuedEdit.draft != "修复脚本" || *draft != "独立草稿" || a.run.ID != "workbench" {
 		t.Fatal("stale action lost draft or replaced workbench")
+	}
+}
+
+func (p *pollingTeam) SetJobSandbox(_ context.Context, jobID, taskID, sandbox string) error {
+	if jobID != "j1" || taskID != "ts_1" || sandbox != "full" {
+		return fmt.Errorf("wrong sandbox request %s/%s/%s", jobID, taskID, sandbox)
+	}
+	p.fullAccess.Store(true)
+	return nil
+}
+
+func TestTeamGrantFullFromRunningConversation(t *testing.T) {
+	host := &pollingTeam{cancelTest: true}
+	a, w := openTeamTestHost(t, host)
+	waitTeamSession(t, a, w, "running", 125)
+	w.Click("会话操作")
+	w.Click("会话权限")
+	w.Click("完全访问")
+	for deadline := time.Now().Add(2 * time.Second); a.team.busy && time.Now().Before(deadline); {
+		w.Render()
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !host.fullAccess.Load() || a.team.session.session.Sandbox != "full" {
+		t.Fatalf("full access not applied: %s", a.team.session.actionErr)
+	}
+}
+
+func (p *pollingTeam) RespondPermission(_ context.Context, runID, requestID, decision string) error {
+	if runID != "ts_1" || requestID != "cmd/1" {
+		return fmt.Errorf("wrong target %s/%s", runID, requestID)
+	}
+	p.decision.Store(decision)
+	return nil
+}
+
+func TestTeamInlineToolApproval(t *testing.T) {
+	for label, want := range map[string]string{"允许一次": "allow_once", "拒绝": "deny"} {
+		t.Run(want, func(t *testing.T) {
+			host := &pollingTeam{approvalTest: true}
+			a, w := openTeamTestHost(t, host)
+			a.run.ID = "workbench"
+			a.stale = true
+			waitTeamSession(t, a, w, "running", 125)
+			w.Click(label)
+			waitTeamSession(t, a, w, "running", 250)
+			if got := host.decision.Load(); got != want {
+				t.Fatalf("decision=%v err=%s", got, a.team.session.actionErr)
+			}
+			w.WantNot("允许一次")
+			w.WantNot("需要你的明确授权")
+		})
 	}
 }

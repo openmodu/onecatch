@@ -114,6 +114,9 @@ type Request struct {
 	// helpers that do not expose approval UI.
 	RunID     string
 	StepRunID string
+	// FullAccessGranted closes when the owner enables full access during
+	// this turn. Only interactive tool approvals observe this signal.
+	FullAccessGranted <-chan struct{} `json:"-"`
 	// PermissionHandler blocks until the host approves or denies a tool call.
 	// It is never serialized to a remote worker.
 	PermissionHandler func(context.Context, PermissionRequest) (PermissionDecision, error)

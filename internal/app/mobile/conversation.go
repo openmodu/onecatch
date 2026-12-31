@@ -57,6 +57,7 @@ type messageStreamTrack struct {
 
 type message struct {
 	key, label, body, permission string
+	teamRunID                    string
 	kind                         agentrun.EventKind
 	streamID                     string
 	at                           time.Time
@@ -2053,12 +2054,23 @@ func (a *client) messageRowFrom(cx *el.Context, msgs []message, i int) el.Elemen
 		if m.permNote != "" {
 			approval.Child(note(m.permNote))
 		}
-		if m.permission != "" && !a.stale && !a.busy {
-			permID := m.permission
+		runID, permID := m.teamRunID, m.permission
+		canRespond := !a.stale && !a.busy
+		if runID != "" {
+			canRespond = !a.team.busy && a.team.session.taskID == runID
+		}
+		if permID != "" && canRespond {
+			respond := func(decision string) {
+				if runID != "" {
+					a.respondTeamPerm(runID, permID, decision)
+					return
+				}
+				a.control(permID, decision)
+			}
 			approval.Child(
 				row().Gap(10).Pt(2).Child(
-					secondaryButton("拒绝", func() { a.control(permID, "deny") }).Grow().W(el.Dp(0)),
-					primaryButton("允许一次", func() { a.control(permID, "allow_once") }, false).MinH(el.Dp(44)).Grow().W(el.Dp(0)),
+					secondaryButton("拒绝", func() { respond("deny") }).Grow().W(el.Dp(0)),
+					primaryButton("允许一次", func() { respond("allow_once") }, false).MinH(el.Dp(44)).Grow().W(el.Dp(0)),
 				),
 			)
 		}

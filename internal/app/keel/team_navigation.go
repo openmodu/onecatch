@@ -247,7 +247,13 @@ func (a *app) teamToolbar(cx *el.Context) el.Element {
 			action := func(id, label, icon string, fn func()) {
 				col.Child(listOption(cx, "team-"+id, label, uiassets.Lucide(cx, icon, 15, theme.Text), func() { s.menu.SetValue(false); fn() }, false, s.busy))
 			}
-			action("new", "新建目标", "plus", func() { a.selectTeamPage("tasks"); s.manage.editing = ""; a.syncTeamPickers(); s.form = true })
+			action("new", "新建目标", "plus", func() {
+				a.selectTeamPage("tasks")
+				s.manage.editing = ""
+				s.access.SetValue(s.chatSandbox)
+				a.syncTeamPickers()
+				s.form = true
+			})
 			action("routine", "例行任务", "play", func() { a.selectTeamPage("routine") })
 			action("project", "添加项目", "folder", a.newProject)
 			if s.detail == nil && s.view == "channel" {

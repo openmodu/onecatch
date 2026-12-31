@@ -152,7 +152,7 @@ func (a *app) teamConversationInfo(fallback string) (title, member, status, meta
 			meta = append(meta, "只读")
 		case "workspace-write":
 			meta = append(meta, "工作区读写")
-		case "danger-full-access":
+		case "full", "danger-full-access":
 			meta = append(meta, "完全访问")
 		}
 	} else if c.task != nil {
@@ -353,9 +353,13 @@ func (a *app) pollTeamConversation() {
 				l.waiting = waiting
 				changed = true
 			}
-			changed = changed || l.err != "" || session.Status != l.status || l.summary != session.Summary || l.workspaceID != session.WorkspaceID || l.harness != session.Harness || l.model != session.Model || l.attempt != session.Attempt
+			changed = changed || l.err != "" || session.Status != l.status || l.summary != session.Summary || l.workspaceID != session.WorkspaceID || l.harness != session.Harness || l.model != session.Model || l.sandbox != session.Sandbox || l.attempt != session.Attempt
 			changed = c.team.pending.sync(session) || changed
 			l.jobID, l.attempt = session.JobID, session.Attempt
+			c.team.activeStep = ""
+			if session.Status == "running" {
+				c.team.activeStep = fmt.Sprintf("%s-%d", id, session.Attempt)
+			}
 			l.err, l.title, l.status, l.summary, l.offset = "", session.Title, session.Status, session.Summary, next
 			l.workspaceID, l.harness, l.model, l.sandbox = session.WorkspaceID, session.Harness, session.Model, session.Sandbox
 			for _, r := range records {

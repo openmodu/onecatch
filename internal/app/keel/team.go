@@ -14,6 +14,7 @@ import (
 	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/markdown"
 	"github.com/dyike/keel/ui/theme"
+	accessui "github.com/openmodu/onecatch/internal/app/access"
 	uiassets "github.com/openmodu/onecatch/internal/app/keel/assets"
 	domain "github.com/openmodu/onecatch/internal/domain/team"
 	desktopservice "github.com/openmodu/onecatch/internal/service/desktop"
@@ -22,6 +23,7 @@ import (
 )
 
 type teamState struct {
+	activeStep                                      string
 	pending                                         *teamPendingList
 	log                                             teamLog
 	selection                                       markdown.SelectionGroup
@@ -57,7 +59,7 @@ type teamState struct {
 	view                                            string
 	topicSlug                                       string
 	title, prompt, filter                           string
-	chatDraft                                       string
+	chatDraft, chatSandbox                          string
 	chatDocument                                    el.InputDocument
 	unlockGate                                      map[string]bool
 	workspace, workflow, harness, access, frequency *kit.SelectView
@@ -238,9 +240,9 @@ func (a *app) initTeamUI() {
 	})
 	a.team.workflow = teamSelect("team_lead").Hint("执行策略")
 	a.team.harness = teamSelect("").Hint("选择 Agent")
-	a.team.access = teamSelect("workspace-write", kit.SelectOption{Value: "read-only", Label: "只读观察"}, kit.SelectOption{Value: "workspace-write", Label: "工作区读写"}).RenderValue(func(cx *el.Context, entries []kit.SelectOption) el.Element {
-		return el.Div().Row().Child(accessValue(cx, entries[0].Value, entries[0].Label))
-	})
+	a.team.chatSandbox = "workspace-write"
+	a.team.access = newAccessSelect()
+	a.team.access.SetValue("workspace-write")
 	a.team.frequency = teamSelect("0", cadenceOptions(0, true)...)
 	a.loadTeam()
 	go func() {
@@ -376,7 +378,7 @@ func (a *app) sendTeamChat() {
 		return
 	}
 	wsID := a.team.workspace.Value()
-	sandbox := a.team.access.Value()
+	sandbox := a.team.chatSandbox
 	if sandbox == "" {
 		sandbox = "workspace-write"
 	}
@@ -1357,39 +1359,27 @@ func (a *app) teamComposerAccessPicker(cx *el.Context) el.Element {
 		pop := kit.Popover(el.ViewFunc(func(cx *el.Context) el.Element {
 			col := el.Div().ID("team-composer-access-options").Gap(2)
 			col.Child(el.Text(uiText("执行权限")).TextSize(11).TextColor(theme.Muted).Px(8).Py(4))
-			for _, opt := range []struct {
-				value, label, icon string
-			}{
-				{"read-only", "只读观察", "lock"},
-				{"workspace-write", "工作区读写", "shield-check"},
-			} {
-				o := opt
-				col.Child(listOption(cx, "team-access/"+o.value, o.label, uiassets.Lucide(cx, o.icon, 15, theme.Text), func() {
-					a.team.access.SetValue(o.value)
+			for _, o := range accessui.Options() {
+				tint := theme.Text
+				if o.Value == "full" {
+					tint = accessWarningColor()
+				}
+				col.Child(listOption(cx, "team-access/"+o.Value, o.Label, uiassets.Lucide(cx, o.Icon, 15, tint), func() {
+					a.team.chatSandbox = o.Value
 					a.team.chatAccessPop.SetValue(false)
-				}, a.team.access.Value() == o.value, false))
+				}, a.team.chatSandbox == o.Value, false))
 			}
 			return col
 		})).Width(210).Placement(el.Top, el.Start).PanelStyle(func(panel *el.DivEl) {
 			panel.P(6).Rounded(12).Name("执行权限")
 		})
 		pop.Trigger(el.ViewFunc(func(cx *el.Context) el.Element {
-			val := a.team.access.Value()
-			if val == "" {
-				val = "workspace-write"
-			}
-			label, icon := "工作区读写", "shield-check"
-			if val == "read-only" {
-				label, icon = "只读观察", "lock"
-			}
-			return el.Div().ID("team-composer-access").Name(label).Role("button").Focusable(true).
-				Row().Items(el.Center).Gap(6).H(el.Dp(30)).Px(9).Rounded(8).CursorPointer().
+			opt := accessui.For(a.team.chatSandbox)
+			return el.Div().ID("team-composer-access").Name(opt.Label).Role("button").Focusable(true).
+				Row().Items(el.Center).H(el.Dp(30)).Px(9).Rounded(8).CursorPointer().
 				Hover(func(s *el.Style) { s.Bg(theme.SubtleHover) }).FocusStyle(neutralFocus).
 				OnClick(func() { a.team.chatAccessPop.Toggle() }).
-				Child(
-					uiassets.Lucide(cx, icon, 15, theme.Text),
-					el.Text(label).TextSize(11).TextColor(theme.Muted).MaxLines(1),
-				)
+				Child(accessValue(cx, opt.Value, opt.Label))
 		}))
 		a.team.chatAccessPop = pop
 	}
@@ -1424,6 +1414,7 @@ func (a *app) teamTasksPage(cx *el.Context) el.Element {
 		}, kit.ButtonGhost).ID("team-pause").Loading(s.busy).Compact(true).Size(28).Render(cx),
 		teamActionBtn("新建目标", func() {
 			s.manage.editing = ""
+			s.access.SetValue(s.chatSandbox)
 			a.syncTeamPickers()
 			s.frequency.SetEntries(cadenceOptions(0, true)...)
 			s.form = !s.form

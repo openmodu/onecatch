@@ -771,3 +771,42 @@ func TestTeamPendingConversationControls(t *testing.T) {
 		t.Fatalf("wrong recall state: %+v %v", s, err)
 	}
 }
+
+func TestTeamComposerFullAccess(t *testing.T) {
+	applyPalette(false)
+	a := teamTestApp(t)
+	a.ui.Preferences.Mode = "team"
+	a.team.view = "channel"
+	router, frame, click := alignmentRouter(el.Root(a), 1100, 800, 1)
+	for _, name := range []string{"工作区访问", "完全访问"} {
+		node, ok := alignmentButton(router.AppendSemantics(nil), name)
+		if !ok {
+			t.Fatalf("missing %s", name)
+		}
+		click(node.Bounds)
+		frame()
+	}
+	a.team.access.SetValue("read-only") // Editing a goal must not change chat permissions.
+	if got := a.team.chatSandbox; got != "full" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestTeamInlineToolApproval(t *testing.T) {
+	a := teamTestApp(t)
+	a.taskID, a.runID = "ts_test", "ts_test"
+	a.team.activeStep = "ts_test-2"
+	e := &entry{step: "ts_test-2", kind: agentrun.KindPermissionRequest, permission: &agentrun.PermissionRequest{ID: "request", ToolName: "shell"}}
+	root := el.Root(el.ViewFunc(func(cx *el.Context) el.Element { return a.requestMessage(cx, e) }))
+	router, frame, _ := alignmentRouter(root, 680, 420, 1)
+	for _, label := range []string{"允许一次", "拒绝"} {
+		if _, ok := findSkillControl(router.AppendSemantics(nil), label); !ok {
+			t.Fatalf("missing %s", label)
+		}
+	}
+	e.step = "ts_test-1"
+	frame()
+	if _, ok := findSkillControl(router.AppendSemantics(nil), "允许一次"); ok {
+		t.Fatal("stale permission is actionable")
+	}
+}

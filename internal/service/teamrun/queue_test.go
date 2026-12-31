@@ -306,3 +306,17 @@ func TestCancelQueuedAndWaitingTeamSessions(t *testing.T) {
 		})
 	}
 }
+
+func TestTeamFullAccessRespectsReadOnlyPolicies(t *testing.T) {
+	for _, policy := range Policies() {
+		s := Session{Policy: policy.ID, Sandbox: "full", Pending: []Turn{{Instruction: "check"}}}
+		req, err := s.request(nil)
+		want := agentrun.SandboxFull
+		if policy.ReadOnly {
+			want = agentrun.SandboxReadOnly
+		}
+		if err != nil || req.Sandbox != want {
+			t.Fatalf("%s: sandbox=%q err=%v", policy.ID, req.Sandbox, err)
+		}
+	}
+}

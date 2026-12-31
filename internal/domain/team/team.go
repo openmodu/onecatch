@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	access "github.com/openmodu/onecatch/internal/domain/sandbox"
 )
 
 const MaxAutomaticWakes = 6
@@ -103,8 +105,8 @@ func Validate(j Job) error {
 			return err
 		}
 	}
-	if j.Sandbox != "read-only" && j.Sandbox != "workspace-write" {
-		return errors.New("自主团队仅支持只读或工作区读写权限")
+	if !access.Valid(j.Sandbox) {
+		return errors.New("团队任务权限无效")
 	}
 	return nil
 }

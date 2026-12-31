@@ -12,6 +12,7 @@ import (
 	"github.com/dyike/keel/ui/core"
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/theme"
+	accessui "github.com/openmodu/onecatch/internal/app/access"
 	"github.com/openmodu/onecatch/internal/app/keel/assets"
 	domain "github.com/openmodu/onecatch/internal/domain/team"
 	"github.com/openmodu/onecatch/internal/service/worker"
@@ -1115,9 +1116,9 @@ func (a *client) renderTeamPermissionCard(cx *el.Context, p worker.TeamLivePermi
 		))
 	}
 	denyBtn := secondaryButton("拒绝", nil).Grow().W(el.Dp(0))
-	a.attachReliableTap(cx, "team-perm-deny-"+p.RequestID, denyBtn, a.team.busy, func() { a.respondTeamPerm(p, "deny") })
+	a.attachReliableTap(cx, "team-perm-deny-"+p.RequestID, denyBtn, a.team.busy, func() { a.respondTeamPerm(p.RunID, p.RequestID, "deny") })
 	allowBtn := primaryButton("允许一次", nil, a.team.busy).MinH(el.Dp(44)).Grow().W(el.Dp(0))
-	a.attachReliableTap(cx, "team-perm-allow-"+p.RequestID, allowBtn, a.team.busy, func() { a.respondTeamPerm(p, "allow_once") })
+	a.attachReliableTap(cx, "team-perm-allow-"+p.RequestID, allowBtn, a.team.busy, func() { a.respondTeamPerm(p.RunID, p.RequestID, "allow_once") })
 	c.Child(row().Gap(10).Pt(2).Child(denyBtn, allowBtn))
 	return c
 }
@@ -2037,18 +2038,15 @@ func (a *client) renderTeamOverlay(cx *el.Context) el.Element {
 		sheet.Child(sheetHeader("选择默认执行权限"))
 		cur := cmp.Or(a.team.chatSandbox, "workspace-write")
 		list := el.Div().Gap(4)
-		for _, item := range []struct{ id, desc string }{
-			{"workspace-write", "允许团队在本地项目目录内修改文件与执行验证"},
-			{"read-only", "只允许阅读与分析，不修改任何文件"},
-		} {
+		for _, item := range accessui.Options() {
 			item := item
-			iconName, iconFg, _ := sandboxVisual(item.id)
+			iconName, iconFg, _ := sandboxVisual(item.Value)
 			if iconFg == ui.muted {
 				iconFg = ui.accentInk
 			}
-			label := runSandboxLabel(item.id)
-			list.Child(pickerRow(label, label, item.desc, assets.Lucide(cx, iconName, 14, iconFg), cur == item.id, func() {
-				a.team.chatSandbox = item.id
+			label := item.Label
+			list.Child(pickerRow(label, label, item.Description, assets.Lucide(cx, iconName, 14, iconFg), cur == item.Value, func() {
+				a.team.chatSandbox = item.Value
 				closeSheet()
 			}))
 		}
@@ -2063,18 +2061,15 @@ func (a *client) renderTeamOverlay(cx *el.Context) el.Element {
 		cur := a.effectiveTeamJobSandbox(target)
 		sheet.Child(sheetHeader("任务权限"))
 		list := el.Div().Gap(4)
-		for _, item := range []struct{ id, desc string }{
-			{"workspace-write", "允许该任务在项目目录内修改文件与运行测试"},
-			{"read-only", "只允许只读检查，不修改任何文件"},
-		} {
+		for _, item := range accessui.Options() {
 			item := item
-			iconName, iconFg, _ := sandboxVisual(item.id)
+			iconName, iconFg, _ := sandboxVisual(item.Value)
 			if iconFg == ui.muted {
 				iconFg = ui.accentInk
 			}
-			label := runSandboxLabel(item.id)
-			list.Child(pickerRow(label, label, item.desc, assets.Lucide(cx, iconName, 14, iconFg), cur == item.id, func() {
-				a.setTeamJobSandbox(target, item.id)
+			label := item.Label
+			list.Child(pickerRow(label, label, item.Description, assets.Lucide(cx, iconName, 14, iconFg), cur == item.Value, func() {
+				a.setTeamJobSandbox(target, item.Value)
 			}))
 		}
 		sheet.Child(list)
@@ -2234,7 +2229,7 @@ func (a *client) renderTeamOverlay(cx *el.Context) el.Element {
 				fg:       accessFg,
 				chevron:  true,
 				active:   accessOpen,
-				disabled: a.team.busy || statusRaw == "running" || statusRaw == "cancelling",
+				disabled: a.team.busy || statusRaw == "cancelling",
 				onClick: func() {
 					if accessOpen {
 						a.team.picker = teamPickerSessionActions
@@ -2287,22 +2282,19 @@ func (a *client) renderTeamOverlay(cx *el.Context) el.Element {
 				target = job
 			}
 			cur := a.effectiveTeamJobSandbox(target)
-			subItems := make([]pullDownMenuItem, 0, 2)
-			for _, item := range []struct{ id, desc string }{
-				{"workspace-write", "允许在项目目录内修改文件与运行测试"},
-				{"read-only", "仅允许只读检查，不修改任何文件"},
-			} {
+			subItems := make([]pullDownMenuItem, 0, 3)
+			for _, item := range accessui.Options() {
 				item := item
-				iconName, iconFg, _ := sandboxVisual(item.id)
+				iconName, iconFg, _ := sandboxVisual(item.Value)
 				subItems = append(subItems, pullDownMenuItem{
-					label:    runSandboxLabel(item.id),
-					sub:      item.desc,
+					label:    item.Label,
+					sub:      item.Description,
 					icon:     iconName,
 					fg:       iconFg,
-					checked:  cur == item.id,
+					checked:  cur == item.Value,
 					disabled: a.team.busy,
 					onClick: func() {
-						a.setTeamJobSandbox(target, item.id)
+						a.setTeamJobSandbox(target, item.Value)
 					},
 				})
 			}

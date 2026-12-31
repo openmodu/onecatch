@@ -133,7 +133,7 @@ func command(f *flag.FlagSet, cmd string) action {
 		f.StringVar(&j.Prompt, "prompt", "", "任务说明")
 		f.StringVar(&j.WorkspaceID, "project", "", "onecatch project list 中的项目 ID")
 		f.StringVar(&j.MemberID, "member", "lead", "执行成员 ID")
-		f.StringVar(&j.Sandbox, "sandbox", "read-only", "read-only 或 workspace-write")
+		f.StringVar(&j.Sandbox, "sandbox", "read-only", "read-only、workspace-write 或 full（完全访问）")
 		f.StringVar(&j.WorkflowID, "policy", "team_lead", "team_lead、team_goal 或 single_agent")
 		return func(ctx context.Context, s *desktop.Service) (any, error) {
 			if j.MemberID == "" || !slices.Contains([]string{"team_lead", "team_goal", "single_agent"}, j.WorkflowID) {

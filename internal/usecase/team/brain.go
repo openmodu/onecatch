@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	access "github.com/openmodu/onecatch/internal/domain/sandbox"
 	domain "github.com/openmodu/onecatch/internal/domain/team"
 )
 
@@ -273,7 +274,7 @@ func buildBrainPrompt(s domain.State, req domain.BrainRequest) string {
 	b.WriteString("\n只返回一个 JSON 对象，不要包含额外解释：\n")
 	b.WriteString("{\"reply\":\"给老板的简洁中文回复\",\"actions\":[...]}\n")
 	b.WriteString("支持的 action type：\n")
-	b.WriteString("- create_goal: {\"type\":\"create_goal\",\"title\":\"简短标题\",\"prompt\":\"清晰可执行的目标和验收标准\",\"workspaceId\":\"项目ID\",\"workflowId\":\"team_lead或team_goal\",\"memberId\":\"成员ID如lead/engineer/reviewer/researcher\",\"sandbox\":\"workspace-write或read-only\",\"channels\":[\"已有频道slug或对象\"]}\n")
+	b.WriteString("- create_goal: {\"type\":\"create_goal\",\"title\":\"简短标题\",\"prompt\":\"清晰可执行的目标和验收标准\",\"workspaceId\":\"项目ID\",\"workflowId\":\"team_lead或team_goal\",\"memberId\":\"成员ID如lead/engineer/reviewer/researcher\",\"sandbox\":\"沿用当前默认权限（full、workspace-write 或 read-only），省略此字段即可继承\",\"channels\":[\"已有频道slug或对象\"]}\n")
 	b.WriteString("- request_briefing: {\"type\":\"request_briefing\",\"workspaceId\":\"项目ID\"}\n")
 	b.WriteString("- manage_channel: {\"type\":\"manage_channel\",\"channelSlug\":\"留空新建\",\"channelName\":\"主题名\",\"channelGoal\":\"一句话主题目标\",\"archived\":false}\n")
 	b.WriteString("- update_goal: {\"type\":\"update_goal\",\"jobId\":\"目标ID\",\"title\":\"...\",\"prompt\":\"...\",\"sandbox\":\"...\"}\n")
@@ -398,10 +399,7 @@ func parseBrainPlan(raw string) (brainPlan, bool) {
 func (u *Usecase) executeBrainActions(ctx context.Context, s domain.State, req domain.BrainRequest, actions []domain.BrainAction) ([]string, []string) {
 	var summaries []string
 	var failures []string
-	defaultSandbox := req.Sandbox
-	if defaultSandbox != "read-only" && defaultSandbox != "workspace-write" {
-		defaultSandbox = "workspace-write"
-	}
+	defaultSandbox := access.Resolve(req.Sandbox, "workspace-write", false)
 	for i, act := range actions {
 		if i >= maxBrainActions {
 			break
@@ -420,13 +418,11 @@ func (u *Usecase) executeBrainActions(ctx context.Context, s domain.State, req d
 				wfID = "team_lead"
 			}
 			sandbox := strings.TrimSpace(act.Sandbox)
-			if sandbox != "read-only" && sandbox != "workspace-write" {
+			if !access.Valid(sandbox) {
 				sandbox = defaultSandbox
 			}
-			// Never let the brain model escalate past an owner-selected read-only ceiling.
-			if defaultSandbox == "read-only" {
-				sandbox = "read-only"
-			}
+			// The planner can narrow access, never grant more than the owner selected.
+			sandbox = access.Limit(sandbox, defaultSandbox)
 			memberID := strings.TrimSpace(act.MemberID)
 			if memberID == "" {
 				memberID = defaultLeadMember(s)
@@ -486,7 +482,7 @@ func (u *Usecase) executeBrainActions(ctx context.Context, s domain.State, req d
 			if strings.TrimSpace(act.Prompt) != "" {
 				existing.Prompt = strings.TrimSpace(act.Prompt)
 			}
-			if act.Sandbox == "read-only" || (act.Sandbox == "workspace-write" && defaultSandbox != "read-only") {
+			if access.Valid(act.Sandbox) && access.Limit(act.Sandbox, defaultSandbox) == act.Sandbox {
 				existing.Sandbox = act.Sandbox
 			}
 			if act.IntervalMinutes > 0 {

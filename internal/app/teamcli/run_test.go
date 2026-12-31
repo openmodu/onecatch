@@ -122,7 +122,11 @@ func TestTeamGoal(t *testing.T) {
 	run := cli(t, root)
 	var j domain.Job
 	args := []string{"goal", "add", "--project", id, "--member", "engineer", "--title", "Review", "--prompt", "check"}
-	run(nil, append(args, "--sandbox", "full")...)
+	run(nil, append(args, "--sandbox", "unknown")...)
+	run(&j, append(args, "--sandbox", "full")...)
+	if j.Sandbox != "full" {
+		t.Fatal(j)
+	}
 	run(&j, args...)
 	if j.WorkspaceID != id || j.MemberID != "engineer" || j.Status != "scheduled" || j.Sandbox != "read-only" {
 		t.Fatal(j)

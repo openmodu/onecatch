@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -65,7 +66,7 @@ func TestTeamGoalUsesIndependentQueueAndSurvivesServiceReopen(t *testing.T) {
 		t.Fatalf("reopen %+v %v", s, err)
 	}
 }
-func TestTeamRejectsFullAccessAndLoopingWorkflow(t *testing.T) {
+func TestTeamRejectsInvalidAccessAndLoopingWorkflow(t *testing.T) {
 	a, _ := newStorageTestApp(t)
 	ctx := context.Background()
 	_ = a.InitializeSettings(ctx)
@@ -74,9 +75,13 @@ func TestTeamRejectsFullAccessAndLoopingWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	j := domain.Job{Title: "goal", Prompt: "work", WorkspaceID: w.ID, WorkflowID: "single_agent", Sandbox: "full"}
+	j := domain.Job{Title: "goal", Prompt: "work", WorkspaceID: w.ID, WorkflowID: "single_agent", Sandbox: "unknown"}
 	if _, err := a.CreateTeamGoal(ctx, j); err == nil {
-		t.Fatal("full access accepted")
+		t.Fatal("invalid access accepted")
+	}
+	j.Sandbox = "full"
+	if created, err := a.CreateTeamGoal(ctx, j); err != nil || created.Sandbox != "full" {
+		t.Fatalf("full access goal: %+v, %v", created, err)
 	}
 	d := workflows.Normalize(workflows.Definition{ID: "looping", Name: "loop", LoopEnabled: true, Steps: []workflows.Step{{ID: "work", Name: "Work", Runtime: "codex"}}})
 	_, err = a.store.Repos.Workflows.SaveDefinition(ctx, d)
@@ -437,6 +442,9 @@ type teamDecisionRunner struct{ requests chan agentrun.Request }
 
 func (teamDecisionRunner) Runtime() agentrun.Runtime { return agentrun.RuntimeCodex }
 func (teamDecisionRunner) Available() bool           { return true }
+func (teamDecisionRunner) SupportsInteractivePermissions(s agentrun.Sandbox) bool {
+	return (&agentrun.CodexRunner{}).SupportsInteractivePermissions(s)
+}
 func (r teamDecisionRunner) Run(_ context.Context, req agentrun.Request, sink agentrun.Sink) (agentrun.Result, error) {
 	r.requests <- req
 	msg := `{"verdict":"ask_human","summary":"继续吗？","team":{"options":["继续","暂停"]}}`
@@ -480,12 +488,15 @@ func TestTeamDecisionRoundTripWithoutWorkbenchDefinitions(t *testing.T) {
 	if err != nil || len(state.Decisions) != 1 {
 		t.Fatalf("missing decision %+v %v", state, err)
 	}
+	if err = a.SetTeamSandbox(ctx, state.Jobs[0].ID, id, "full"); err != nil {
+		t.Fatal(err)
+	}
 	if err = a.AnswerTeamDecision(ctx, state.Decisions[0].ID, "继续"); err != nil {
 		t.Fatal(err)
 	}
 	waitTeamSession(t, a, id, "completed")
 	first, next := <-runner.requests, <-runner.requests
-	if !first.TeamProfile || first.Sandbox != agentrun.SandboxReadOnly || next.ResumeSessionID != "team-only" || first.RunID != next.RunID {
+	if !first.TeamProfile || first.Sandbox != agentrun.SandboxReadOnly || first.PermissionHandler == nil || next.Sandbox != agentrun.SandboxFull || next.PermissionHandler != nil || next.ResumeSessionID != "team-only" || first.RunID != next.RunID {
 		t.Fatal("wrong team context")
 	}
 	if defs, err := a.store.Repos.Workflows.ListDefinitions(ctx); err != nil || len(defs) > 0 {
@@ -538,5 +549,100 @@ func TestTeamMemberModelAtDispatch(t *testing.T) {
 	session := waitTeamSession(t, a, st.Jobs[0].TaskID, "completed")
 	if session.Model != "dispatch-model" || session.Harness != "trae" {
 		t.Fatalf("got %s %s", session.Harness, session.Model)
+	}
+}
+
+type liveTeamApprovalRunner struct {
+	teamDecisionRunner
+	done chan error
+}
+
+func (r liveTeamApprovalRunner) Run(ctx context.Context, req agentrun.Request, sink agentrun.Sink) (agentrun.Result, error) {
+	r.requests <- req
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	if req.PermissionHandler == nil {
+		err := fmt.Errorf("no interactive handler for %s", req.Sandbox)
+		r.done <- err
+		return agentrun.Result{}, err
+	}
+	for _, id := range []string{"pending", "next"} {
+		decision, err := req.PermissionHandler(ctx, agentrun.PermissionRequest{ID: id, ToolName: "shell"})
+		if err != nil || decision.Behavior != "allow" || decision.DecisionClassification != "user_temporary" {
+			err = fmt.Errorf("request %s: decision=%+v err=%v", id, decision, err)
+			r.done <- err
+			return agentrun.Result{}, err
+		}
+	}
+	r.done <- nil
+	return agentrun.Result{Succeeded: true, FinalMessage: `{"verdict":"pass","summary":"ok"}`}, nil
+}
+
+func TestTeamGrantFullDuringApproval(t *testing.T) {
+	for _, name := range []string{"desktop", "daemon"} {
+		t.Run(name, func(t *testing.T) {
+			a, _ := newStorageTestApp(t)
+			ctx := t.Context()
+			if err := a.InitializeSettings(ctx); err != nil {
+				t.Fatal(err)
+			}
+			runner := liveTeamApprovalRunner{teamDecisionRunner{make(chan agentrun.Request, 1)}, make(chan error, 1)}
+			a.runtimes.mu.Lock()
+			a.runtimes.engine = agentrun.NewEngineWithRunners(runner)
+			a.runtimes.mu.Unlock()
+			w, err := a.AddWorkspace(ctx, AddWorkspaceInput{Path: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			job, err := a.CreateTeamGoal(ctx, domain.Job{Title: "access", Prompt: "check", WorkspaceID: w.ID, WorkflowID: "single_agent", Harness: "codex", Sandbox: "workspace-write"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = a.tickTeam(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var req agentrun.Request
+			select {
+			case req = <-runner.requests:
+			case <-time.After(3 * time.Second):
+				t.Fatal("missing turn")
+			}
+			for deadline := time.Now().Add(2 * time.Second); !a.runtimes.teamNeedsInput(req.RunID); {
+				if time.Now().After(deadline) {
+					t.Fatal("missing initial approval")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			host := &hostedTeam{app: a}
+			if name == "daemon" {
+				stop, err := a.ServeTeamReplies(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer stop()
+				phone := &Service{store: a.store, teamQueue: teamrun.New(a.rootCtx, a.DataRoot(), nil, nil)}
+				defer phone.teamQueue.Close()
+				phone.initTeam()
+				host = &hostedTeam{app: phone}
+			}
+			if err = host.SetJobSandbox(ctx, "wrong", req.RunID, "full"); err == nil {
+				t.Fatal("accepted mismatched job")
+			}
+			if err = host.SetJobSandbox(ctx, job.ID, req.RunID, "full"); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-runner.done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("tool approval still blocked")
+			}
+			s := waitTeamSession(t, a, req.RunID, "completed")
+			if s.Attempt != 1 || s.Sandbox != "full" || a.runtimes.teamNeedsInput(req.RunID) {
+				t.Fatalf("bad final state: %+v", s)
+			}
+		})
 	}
 }

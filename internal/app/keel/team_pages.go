@@ -1,6 +1,7 @@
 package keeldesktop
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"slices"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/dyike/keel/ui/core"
 	"github.com/dyike/keel/ui/el"
+	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/markdown"
 	"github.com/dyike/keel/ui/theme"
 	uiassets "github.com/openmodu/onecatch/internal/app/keel/assets"
@@ -252,6 +254,7 @@ func (a *app) teamRequestBar(cx *el.Context, requests []teamRequest) el.Element 
 }
 
 type teamThread struct {
+	access     *kit.SelectView
 	draft, err string
 	sending    bool
 }
@@ -479,7 +482,30 @@ func (a *app) teamFollowUp(cx *el.Context, runID string, waiting []teamrun.Turn)
 	if t.err != "" {
 		wrap.Child(el.Text(t.err).TextSize(12).TextColor(accessWarningColor()).Px(24))
 	}
-	box := teamInputBar("team-follow-composer").Pl(14).Child(messageEditor(cx, input).Grow().W(el.Dp(0)), btn)
+	box := teamInputBar("team-follow-composer").Pl(14).Child(messageEditor(cx, input).Grow().W(el.Dp(0)))
+	if c := a.team.detail; c != nil && c.runID == runID && a.team.log.sandbox != "" {
+		if t.access == nil {
+			t.access = newAccessSelect().OnChange(func(value string) {
+				jobID := a.team.log.jobID
+				a.teamAction(func(ctx context.Context) error {
+					return a.backend.service.SetTeamSandbox(ctx, jobID, runID, value)
+				}, func() {
+					if current := a.team.detail; current != nil && current.runID == runID {
+						a.team.log.sandbox = value
+						a.team.log.refreshPending = a.team.log.reading
+						a.pollTeamConversation()
+					}
+				})
+			})
+		}
+		if t.access.Value() != a.team.log.sandbox {
+			t.access.SetValue(a.team.log.sandbox)
+		}
+		running := a.team.log.status == "running"
+		t.access.SetDisabled(a.team.busy || a.team.log.status == "cancelling" || running && a.team.log.sandbox == "full")
+		box.Child(el.Div().Row().NoShrink().W(el.Dp(148)).Child(t.access.Render(cx)))
+	}
+	box.Child(btn)
 	if len(waiting) == 0 {
 		return wrap.Child(teamInputWrap(box))
 	}

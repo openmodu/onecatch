@@ -78,7 +78,7 @@ type mobileTeamState struct {
 	pendingChatAt    time.Time
 	scrollVersion    int
 	chatWorkspaceID  string
-	chatSandbox      string // "", "read-only", "workspace-write"
+	chatSandbox      string // Empty defaults to workspace-write.
 	decisionDrafts   map[string]*string
 	unlockGates      map[string]bool
 	jobFollowDrafts  map[string]*string
@@ -484,6 +484,9 @@ func teamSessionToRunView(sess teamrun.Session, records []teamrun.Record) mobile
 			continue
 		}
 		e := rec.Event
+		if e.Kind == agentrun.KindPermissionRequest && rec.Turn != sess.Attempt {
+			continue // A previous turn's request ID may be reused after a restart.
+		}
 		if e.StreamID != "" {
 			e.StreamID = fmt.Sprintf("t%d:%s", rec.Turn, e.StreamID)
 		}
@@ -584,6 +587,9 @@ func (a *client) syncTeamSessionMessages(scrollToEnd bool) {
 	for i := range built {
 		m := &built[i]
 		m.key = prefix + m.key
+		if m.permission != "" {
+			m.teamRunID = s.taskID
+		}
 		keysChanged = keysChanged || s.messages[i].key != m.key
 		prev := previous[m.key]
 		if m.question != nil && prev != nil && prev.question != nil && reflect.DeepEqual(prev.question.request, m.question.request) {
@@ -868,14 +874,18 @@ func (a *client) submitAnswerDecision(decisionID, answer string, unlockGates boo
 	})
 }
 
-func (a *client) respondTeamPerm(p worker.TeamLivePermission, decision string) {
+func (a *client) respondTeamPerm(runID, requestID, decision string) {
 	label := "已允许工具执行"
 	if decision == "deny" {
 		label = "已拒绝工具执行"
 	}
 	a.runTeamMutation(label, func(ctx context.Context, deviceID string) error {
-		return a.service.RespondTeamPermission(ctx, deviceID, p.RunID, p.RequestID, decision)
-	}, nil)
+		return a.service.RespondTeamPermission(ctx, deviceID, runID, requestID, decision)
+	}, func() {
+		if a.team.view == "session" && a.team.session.taskID == runID {
+			a.loadTeamSession()
+		}
+	})
 }
 
 func (a *client) queuedTeamTask() string {
@@ -1023,8 +1033,8 @@ func (a *client) openTeamJobSandboxPicker(job domain.Job) {
 	if a.team.view == "session" && a.team.session.taskID == job.TaskID && a.team.session.session.Status != "" {
 		status = a.team.session.session.Status
 	}
-	if status == "running" || status == "cancelling" {
-		a.showToast("运行中请等待当前轮次结束再切换权限")
+	if status == "cancelling" {
+		a.showToast("正在取消任务，请稍后再切换权限")
 		return
 	}
 	a.team.sandboxTargetJob = job
@@ -1048,6 +1058,7 @@ func (a *client) setTeamJobSandbox(job domain.Job, sandbox string) {
 	}, func() {
 		if a.team.session.taskID == job.TaskID {
 			a.team.session.session.Sandbox = sandbox
+			a.loadTeamSession()
 		}
 		if a.team.sandboxTargetJob.ID == job.ID {
 			a.team.sandboxTargetJob.Sandbox = sandbox

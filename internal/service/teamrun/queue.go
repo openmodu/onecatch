@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	access "github.com/openmodu/onecatch/internal/domain/sandbox"
 	"github.com/openmodu/onecatch/internal/domain/team"
 	repoteam "github.com/openmodu/onecatch/internal/repo/team"
 	"github.com/openmodu/onecatch/internal/repo/workspacelock"
@@ -33,7 +34,12 @@ type Queue struct {
 	closed               bool
 	wg                   sync.WaitGroup
 	// Registered at admission and removed at completion, both under locked.
-	running map[string]context.CancelFunc
+	running map[string]activeTurn
+}
+
+type activeTurn struct {
+	stop       context.CancelFunc
+	fullAccess chan struct{}
 }
 
 func New(ctx context.Context, root string, engine Engine, capacity func(int) int) *Queue {
@@ -42,7 +48,7 @@ func New(ctx context.Context, root string, engine Engine, capacity func(int) int
 		root: dir, ctx: ctx, engine: engine, capacity: capacity,
 		config: repoteam.New(root), transactions: repoteam.New(dir),
 		leases:  workspacelock.New(filepath.Join(dir, "leases")),
-		running: make(map[string]context.CancelFunc),
+		running: make(map[string]activeTurn),
 	}
 }
 
@@ -264,7 +270,7 @@ func (q *Queue) Cancel(ctx context.Context, id string, attempt int) error {
 		case "cancelled", "cancelling":
 			return nil
 		case "running":
-			stop := q.running[id]
+			stop := q.running[id].stop
 			if stop == nil {
 				return ErrNotLocal
 			}
@@ -292,22 +298,48 @@ func (q *Queue) Cancel(ctx context.Context, id string, attempt int) error {
 
 func (q *Queue) SetSandbox(ctx context.Context, id, sandbox string) error {
 	sandbox = strings.TrimSpace(sandbox)
-	if sandbox != "read-only" && sandbox != "workspace-write" {
-		return errors.New("自主团队仅支持只读或工作区读写权限")
+	if !access.Valid(sandbox) {
+		return errors.New("团队任务权限无效")
 	}
 	return q.locked(ctx, func() error {
 		s, err := q.Read(id)
 		if err != nil {
 			return err
 		}
-		if s.Status == "running" || s.Status == "cancelling" {
-			return errors.New("请先等待当前轮次结束后再切换权限")
+		if s.Status == "cancelling" {
+			return errors.New("正在取消任务，请稍后再切换权限")
 		}
 		if s.Sandbox == sandbox {
 			return nil
 		}
+		policy, err := Lookup(s.Policy)
+		if err != nil {
+			return err
+		}
+		if policy.ReadOnly && sandbox != "read-only" {
+			return errors.New("该执行策略仅允许只读访问")
+		}
+		var grant chan struct{}
+		if s.Status == "running" {
+			// The process sandbox cannot be tightened once launched.
+			if sandbox != "full" {
+				return errors.New("运行中只能开启完全访问，其他权限请在本轮结束后切换")
+			}
+			grant = q.running[id].fullAccess
+			if grant == nil {
+				return ErrNotLocal
+			}
+		}
 		s.Sandbox = sandbox
-		return q.save(s)
+		if err := q.save(s); err != nil {
+			return err
+		}
+		// Publish only after persistence. The closed channel also covers
+		// calls arriving between dispatch and the first permission prompt.
+		if grant != nil {
+			close(grant)
+		}
+		return nil
 	})
 }
 
@@ -406,21 +438,23 @@ func (q *Queue) Pump(ctx context.Context) error {
 			}
 			limit--
 			runCtx, stop := context.WithCancel(q.ctx)
-			q.running[s.ID] = stop
+			grant := make(chan struct{})
+			q.running[s.ID] = activeTurn{stop: stop, fullAccess: grant}
 			q.wg.Add(1)
 			go func() {
 				defer q.wg.Done()
 				defer release()
 				defer stop()
-				q.execute(runCtx, s, config.ExtraGates)
+				q.execute(runCtx, s, config.ExtraGates, grant)
 			}()
 		}
 		return nil
 	})
 }
 
-func (q *Queue) execute(ctx context.Context, s Session, extra []string) {
+func (q *Queue) execute(ctx context.Context, s Session, extra []string, grant <-chan struct{}) {
 	req, err := s.request(extra)
+	req.FullAccessGranted = grant
 	var result agentrun.Result
 	if err == nil {
 		var f *os.File

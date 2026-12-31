@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/openmodu/onecatch/internal/domain/githubwait"
+	access "github.com/openmodu/onecatch/internal/domain/sandbox"
 	"github.com/openmodu/onecatch/internal/domain/team"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
@@ -115,7 +116,7 @@ func (s Session) request(extra []string) (agentrun.Request, error) {
 	if policy.ReadOnly {
 		req.Sandbox = agentrun.SandboxReadOnly
 	}
-	if req.Sandbox != agentrun.SandboxReadOnly && req.Sandbox != agentrun.SandboxWorkspaceWrite {
+	if !access.Valid(string(req.Sandbox)) {
 		return req, errors.New("团队任务权限无效")
 	}
 	req.DisallowedTools = team.DisallowedTools(turn.Override, extra)
