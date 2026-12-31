@@ -16,6 +16,7 @@ import (
 	"time"
 
 	domaintasks "github.com/openmodu/onecatch/internal/domain/tasks"
+	domainteam "github.com/openmodu/onecatch/internal/domain/team"
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
 	domainworkspaces "github.com/openmodu/onecatch/internal/domain/workspaces"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
@@ -104,7 +105,6 @@ type IDGenerator func(prefix string) string
 type RunResolution struct {
 	MaxConcurrency        int
 	InterruptGraceSeconds int
-	ExtraGates            []string
 	RuntimeSettings       map[string]domainworkflows.ResolvedRuntimeSettings
 }
 
@@ -221,7 +221,18 @@ func (s *Usecase) StartTaskResolved(ctx context.Context, taskID string, definiti
 	return s.startTask(ctx, task, definition, resolution)
 }
 
+// Old team workflows are readable history. Reject both the task and its
+// saved workflow snapshot before mutating a run or dispatching any step.
+var errArchivedTeam = errors.New("旧版团队任务已归档")
+
+func archivedTeamWorkflow(task domaintasks.Task, definition domainworkflows.Definition, run domainworkflows.Run) bool {
+	return domainteam.IsTeamWorkflow(task.WorkflowID) || domainteam.IsTeamWorkflow(definition.ID) || domainteam.IsTeamWorkflow(run.WorkflowID)
+}
+
 func (s *Usecase) startTask(ctx context.Context, task domaintasks.Task, definition domainworkflows.Definition, resolution RunResolution) (domainworkflows.Run, error) {
+	if domainteam.IsTeamWorkflow(task.WorkflowID) || domainteam.IsTeamWorkflow(definition.ID) {
+		return domainworkflows.Run{}, errArchivedTeam
+	}
 	run, err := domainworkflows.NewRun(definition, s.newID("run"), s.now())
 	if err != nil {
 		return domainworkflows.Run{}, err
@@ -229,7 +240,6 @@ func (s *Usecase) startTask(ctx context.Context, task domaintasks.Task, definiti
 	run.TaskID = task.ID
 	run.MaxConcurrency = resolution.MaxConcurrency
 	run.InterruptGraceSeconds = resolution.InterruptGraceSeconds
-	run.ExtraGates = append([]string(nil), resolution.ExtraGates...)
 	run.RuntimeSettings = resolution.RuntimeSettings
 	run, err = domainworkflows.Start(definition, run, s.now())
 	if err != nil {
@@ -274,6 +284,9 @@ func (s *Usecase) ExecuteRun(ctx context.Context, runID string) (domainworkflows
 	if err != nil {
 		return run, err
 	}
+	if archivedTeamWorkflow(task, definition, run) {
+		return run, errArchivedTeam
+	}
 	workspace, err := s.taskWorkspace(ctx, task)
 	if err != nil {
 		return run, err
@@ -299,6 +312,9 @@ func (s *Usecase) RecoverRun(ctx context.Context, runID string) (domainworkflows
 	task, err := s.tasks.GetTask(ctx, run.TaskID)
 	if err != nil {
 		return run, err
+	}
+	if archivedTeamWorkflow(task, definition, run) {
+		return run, nil
 	}
 	workspace, err := s.taskWorkspace(ctx, task)
 	if err != nil {
@@ -372,6 +388,9 @@ func (s *Usecase) ResumeRunWithProfile(ctx context.Context, runID, instruction s
 	task, err := s.tasks.GetTask(ctx, run.TaskID)
 	if err != nil {
 		return run, err
+	}
+	if archivedTeamWorkflow(task, definition, run) {
+		return run, errArchivedTeam
 	}
 	latest := profile.ModelDefinition
 	if latest == nil && definition.ID != directAgentWorkflowID {

@@ -13,8 +13,6 @@ import (
 
 	domainharnesses "github.com/openmodu/onecatch/internal/domain/harnesses"
 	domainsettings "github.com/openmodu/onecatch/internal/domain/settings"
-	"github.com/openmodu/onecatch/internal/service/nooproutines"
-	"github.com/openmodu/onecatch/internal/service/teamrun"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 	"github.com/openmodu/onecatch/pkg/localfile"
 )
@@ -280,11 +278,6 @@ func (r *RuntimeRegistry) run(ctx context.Context, request agentrun.Request, sin
 	if request.Environment == nil {
 		request.Environment = allowedEnvironment(allowlist)
 	}
-	if request.TeamProfile {
-		if home := nooproutines.New(r.dataRoot); r.dataRoot != "" && request.Workspace == home.Data() {
-			request.Environment = home.Environment(request.Environment)
-		}
-	}
 	if request.Runtime == agentrun.RuntimeModu {
 		provider := runtimeSettings.Provider
 		if request.Provider != "" {
@@ -312,11 +305,9 @@ func (r *RuntimeRegistry) run(ctx context.Context, request agentrun.Request, sin
 
 // Provider request IDs can repeat in unrelated CLI processes.
 func runtimeRequestKey(runID, id string) string {
-	if teamrun.IsSession(runID) {
-		return runID + "\x00" + id
-	}
-	return id
+	return runID + "\x00" + id
 }
+
 func (r *RuntimeRegistry) userInputSink(ctx context.Context, request agentrun.Request, sink agentrun.Sink) agentrun.Sink {
 	return func(event agentrun.Event) {
 		// Install the waiter before publishing the card. A fast click must not

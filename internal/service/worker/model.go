@@ -80,6 +80,10 @@ type Info struct {
 }
 
 type Health struct {
+	OS              string          `json:"os,omitempty"`
+	Arch            string          `json:"arch,omitempty"`
+	Active          int             `json:"active,omitempty"`
+	Capacity        int             `json:"capacity,omitempty"`
 	DefaultRuntime  string          `json:"defaultRuntime,omitempty"`
 	DefaultSandbox  string          `json:"defaultSandbox,omitempty"`
 	WorkerID        string          `json:"workerId"`
@@ -170,6 +174,7 @@ type WorkspacePatch struct {
 }
 
 type ExecuteRequest struct {
+
 	// RunID correlates this execution with an interrupt call. The coordinator
 	// generates it; the worker keys its in-flight run registry on it so
 	// POST /v1/runs/{runID}/interrupt can find and stop the right run.

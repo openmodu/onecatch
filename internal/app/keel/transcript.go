@@ -14,6 +14,7 @@ import (
 )
 
 type entry struct {
+	teamMedia      []string
 	key            string
 	step, stream   string
 	seq            int64
@@ -285,7 +286,7 @@ func (t *transcript) visible() []*entry {
 		if e.permission != nil && t.resolvedPermissions[requestKey(e.step, e.permission.ID)] || e.question != nil && t.resolvedQuestions[requestKey(e.step, e.question.ID)] {
 			continue
 		}
-		if e.text == "" && len(e.attachments) == 0 && e.permission == nil && e.question == nil && e.kind != agentrun.KindToolResult {
+		if e.text == "" && len(e.teamMedia) == 0 && len(e.attachments) == 0 && e.permission == nil && e.question == nil && e.kind != agentrun.KindToolResult {
 			continue
 		}
 		if !t.complete && !t.omittedBefore.IsZero() && (e.user || e.kind == kindTransition) {

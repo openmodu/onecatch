@@ -172,7 +172,7 @@ func TestTeamMacCaptionSeparatesTextFromMoveHandle(t *testing.T) {
 	for _, scale := range []int{1, 2} {
 		root := el.Root(el.ViewFunc(func(cx *el.Context) el.Element { return a.headerForPlatform(cx, "darwin") }))
 		router, _, _ := alignmentRouter(root, 1040, int(mainTitleBarHeight), scale)
-		for _, label := range []string{"测试任务", "已完成", "未指定成员 · trae · gpt-5.4", "返回上一页", "任务概览", "团队操作", "展开侧栏"} {
+		for _, label := range []string{"测试任务", "已完成", "未指定成员 · trae · gpt-5.4", "返回上一页", "任务概览", "服务设置", "展开侧栏"} {
 			n, ok := alignmentNode(router.AppendSemantics(nil), label, false)
 			if !ok {
 				n, ok = alignmentButton(router.AppendSemantics(nil), label)
@@ -222,9 +222,9 @@ func TestTeamMainCaptionSharesNativeCenter(t *testing.T) {
 			root := el.Root(el.ViewFunc(func(cx *el.Context) el.Element { return a.headerForPlatform(cx, "darwin") }))
 			router, _, _ := alignmentRouter(root, width, int(mainTitleBarHeight), scale)
 			nodes := router.AppendSemantics(nil)
-			labels := []string{"展开侧栏", "主会话", "调度中", "团队操作"}
+			labels := []string{"展开侧栏", "主会话", "团队服务已连接", "服务设置", "团队操作"}
 			if width > 540 {
-				labels = append(labels[:3], "5 位成员已启用", "团队操作")
+				labels = append(labels[:3], "5 位成员已启用", "服务设置", "团队操作")
 			}
 			last := 0
 			for _, label := range labels {

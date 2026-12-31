@@ -215,7 +215,7 @@ func (a *app) Render(cx *el.Context) el.Element {
 	if a.ui.SearchPalette != nil {
 		root.Child(a.renderSearchPalette(cx))
 	}
-	root.Child(a.conversationImagePreview(cx), a.projectDialog.Render(cx), a.ui.Customize.Render(cx), a.confirmation.Render(cx), a.ui.TaskDialog.Render(cx))
+	root.Child(a.team.media.Render(cx), a.conversationImagePreview(cx), a.projectDialog.Render(cx), a.ui.Customize.Render(cx), a.confirmation.Render(cx), a.ui.TaskDialog.Render(cx))
 	if a.page == "skills" {
 		if a.skills.Create == nil {
 			a.initSkillWorkspace()
@@ -763,6 +763,9 @@ func (a *app) messageEntry(cx *el.Context, e *entry, index int) el.Element {
 				bubble.Child(a.userMessageContent(cx, e))
 			}
 		}
+		if len(e.teamMedia) > 0 {
+			bubble.Gap(10).Child(a.teamMedia(e.teamMedia))
+		}
 		if len(e.attachments) > 0 {
 			bubble.Gap(10).Child(a.conversationAttachments(cx, e.attachments, e.key, false))
 		}
@@ -785,7 +788,7 @@ func (a *app) messageEntry(cx *el.Context, e *entry, index int) el.Element {
 			a.conversation.messages[e.key] = message
 		}
 		message.Content(el.ViewFunc(func(cx *el.Context) el.Element { return a.conversationDocument(cx, e, false) }))
-		content.Child(el.Div().ID("message/"+e.key).WFull().Px(2).Child(message.Render(cx), a.messageActions(cx, e, false)))
+		content.Child(el.Div().ID("message/"+e.key).WFull().Px(2).Child(message.Render(cx), a.teamMedia(e.teamMedia), a.messageActions(cx, e, false)))
 	} else {
 		content.Child(a.requestMessage(cx, e))
 	}
@@ -823,7 +826,7 @@ func (a *app) requestMessage(cx *el.Context, e *entry) el.Element {
 				el.Text(string(data)).Mono().TextSize(11.5).TextColor(theme.Muted).LineHeight(1.45),
 			))
 		}
-		if (a.detail != nil && a.detail.Active) || (a.team.activeStep != "" && e.step == a.team.activeStep) {
+		if a.detail != nil && a.detail.Active {
 			deny := button("拒绝", func() { a.respondPermission(e, "deny") }, kit.ButtonSecondary).Size(32).Render(cx)
 			allow := button("允许一次", func() { a.respondPermission(e, "allow_once") }, kit.ButtonDanger).Size(32).Render(cx)
 			inner.Child(el.Div().Row().Items(el.Center).Gap(8).Pt(2).Child(deny, allow))

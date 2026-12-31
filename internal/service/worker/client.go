@@ -297,6 +297,17 @@ func (c *Client) do(ctx context.Context, config Config, method, path string, inp
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return decodeRemoteError(response)
 	}
+	if media, ok := output.(*teamMediaBytes); ok && response.Header.Get("Content-Type") == "application/octet-stream" {
+		data, err := io.ReadAll(io.LimitReader(response.Body, MaxSharedVideoBytes+1))
+		if err != nil {
+			return err
+		}
+		if len(data) > MaxSharedVideoBytes {
+			return errors.New("附件超过 50 MiB")
+		}
+		*media = data
+		return nil
+	}
 	if output == nil {
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 1<<20))
 		return nil

@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	domaintasks "github.com/openmodu/onecatch/internal/domain/tasks"
-	domainteam "github.com/openmodu/onecatch/internal/domain/team"
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
@@ -110,12 +109,6 @@ func responseContract(definition domainworkflows.Definition, step domainworkflow
 		"Verdicts:",
 		"- `pass`: this step is done.",
 	}
-	if domainteam.IsTeamWorkflow(definition.ID) && definition.ID != "team_judge" {
-		lines = append(lines,
-			`- Optional team output: "team":{"followups":[{"title":"...","prompt":"self-contained task","memberId":"engineer"}],"lessons":["durable lesson"],"options":["A: ...","B: ..."],"recommendation":"A","attention":{"reason":"risk|milestone|blocker","why":"why it deserves the owner's briefing"},"channels":["existing-slug",{"name":"topic","goal":"one-line topic goal"}]}. At most 8 followups/lessons, 6 options, and 3 channels. Use ask_human for decisions. Memories are proposals, not permissions.`,
-			`- delegate: split independent work into followups and pause this step until children finish. Include team.followups. Only delegate work inside the owner's goal and workspace. Do not delegate work that depends on the paused parent completing. Maximum nesting is 4. Use pass with followups only for optional additional work.`,
-		)
-	}
 	if len(rework) > 0 {
 		targets := make([]string, 0, len(rework))
 		for _, edge := range rework {
@@ -127,7 +120,7 @@ func responseContract(definition domainworkflows.Definition, step domainworkflow
 		}
 	}
 	lines = append(lines, "- `ask_human`: you need a decision only a person can make; put the question in summary.")
-	lines = append(lines, `- `+"`wait`"+`: release this step while waiting for an existing GitHub Actions run. Include "wait":{"kind":"github-actions","url":"https://github.com/OWNER/REPO/actions/runs/ID"} and describe what remains in summary. Team mode checks it without running a model and resumes when completed. In Workbench the user resumes manually. For an existing pull request use kind github-pull with https://github.com/OWNER/REPO/pull/ID (closed or merged); for a deployment use github-deployment with https://api.github.com/repos/OWNER/REPO/deployments/ID. Verify the final result after waking. Never use wait for human approval; use ask_human.`)
+	lines = append(lines, `- `+"`wait`"+`: release this step while waiting for an existing GitHub Actions run. Include "wait":{"kind":"github-actions","url":"https://github.com/OWNER/REPO/actions/runs/ID"} and describe what remains in summary. The user resumes the workflow manually. For an existing pull request use kind github-pull with https://github.com/OWNER/REPO/pull/ID (closed or merged); for a deployment use github-deployment with https://api.github.com/repos/OWNER/REPO/deployments/ID. Verify the final result after waking. Never use wait for human approval; use ask_human.`)
 	if len(rework) == 0 {
 		lines = append(lines, "", "If you finish without the JSON object, your final reply is taken as a pass and used as your summary.")
 	}

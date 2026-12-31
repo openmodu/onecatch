@@ -95,7 +95,7 @@ func DisconnectDshWeb() error {
 }
 
 func localDshWeb(ctx context.Context, req Request) (*dshWeb, error) {
-	if req.Ephemeral || req.Remote != nil || req.TeamProfile || req.Workspace == "" {
+	if req.Ephemeral || req.Remote != nil || req.SkipProjectRegistration || req.Workspace == "" {
 		return nil, nil
 	}
 	home := usageHome(req.Environment)

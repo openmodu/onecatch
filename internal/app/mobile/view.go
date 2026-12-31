@@ -24,6 +24,7 @@ import (
 	"github.com/openmodu/onecatch/internal/app/tasklabels"
 	access "github.com/openmodu/onecatch/internal/domain/sandbox"
 	"github.com/openmodu/onecatch/internal/domain/tasks"
+	domainteam "github.com/openmodu/onecatch/internal/domain/team"
 	"github.com/openmodu/onecatch/internal/service/mobile"
 	"github.com/openmodu/onecatch/internal/service/worker"
 )
@@ -263,7 +264,7 @@ func (a *client) Render(cx *el.Context) el.Element {
 		}
 		clearRecall := func() {
 			a.confirmRecallID = ""
-			a.confirmRecallText, a.confirmRecallTaskID = "", ""
+			a.confirmRecallText = ""
 		}
 		root.Child(a.centerAlertDialog(
 			cx,
@@ -275,6 +276,9 @@ func (a *client) Render(cx *el.Context) el.Element {
 			alertAction{label: "撤回", bold: true, destructive: true, disabled: a.queuedBusy(), onClick: func() { a.recallQueuedByID(recallID) }},
 			clearRecall,
 		))
+	}
+	if media := a.team.media.Render(cx); media != nil {
+		root.Child(media)
 	}
 	if teamOverlay := a.renderTeamOverlay(cx); teamOverlay != nil {
 		root.Child(teamOverlay)
@@ -661,9 +665,6 @@ func (a *client) renderQueuedEditSheet(cx *el.Context) el.Element {
 			saveQueuedBtn,
 		),
 	)
-	if a.queuedEdit.teamTaskID != "" && a.team.session.actionErr != "" {
-		sheet.Child(el.Text(a.team.session.actionErr).TextSize(captionSize).TextColor(ui.danger).LineHeight(1.3))
-	}
 	return a.bottomSheet(cx, "queued", sheet, a.closeQueuedEdit)
 }
 
@@ -1107,6 +1108,9 @@ func (a *client) inboxRow(cx *el.Context, r mobile.RunView, now time.Time) el.El
 }
 
 func (a *client) projectName(id string) string {
+	if domainteam.TeamWide(id) {
+		return "团队级"
+	}
 	for _, p := range a.host.Projects {
 		if p.ID != id {
 			continue

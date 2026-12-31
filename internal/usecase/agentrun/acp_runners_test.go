@@ -664,7 +664,7 @@ done
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			result, err := NewDshRunner(stub).Run(ctx, Request{Workspace: dir, Environment: []string{"HOME=" + dir}, TeamProfile: true, ResumeSessionID: "prior", Prompt: "once"}, nil)
+			result, err := NewDshRunner(stub).Run(ctx, Request{Workspace: dir, Environment: []string{"HOME=" + dir}, SkipProjectRegistration: true, ResumeSessionID: "prior", Prompt: "once"}, nil)
 			raw, _ := os.ReadFile(filepath.Join(dir, "frames"))
 			prompts := strings.Count(string(raw), "session/prompt")
 			if errors.Is(err, ErrDshSessionBusy) || (id == "prior" && (err != nil || !result.Succeeded || prompts != 1)) || (id == "other" && (err == nil || prompts != 0)) {

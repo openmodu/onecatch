@@ -14,9 +14,10 @@ import (
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/markdown"
+	"github.com/openmodu/onecatch/internal/app/teamui"
 	domain "github.com/openmodu/onecatch/internal/domain/team"
 	"github.com/openmodu/onecatch/internal/service/mobile"
-	"github.com/openmodu/onecatch/internal/service/teamrun"
+	"github.com/openmodu/onecatch/internal/service/teamlog"
 	"github.com/openmodu/onecatch/internal/service/worker"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
@@ -25,40 +26,41 @@ type teamPickerKind int
 
 const (
 	teamPickerNone teamPickerKind = iota
-	teamPickerWorkspace
-	teamPickerSandbox
-	teamPickerJobSandbox
 	teamPickerActions
-	teamPickerUnlockGate
 	teamPickerSessionStatus
 	teamPickerSessionActions
-	teamPickerSessionSandbox
+	teamPickerFinish
 )
 
-type teamGateConfirm struct {
-	decisionID string
-	question   string
-	answer     string
-}
-
 type teamSessionState struct {
-	taskID     string
-	jobID      string
-	jobTitle   string
-	fromJob    bool
-	session    teamrun.Session
-	records    []teamrun.Record
-	messages   []message
-	scroll     *kit.MessageScrollerView
-	nextOffset int64
-	cancel     context.CancelFunc
-	poll       *time.Timer
-	loading    bool
-	err        string
-	actionErr  string
+	taskID      string
+	jobID       string
+	jobTitle    string
+	fromJob     bool
+	fromConsole bool
+	session     teamlog.Session
+	records     []teamlog.Record
+	messages    []message
+	scroll      *kit.MessageScrollerView
+	nextOffset  int64
+	cancel      context.CancelFunc
+	poll        *time.Timer
+	loading     bool
+	err         string
+	actionErr   string
 }
 
 type mobileTeamState struct {
+	topicHistory     teamui.TopicHistory
+	console          teamui.Console
+	media            teamui.Media
+	stream           teamui.Subscription
+	reload           bool
+	finishID         string
+	finishAttempt    int
+	draftTopic       string
+	drafts           map[string]string
+	pendingTopic     string
 	view             string // "channel", "pending", "briefing", "activity", "topic", "job", "session"
 	prevTab          string
 	topicSlug        string
@@ -77,19 +79,15 @@ type mobileTeamState struct {
 	pendingChatText  string
 	pendingChatAt    time.Time
 	scrollVersion    int
-	chatWorkspaceID  string
-	chatSandbox      string // Empty defaults to workspace-write.
+	chatReplyTo      string
 	decisionDrafts   map[string]*string
-	unlockGates      map[string]bool
 	jobFollowDrafts  map[string]*string
 	jobPendingImages map[string][]pendingImage
 	chatGrowth       replyGrowth
 	phoneKeyboard    teamPhoneKeyboard
 	followGrowth     replyGrowth
-	sandboxTargetJob domain.Job
 	docs             map[string]*markdown.Doc
 	picker           teamPickerKind
-	gateConfirm      teamGateConfirm
 	session          teamSessionState
 }
 
@@ -106,13 +104,12 @@ func (a *client) dismissTeamOverlay() bool {
 		return false
 	}
 	a.team.picker = teamPickerNone
-	a.team.gateConfirm = teamGateConfirm{}
 	return true
 }
 
 func (a *client) teamCanGoBack() bool {
 	switch a.team.view {
-	case "session", "job", "topic":
+	case "session", "job", "topic", "console":
 		return true
 	case "pending", "briefing", "activity":
 		return true
@@ -123,15 +120,23 @@ func (a *client) teamCanGoBack() bool {
 
 func (a *client) teamBack() {
 	switch a.team.view {
+	case "console":
+		if !a.team.console.Back() {
+			a.team.console.Close()
+			a.team.view = cmp.Or(a.team.prevTab, "channel")
+		}
 	case "session":
 		a.closeQueuedMenu()
 		a.team.session.stopPolling()
-		if a.team.session.fromJob {
+		if a.team.session.fromConsole {
+			a.team.view = "console"
+		} else if a.team.session.fromJob {
 			a.team.view = "job"
 		} else {
 			a.team.view = cmp.Or(a.team.prevTab, "activity")
 		}
 	case "job", "topic":
+		a.team.topicHistory.Close()
 		a.team.view = cmp.Or(a.team.prevTab, "activity")
 	case "pending", "briefing", "activity":
 		a.team.view = "channel"
@@ -175,13 +180,14 @@ func (a *client) switchMode(mode string) {
 
 func (a *client) resetTeamForHost(deviceID string) {
 	a.stopTeamPoll()
+	a.team.console.Close()
 	if a.inTeamMode() {
 		a.closeQueuedMenu()
 		a.closeQueuedEdit()
-		a.confirmRecallID, a.confirmRecallTaskID, a.confirmRecallText = "", "", ""
+		a.confirmRecallID, a.confirmRecallText = "", ""
 	}
 	view := cmp.Or(a.team.view, "channel")
-	if view == "session" || view == "job" || view == "topic" {
+	if view == "session" || view == "job" || view == "topic" || view == "console" {
 		view = cmp.Or(a.team.prevTab, "channel")
 	}
 	a.team = mobileTeamState{
@@ -197,6 +203,10 @@ func (a *client) resetTeamForHost(deviceID string) {
 }
 
 func (a *client) stopTeamPoll() {
+	a.team.topicHistory.Close()
+	a.team.media.Close()
+	a.team.stream.Stop()
+	a.team.reload = false
 	a.team.session.stopPolling()
 	a.stopTeamSnapshotTimer()
 }
@@ -264,10 +274,17 @@ func (a *client) refreshTeam(manual bool) {
 			wasSyncing := a.team.syncing
 			a.team.inFlight = false
 			a.team.syncing = false
+			if a.team.reload {
+				a.team.reload = false
+				if a.teamVisible() {
+					defer a.refreshTeam(false)
+				}
+			}
 			if err != nil {
 				var remote worker.RemoteError
 				if errors.As(err, &remote) && (remote.Code == "shared_team_unavailable" || remote.Code == "worker_unsupported" || remote.Code == "shared_team_not_found") {
 					a.team.session.stopPolling()
+					a.team.stream.Stop()
 					a.team.unsupported = true
 					a.team.err = ""
 					return true
@@ -285,7 +302,33 @@ func (a *client) refreshTeam(manual bool) {
 			a.team.loaded = true
 			a.team.unsupported = false
 			a.team.err = ""
+			if changed && a.teamVisible() && wasLoaded {
+				if title := snap.State.NoticeSince(a.team.snapshot.State, time.Now()); title != "" {
+					a.showToast("自主团队 · " + title)
+				}
+			}
 			a.team.snapshot = snap
+			if a.teamVisible() && snap.State.Connected {
+				if a.team.view == "topic" {
+					a.loadTeamTopic()
+				}
+				a.team.stream.Start(context.Background(), func(ctx context.Context, changed func()) error { return service.WatchTeam(ctx, deviceID, changed) }, func() {
+					if !a.teamVisible() || a.device.ID != deviceID {
+						a.team.stream.Stop()
+						return
+					}
+					if a.team.view == "console" {
+						a.team.console.Changed()
+					}
+					if a.team.inFlight {
+						a.team.reload = true
+						return
+					}
+					a.refreshTeam(false)
+				})
+			} else {
+				a.team.stream.Stop()
+			}
 			if !wasLoaded && len(snap.State.Feed) > 0 {
 				a.team.scrollVersion++
 			}
@@ -297,7 +340,6 @@ func (a *client) refreshTeam(manual bool) {
 
 func sameTeamSnapshot(left, right worker.TeamSnapshot) bool {
 	left.ServerTime = right.ServerTime
-	left.State.LastTickAt = right.State.LastTickAt
 	return reflect.DeepEqual(left, right)
 }
 
@@ -310,8 +352,8 @@ func teamExecutionActive(status string) bool {
 }
 
 func (a *client) teamPollInterval() time.Duration {
-	if len(a.team.snapshot.LivePermissions) > 0 {
-		return 3 * time.Second
+	if a.team.stream.Live {
+		return 30 * time.Second
 	}
 	for _, j := range a.team.snapshot.State.Jobs {
 		if teamExecutionActive(j.Status) {
@@ -342,14 +384,9 @@ func describeTeamError(err error) string {
 }
 
 func (a *client) teamPendingCount() int {
-	n := len(a.team.snapshot.LivePermissions)
+	n := 0
 	for _, d := range a.team.snapshot.State.Decisions {
 		if !d.Applied && !d.Closed {
-			n++
-		}
-	}
-	for _, j := range a.team.snapshot.State.Jobs {
-		if j.Status == "proposed" {
 			n++
 		}
 	}
@@ -377,6 +414,12 @@ func (a *client) teamChannelUnreadCount(slug string) int {
 }
 
 func (a *client) openTeamView(view string) {
+	if view != "topic" {
+		a.team.topicHistory.Close()
+	}
+	if (a.team.view == "console" && view != "session" || a.team.view == "session" && a.team.session.fromConsole) && view != "console" {
+		a.team.console.Close()
+	}
 	a.closeQueuedMenu()
 	a.team.session.stopPolling()
 	a.overlayDrawerOpen = false
@@ -396,6 +439,17 @@ func (a *client) openTeamTopic(slug string) {
 	}
 	a.team.topicSlug = slug
 	a.openTeamView("topic")
+	a.loadTeamTopic()
+}
+
+func (a *client) loadTeamTopic() {
+	service, id := a.service, a.device.ID
+	if service == nil || id == "" {
+		return
+	}
+	a.team.topicHistory.Load(a.team.topicSlug, a.team.snapshot.State.Channels, func(ctx context.Context, q domain.ConsoleRequest) (domain.ConsoleResult, error) {
+		return service.TeamConsole(ctx, id, q)
+	})
 }
 
 func (a *client) openTeamJob(jobID string) {
@@ -417,13 +471,15 @@ func (a *client) openTeamSession(job domain.Job) {
 		return
 	}
 	fromJob := a.team.view == "job"
+	fromConsole := a.team.view == "console"
 	a.openTeamView("session")
 	a.team.jobID = job.ID
 	a.team.session = teamSessionState{
-		taskID:   job.TaskID,
-		jobID:    job.ID,
-		jobTitle: job.Title,
-		fromJob:  fromJob,
+		taskID:      job.TaskID,
+		jobID:       job.ID,
+		jobTitle:    job.Title,
+		fromJob:     fromJob,
+		fromConsole: fromConsole,
 		scroll: kit.MessageScroller(nil, 92, a.teamSessionRow).LatestLabel("回到底部").
 			LatestRenderer(func(button *kit.ButtonView) *kit.ButtonView {
 				return button.Variant(kit.ButtonPrimary)
@@ -466,7 +522,7 @@ func (a *client) teamSessionRow(cx *el.Context, i int) el.Element {
 	return content
 }
 
-func teamSessionToRunView(sess teamrun.Session, records []teamrun.Record) mobile.RunView {
+func teamSessionToRunView(sess teamlog.Session, records []teamlog.Record) mobile.RunView {
 	events := make([]agentrun.Event, 0, len(records))
 	streamIdx := make(map[string]int)
 	// Replaying a long stream on each log append must not copy the entire
@@ -534,24 +590,8 @@ func teamSessionToRunView(sess teamrun.Session, records []teamrun.Record) mobile
 			}
 		}
 	}
-	var queued []worker.QueuedInstruction
-	if waiting := sess.WaitingTurns(); len(waiting) > 0 {
-		offset := len(sess.Pending) - len(waiting)
-		queued = make([]worker.QueuedInstruction, 0, len(waiting))
-		for j, turn := range waiting {
-			if strings.TrimSpace(turn.Instruction) == "" && len(turn.Attachments) == 0 {
-				continue
-			}
-			queued = append(queued, worker.QueuedInstruction{
-				ID:          sess.PendingID(offset + j),
-				Text:        turn.Instruction,
-				Attachments: turn.Attachments,
-				CreatedAt:   turn.At,
-			})
-		}
-	}
 	prompt := ""
-	if !hasOwner && len(queued) == 0 {
+	if !hasOwner {
 		prompt = sess.Goal
 	}
 	return mobile.RunView{
@@ -564,7 +604,6 @@ func teamSessionToRunView(sess teamrun.Session, records []teamrun.Record) mobile
 		Prompt:      prompt,
 		Status:      sess.Status,
 		Events:      events,
-		Queued:      queued,
 	}
 }
 
@@ -588,9 +627,8 @@ func (a *client) syncTeamSessionMessages(scrollToEnd bool) {
 	for i := range built {
 		m := &built[i]
 		m.key = prefix + m.key
-		if m.permission != "" {
-			m.teamRunID = s.taskID
-		}
+		// Archived tool calls never target a workbench permission request.
+		m.permission = ""
 		keysChanged = keysChanged || s.messages[i].key != m.key
 		prev := previous[m.key]
 		if m.question != nil && prev != nil && prev.question != nil && reflect.DeepEqual(prev.question.request, m.question.request) {
@@ -694,7 +732,7 @@ func (a *client) readTeamSession(ctx context.Context) {
 				return changed || previous != s.err
 			}
 			updated := a.applyTeamSession(view, offset)
-			if teamExecutionActive(s.session.Status) {
+			if !a.team.stream.Live && teamExecutionActive(s.session.Status) {
 				a.scheduleTeamSessionPoll(ctx)
 			} else {
 				s.stopPolling()
@@ -726,10 +764,8 @@ func (a *client) applyTeamSession(view worker.TeamSessionView, offset int64) boo
 	s.err = ""
 	s.session = view.Session
 	s.nextOffset = view.NextOffset
-	// A change to status or the pending queue affects existing rows even
-	// when no new log records were written. Other metadata only affects chrome.
 	if len(view.Records) == 0 && prev.Status == s.session.Status && prev.Goal == s.session.Goal &&
-		prev.Harness == s.session.Harness && reflect.DeepEqual(prev.Pending, s.session.Pending) {
+		prev.Harness == s.session.Harness {
 		return recovered || !reflect.DeepEqual(prev, s.session)
 	}
 	first := len(s.messages) == 0
@@ -805,12 +841,24 @@ func (a *client) runTeamMutationWithTimeout(timeout time.Duration, toast string,
 
 func (a *client) sendTeamChat() {
 	text := strings.TrimSpace(a.team.chatDraft)
+	imageKey := "chat/" + a.team.draftTopic
+	var uploads []worker.UploadedImage
+	for _, img := range a.team.jobPendingImages[imageKey] {
+		uploads = append(uploads, worker.UploadedImage{Name: img.Name, MIMEType: img.MIMEType, Data: img.Data})
+	}
+	if text == "" && len(uploads) > 0 {
+		text = defaultPendingAttachmentPrompt(a.team.jobPendingImages[imageKey])
+	}
 	if text == "" || a.team.chatting || a.team.busy || a.service == nil || a.device.ID == "" {
 		return
 	}
 	deviceID := a.device.ID
-	wsID := a.team.chatWorkspaceID
-	sandbox := cmp.Or(a.team.chatSandbox, "workspace-write")
+	slug := ""
+	if a.team.view == "topic" {
+		slug = a.team.topicSlug
+	}
+	a.team.pendingTopic = slug
+	replyTo := a.team.chatReplyTo
 	a.team.chatDraft = ""
 	a.team.pendingChatText = text
 	a.team.pendingChatAt = time.Now()
@@ -818,12 +866,15 @@ func (a *client) sendTeamChat() {
 	a.team.chatting = true
 	a.team.err = ""
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
+		timeout := 50 * time.Second
+		if len(uploads) > 0 {
+			timeout = 90 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		_, err := a.service.TeamChat(ctx, deviceID, worker.TeamChatInput{
-			Text:        text,
-			WorkspaceID: wsID,
-			Sandbox:     sandbox,
+		_, err := a.service.TeamChat(ctx, deviceID, worker.TeamChatInput{Images: uploads,
+			ChannelSlug: slug, ReplyTo: replyTo,
+			Text: text,
 		})
 		var snap worker.TeamSnapshot
 		var snapErr error
@@ -835,9 +886,19 @@ func (a *client) sendTeamChat() {
 				return false
 			}
 			a.team.chatting = false
+			if err == nil && a.team.draftTopic == slug && a.team.chatReplyTo == replyTo {
+				a.team.chatReplyTo = ""
+			}
+			if err == nil {
+				delete(a.team.jobPendingImages, imageKey)
+			}
 			a.team.pendingChatText = ""
 			if err != nil {
-				if strings.TrimSpace(a.team.chatDraft) == "" {
+				if a.team.draftTopic != slug {
+					if a.team.drafts[slug] == "" {
+						a.team.drafts[slug] = text
+					}
+				} else if a.team.chatDraft == "" {
 					a.team.chatDraft = text
 				}
 				a.team.err = describeTeamError(err)
@@ -859,99 +920,54 @@ func (a *client) requestAnswerDecision(d domain.Decision, answer string) {
 	if answer == "" {
 		return
 	}
-	if a.team.unlockGates[d.ID] {
-		a.team.gateConfirm = teamGateConfirm{
-			decisionID: d.ID,
-			question:   d.Question,
-			answer:     answer,
-		}
-		a.team.picker = teamPickerUnlockGate
-		return
-	}
-	a.submitAnswerDecision(d.ID, answer, false)
-}
-
-func (a *client) submitAnswerDecision(decisionID, answer string, unlockGates bool) {
 	a.runTeamMutation("已提交决定", func(ctx context.Context, deviceID string) error {
-		return a.service.AnswerTeamDecision(ctx, deviceID, decisionID, answer, unlockGates)
+		return a.service.AnswerTeamDecision(ctx, deviceID, d.ID, answer, false)
 	}, func() {
-		delete(a.team.decisionDrafts, decisionID)
-		delete(a.team.unlockGates, decisionID)
+		delete(a.team.decisionDrafts, d.ID)
 		a.team.picker = teamPickerNone
-		a.team.gateConfirm = teamGateConfirm{}
 	})
 }
 
-func (a *client) respondTeamPerm(runID, requestID, decision string) {
-	label := "已允许工具执行"
-	if decision == "deny" {
-		label = "已拒绝工具执行"
-	}
-	a.runTeamMutation(label, func(ctx context.Context, deviceID string) error {
-		return a.service.RespondTeamPermission(ctx, deviceID, runID, requestID, decision)
-	}, func() {
-		if a.team.view == "session" && a.team.session.taskID == runID {
-			a.loadTeamSession()
-		}
-	})
-}
+func (a *client) cancelTeamJob(jobID string) { a.closeTeamJob(jobID, false) }
 
-func (a *client) queuedTeamTask() string {
-	if a.inTeamMode() && a.team.view == "session" {
-		return a.team.session.taskID
+func (a *client) confirmTeamFinish(job domain.Job) {
+	a.team.finishID = job.ID
+	a.team.finishAttempt = job.Runs
+	if s := &a.team.session; a.team.view == "session" && s.session.ID == job.TaskID {
+		a.team.finishAttempt = s.session.Attempt
 	}
-	return ""
+	a.team.picker = teamPickerFinish
 }
-
-func (a *client) changeTeamPending(taskID, id, original, text string, recall bool) {
-	if taskID != a.queuedTeamTask() {
-		return
+func (a *client) closeTeamJob(jobID string, done bool) {
+	input := worker.TeamJobActionInput{Action: "cancel"}
+	if j, ok := a.findTeamJob(jobID); ok {
+		input.TaskID = j.TaskID
 	}
-	change := teamrun.PendingChange{ID: id, Original: original, Text: text, Recall: recall}
-	toast := "已更新待发送消息"
-	if recall {
-		toast = "已撤回待发送消息"
+	if s := &a.team.session; a.team.view == "session" && s.jobID == jobID {
+		input.TaskID = s.taskID
+		if s.session.ID == s.taskID {
+			attempt := s.session.Attempt
+			input.Attempt = &attempt
+		}
 	}
-	a.runTeamMutation(toast, func(ctx context.Context, deviceID string) error {
-		err := a.service.ChangeTeamPending(ctx, deviceID, taskID, change)
-		var remote worker.RemoteError
-		if errors.As(err, &remote) && (remote.Code == "worker_unsupported" || remote.Code == "shared_team_not_found") {
-			return errors.New("请更新并重启电脑端 OneCatch 后再编辑或撤回待发送消息")
-		}
-		return err
-	}, func() {
-		if taskID == a.queuedTeamTask() {
-			if a.queuedEdit.id == id {
-				a.closeQueuedEdit()
-			}
-			a.loadTeamSession()
-		}
-	})
-}
-
-func (a *client) teamJobAction(jobID, action, toast string) {
-	input := worker.TeamJobActionInput{Action: action}
-	if action == "cancel" {
-		if j, ok := a.findTeamJob(jobID); ok {
-			input.TaskID = j.TaskID
-		}
-		if s := &a.team.session; a.team.view == "session" && s.jobID == jobID {
-			input.TaskID = s.taskID
-			if s.session.ID == s.taskID {
-				attempt := s.session.Attempt
-				input.Attempt = &attempt
-			}
-		}
+	toast := "已提交取消请求"
+	if done {
+		toast = "任务已标记完成"
+		n := a.team.finishAttempt
+		input.Action, input.TaskID, input.Attempt = "done", jobID, &n
 	}
 	a.runTeamMutation(toast, func(ctx context.Context, deviceID string) error {
 		err := a.service.TeamJobAction(ctx, deviceID, jobID, input)
 		var remote worker.RemoteError
-		if action == "cancel" && errors.As(err, &remote) && (remote.Message == "unknown team action" || strings.Contains(remote.Message, "unknown field")) {
+		if errors.As(err, &remote) && (remote.Message == "unknown team action" || strings.Contains(remote.Message, "unknown field")) {
+			if done {
+				return errors.New("电脑端暂不支持标记完成，请更新并重启电脑端 OneCatch")
+			}
 			return errors.New("电脑端暂不支持取消任务，请更新并重启电脑端 OneCatch")
 		}
 		return err
 	}, func() {
-		if action == "cancel" && a.team.session.taskID == input.TaskID {
+		if a.team.session.taskID == input.TaskID {
 			a.loadTeamSession()
 		}
 	})
@@ -979,6 +995,7 @@ func (a *client) pickTeamJobImages(jobID string) {
 		a.showToast("最多可添加 4 个附件")
 		return
 	}
+	deviceID := a.device.ID
 	pickPlatformImages(a.win, remaining, func(picked []pickedImage, errMsg string) {
 		if len(picked) == 0 && errMsg == "" {
 			return
@@ -995,6 +1012,9 @@ func (a *client) pickTeamJobImages(jobID string) {
 			ready = append(ready, p)
 		}
 		core.UpdateIf(func() bool {
+			if a.device.ID != deviceID {
+				return false
+			}
 			if len(ready) > 0 {
 				if a.team.jobPendingImages == nil {
 					a.team.jobPendingImages = make(map[string][]pendingImage)
@@ -1029,60 +1049,6 @@ func (a *client) removeTeamJobImage(jobID string, idx int) {
 	}
 }
 
-func (a *client) effectiveTeamJobSandbox(job domain.Job) string {
-	if a.team.view == "session" && a.team.session.taskID == job.TaskID && strings.TrimSpace(a.team.session.session.Sandbox) != "" {
-		return strings.TrimSpace(a.team.session.session.Sandbox)
-	}
-	return cmp.Or(strings.TrimSpace(job.Sandbox), "workspace-write")
-}
-
-func (a *client) teamJobSandboxFixed(job domain.Job) bool {
-	policy, delivery := job.WorkflowID, job.Delivery
-	if a.team.view == "session" && a.team.session.taskID == job.TaskID {
-		s := &a.team.session.session
-		policy, delivery = cmp.Or(s.Policy, policy), cmp.Or(s.Delivery, delivery)
-	}
-	return teamrun.SandboxFixed(policy, delivery)
-}
-
-func (a *client) openTeamJobSandboxPicker(job domain.Job) {
-	status := job.Status
-	if a.team.view == "session" && a.team.session.taskID == job.TaskID && a.team.session.session.Status != "" {
-		status = a.team.session.session.Status
-	}
-	if status == "cancelling" {
-		a.showToast("正在取消任务，请稍后再切换权限")
-		return
-	}
-	a.team.sandboxTargetJob = job
-	a.team.picker = teamPickerJobSandbox
-}
-
-func (a *client) setTeamJobSandbox(job domain.Job, sandbox string) {
-	sandbox = strings.TrimSpace(sandbox)
-	nextPicker := teamPickerNone
-	if a.team.picker == teamPickerSessionSandbox {
-		// Collapse only the cascading permission flyout; keep the parent menu open.
-		nextPicker = teamPickerSessionActions
-	}
-	if sandbox == a.effectiveTeamJobSandbox(job) {
-		a.team.picker = nextPicker
-		return
-	}
-	a.team.picker = nextPicker
-	a.runTeamMutation("任务权限已切换为"+runSandboxLabel(sandbox), func(ctx context.Context, deviceID string) error {
-		return a.service.SetTeamJobSandbox(ctx, deviceID, job.ID, job.TaskID, sandbox)
-	}, func() {
-		if a.team.session.taskID == job.TaskID {
-			a.team.session.session.Sandbox = sandbox
-			a.loadTeamSession()
-		}
-		if a.team.sandboxTargetJob.ID == job.ID {
-			a.team.sandboxTargetJob.Sandbox = sandbox
-		}
-	})
-}
-
 func (a *client) sendTeamJobFollowUp(job domain.Job) {
 	if strings.TrimSpace(job.TaskID) == "" {
 		return
@@ -1092,8 +1058,11 @@ func (a *client) sendTeamJobFollowUp(job domain.Job) {
 		text = strings.TrimSpace(*ptr)
 	}
 	pendingImgs := a.team.jobPendingImages[job.ID]
-	if text == "" && len(pendingImgs) == 0 {
-		return
+	if text == "" {
+		if len(pendingImgs) == 0 {
+			return
+		}
+		text = defaultPendingAttachmentPrompt(pendingImgs)
 	}
 	uploads := make([]worker.UploadedImage, 0, len(pendingImgs))
 	for _, img := range pendingImgs {
@@ -1130,9 +1099,8 @@ func (a *client) toggleTeamPause() {
 }
 
 func (a *client) triggerTeamBriefing() {
-	wsID := a.team.chatWorkspaceID
-	a.runTeamMutation("已发起幕僚长巡检", func(ctx context.Context, deviceID string) error {
-		_, err := a.service.RequestTeamBriefing(ctx, deviceID, wsID)
+	a.runTeamMutation("已请求团队简报", func(ctx context.Context, deviceID string) error {
+		_, err := a.service.RequestTeamBriefing(ctx, deviceID, "")
 		return err
 	}, nil)
 }
@@ -1201,7 +1169,7 @@ func (a *client) teamJobBuckets() (running, queued, recent []domain.Job) {
 		switch j.Status {
 		case "running", "dispatching", "cancelling":
 			running = append(running, j)
-		case "ready", "queued", "scheduled", "delegated", "waiting":
+		case "ready", "queued", "scheduled", "delegated", "waiting", "blocked":
 			if j.Enabled || domain.Busy(j.Status) {
 				queued = append(queued, j)
 			} else {
@@ -1220,9 +1188,6 @@ func (a *client) teamJobBuckets() (running, queued, recent []domain.Job) {
 func teamJobActivityTime(j domain.Job) time.Time {
 	if !j.LastActivityAt.IsZero() {
 		return j.LastActivityAt
-	}
-	if !j.DispatchedAt.IsZero() {
-		return j.DispatchedAt
 	}
 	return j.CreatedAt
 }
@@ -1246,6 +1211,9 @@ func teamJobAge(j domain.Job) string {
 }
 
 func teamJobStatusLabel(status string) string {
+	if status == "archived" {
+		return "已归档"
+	}
 	switch status {
 	case "running":
 		return "运行中"
@@ -1257,6 +1225,8 @@ func teamJobStatusLabel(status string) string {
 		return "排队中"
 	case "delegated":
 		return "等待子任务"
+	case "blocked":
+		return "等待设备"
 	case "waiting":
 		return "等待 CI"
 	case "input":
@@ -1277,7 +1247,7 @@ func teamJobStatusLabel(status string) string {
 }
 
 func (a *client) teamMembers() []domain.Member {
-	if len(a.team.snapshot.State.Members) > 0 {
+	if a.team.snapshot.State.Engine == domain.HubEngine || len(a.team.snapshot.State.Members) > 0 {
 		return a.team.snapshot.State.Members
 	}
 	return domain.DefaultMembers()
@@ -1295,13 +1265,6 @@ func (a *client) teamMemberForDecision(d domain.Decision) string {
 		return a.teamMemberForJob(j)
 	}
 	return "协调员"
-}
-
-func (a *client) teamMemberForPerm(p worker.TeamLivePermission) string {
-	if j, ok := a.findTeamJob(p.JobID); ok {
-		return a.teamMemberForJob(j)
-	}
-	return "工程师"
 }
 
 func (a *client) teamMemberBusy(memberID string) bool {
@@ -1405,4 +1368,20 @@ func extractReadableVerdictSummary(body string) string {
 		return s + "…"
 	}
 	return ""
+}
+
+func (s *mobileTeamState) switchChatDraft() {
+	slug := ""
+	if s.view == "topic" {
+		slug = s.topicSlug
+	}
+	if s.draftTopic == slug {
+		return
+	}
+	if s.drafts == nil {
+		s.drafts = map[string]string{}
+	}
+	s.drafts[s.draftTopic] = s.chatDraft
+	s.chatDraft, s.chatReplyTo, s.draftTopic = s.drafts[slug], "", slug
+	delete(s.drafts, slug)
 }

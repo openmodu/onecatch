@@ -14,15 +14,15 @@ import (
 	"github.com/dyike/keel/ui/theme"
 )
 
-// Rendered at 3x from huacnlee/noop app/avatars.ts. See noop/LICENSE.
+// Rendered at 3x from Jason Lee’s team portraits. See portraits/LICENSE.
 //
-//go:embed noop/*.png
+//go:embed portraits/*.png
 var teamAvatarFS embed.FS
 
 var teamAvatarImages = sync.OnceValue(func() map[string]image.Image {
 	out := map[string]image.Image{}
 	for _, id := range []string{"kai", "hermes", "argus", "sentinel", "scribe", "ferris"} {
-		data, err := teamAvatarFS.ReadFile("noop/" + id + ".png")
+		data, err := teamAvatarFS.ReadFile("portraits/" + id + ".png")
 		if err != nil {
 			continue
 		}
@@ -41,7 +41,7 @@ type teamAvatarKey struct {
 var teamAvatarCache = make(map[teamAvatarKey]*kit.ImageView)
 
 // resolveTeamAvatarID maps built-in Chinese role names, member IDs, and
-// common aliases onto the bundled Noop portrait assets.
+// common aliases onto the bundled team portraits.
 func resolveTeamAvatarID(name string) string {
 	key := strings.ToLower(strings.TrimSpace(name))
 	switch key {

@@ -12,7 +12,7 @@ import (
 	"github.com/dyike/keel/ui/window/windowtest"
 	domain "github.com/openmodu/onecatch/internal/domain/team"
 	"github.com/openmodu/onecatch/internal/service/mobile"
-	"github.com/openmodu/onecatch/internal/service/teamrun"
+	"github.com/openmodu/onecatch/internal/service/teamlog"
 	"github.com/openmodu/onecatch/internal/service/worker"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
@@ -37,19 +37,14 @@ func teamTestClient(t *testing.T) *client {
 			view:   "channel",
 			loaded: true,
 			snapshot: worker.TeamSnapshot{
-				PendingCount: 2,
-				LivePermissions: []worker.TeamLivePermission{{
-					RunID:     "ts_1",
-					RequestID: "perm_1",
-					JobID:     "j1",
-					TaskID:    "ts_1",
-					JobTitle:  "修复构建脚本",
-					ToolName:  "bash",
-					Title:     "运行 go test",
-					Detail:    "go test ./...",
-				}},
+				PendingCount: 1,
 				State: domain.State{
-					Version: 5,
+					Version: 5, Engine: "hub", Connected: true,
+					Members: []domain.Member{
+						{ID: "lead", Name: "协调员", Enabled: true, Harness: "codex"},
+						{ID: "engineer", Name: "工程师", Enabled: true, Harness: "codex"},
+						{ID: "reviewer", Name: "审查员", Enabled: true, Harness: "claude"},
+					},
 					Channels: []domain.Channel{{
 						Slug: "mobile-team",
 						Name: "移动端自主团队",
@@ -59,7 +54,7 @@ func teamTestClient(t *testing.T) *client {
 						{ID: "j1", TaskID: "ts_1", WorkspaceID: "p1", Title: "修复构建脚本", Prompt: "检查并修复 CI 构建失败", Status: "running", Harness: "codex", Summary: "已定位到环境变量缺失", LastActivityAt: now},
 					},
 					Decisions: []domain.Decision{{
-						ID:             "d1",
+						ID: "d1", Kind: "hub",
 						JobID:          "j1",
 						Question:       "是否立即发布移动端预览包？",
 						Options:        []string{"立即发布", "等明天再发"},
@@ -126,19 +121,14 @@ func TestPhoneBottomTabsAndTeamViews(t *testing.T) {
 		t.Fatalf("drafts not isolated: workbench=%q team=%q", a.draft, a.team.chatDraft)
 	}
 
-	// Switch back to Team and walk through Pending -> Hard-gate confirm -> Briefing -> Activity -> Job detail.
+	// Switch back to Team and walk through Pending -> Briefing -> Activity -> Job detail.
 	w.Click("自主团队")
 	w.Click("待决定")
-	w.Want("允许一次")
+	w.WantNot("允许一次")
 	w.Want("是否立即发布移动端预览包？")
 
-	// Enabling hard-gate unlock must open 2-step confirmation sheet before submitting.
-	w.Click("同时临时解锁本次硬门控")
-	w.Click("A 立即发布")
-	w.Want("确认临时解锁本次硬门控？")
-	w.Click("取消")
-	w.WantNot("确认临时解锁本次硬门控？")
-
+	w.WantNot("同时临时解锁本次硬门控")
+	w.Want("› 立即发布")
 	w.Click("简报")
 	w.Want("有帮助")
 	w.Want("不重要")
@@ -207,7 +197,7 @@ func TestTabletModeSwitcherAndTeamSplitView(t *testing.T) {
 
 	// Navigate within tablet split-view.
 	w.Click("待你决定")
-	w.Want("允许一次")
+	w.WantNot("允许一次")
 	w.Want("是否立即发布移动端预览包？")
 
 	// Portrait iPad (744dp) uses overlay drawer for Team sidebar too, and
@@ -247,7 +237,7 @@ func TestMobileTeamSessionLogUsesNativeConversationRendering(t *testing.T) {
 		taskID:   "ts_1",
 		jobID:    "j1",
 		jobTitle: "核查 keel GitHub Releases 与 Tags",
-		session: teamrun.Session{
+		session: teamlog.Session{
 			ID:          "ts_1",
 			JobID:       "j1",
 			Title:       "核查 keel GitHub Releases 与 Tags",
@@ -261,7 +251,7 @@ func TestMobileTeamSessionLogUsesNativeConversationRendering(t *testing.T) {
 			Status:      "running",
 			Usage:       agentrun.Usage{InputTokens: 4200, CachedInputTokens: 3150, OutputTokens: 600},
 		},
-		records: []teamrun.Record{
+		records: []teamlog.Record{
 			{Turn: 1, Owner: true, Event: agentrun.Event{Kind: agentrun.KindMessage, Text: "只读核查 keel 仓库的 GitHub Releases 和远端 Git Tags。", At: now}},
 			{Turn: 1, Event: agentrun.Event{Kind: agentrun.KindStarted, Text: "c7209a51-bbd7-45d9-841e-79e07f620702", At: now.Add(time.Second)}},
 			{Turn: 1, Event: agentrun.Event{Kind: agentrun.KindMessage, StreamID: "m1", Phase: agentrun.StreamEnd, Text: "我会通过 GitHub API 和 git 只读核查 keel 仓库的 Releases 与 Tags。", At: now.Add(2 * time.Second)}},
@@ -358,7 +348,7 @@ func TestTeamSessionLongUserMessageExpandToggleDoesNotCrash(t *testing.T) {
 		taskID:   "ts_long",
 		jobID:    "j1",
 		jobTitle: "复核并补齐 Keel GitHub Releases",
-		session: teamrun.Session{
+		session: teamlog.Session{
 			ID:          "ts_long",
 			JobID:       "j1",
 			Title:       "复核并补齐 Keel GitHub Releases",
@@ -366,7 +356,7 @@ func TestTeamSessionLongUserMessageExpandToggleDoesNotCrash(t *testing.T) {
 			Harness:     "codex",
 			Status:      "completed",
 		},
-		records: []teamrun.Record{
+		records: []teamlog.Record{
 			{Turn: 1, Owner: true, Event: agentrun.Event{Kind: agentrun.KindMessage, Text: longPrompt, At: now}},
 			{Turn: 1, Event: agentrun.Event{Kind: agentrun.KindMessage, StreamID: "m1", Phase: agentrun.StreamEnd, Text: `{"verdict":"ask_human","summary":"两次独立拉取远端数据，核查结果一致。","team":{"options":["补发 v0.2.2","保持现状"]}}`, At: now.Add(time.Second)}},
 		},
@@ -384,20 +374,13 @@ func TestTeamSessionLongUserMessageExpandToggleDoesNotCrash(t *testing.T) {
 	w.Click("收起")
 	w.Want("展开全文")
 
-	// Team session follow-up bar reuses Workbench reply_dock: collapsed shows
-	// attach + model hint; focusing/typing expands full-width and reveals
-	// 会话权限 and 发送.
-	w.Want("添加图片")
+	w.Want("添加附件")
 	w.WantNot("会话权限")
 	w.Click("任务追加指令")
 	w.Type("再核查一次")
-	w.Want("会话权限")
+	w.WantNot("会话权限")
 	w.Want("发送")
-	w.Click("会话权限")
-	w.Want("任务权限")
-	w.Want("完全访问")
-	w.Click("取消")
-	w.WantNot("任务权限")
+
 }
 
 func TestTeamFailedSessionFollowUpInputFocusStaysActive(t *testing.T) {
@@ -411,7 +394,7 @@ func TestTeamFailedSessionFollowUpInputFocusStaysActive(t *testing.T) {
 		taskID:   "ts_failed",
 		jobID:    "j1",
 		jobTitle: "审查 Keel 最新 3 个正式 Release",
-		session: teamrun.Session{
+		session: teamlog.Session{
 			ID:          "ts_failed",
 			JobID:       "j1",
 			Title:       "审查 Keel 最新 3 个正式 Release",
@@ -420,7 +403,7 @@ func TestTeamFailedSessionFollowUpInputFocusStaysActive(t *testing.T) {
 			Status:      "failed",
 			Summary:     `团队返回格式无效：{"verdict":"fail","summary":"已核实 dyike/keel 最新 3 个正式 Release，存在风险。","team":{}}`,
 		},
-		records: []teamrun.Record{
+		records: []teamlog.Record{
 			{Turn: 1, Owner: true, Event: agentrun.Event{Kind: agentrun.KindMessage, Text: "审查最新 3 个正式 Release", At: now}},
 			{Turn: 1, Event: agentrun.Event{Kind: agentrun.KindMessage, StreamID: "m1", Phase: agentrun.StreamEnd, Text: "发现三处风险。", At: now.Add(time.Second)}},
 		},
@@ -435,7 +418,7 @@ func TestTeamFailedSessionFollowUpInputFocusStaysActive(t *testing.T) {
 	// slot so Keel does not shift the TextArea sibling index or drop focus.
 	w.Click("任务追加指令")
 	w.Type("按刚才发现的风险逐项修一下")
-	w.Want("会话权限")
+	w.WantNot("会话权限")
 	w.Want("发送")
 	if got := *a.teamDraftPtr(&a.team.jobFollowDrafts, "j1"); got != "按刚才发现的风险逐项修一下" {
 		t.Fatalf("draft = %q, want %q", got, "按刚才发现的风险逐项修一下")
@@ -461,25 +444,21 @@ func TestTeamFeishuReadUnreadReceipts(t *testing.T) {
 	}
 	w.Want("未读")
 
-	// Team session view: answered owner turn is 已读, pending queued turn is 未读.
+	// Team session view: answered owner turn is 已读.
 	a.team.view = "session"
 	a.team.session = teamSessionState{
 		taskID:   "ts_receipt",
 		jobID:    "j1",
 		jobTitle: "修复构建脚本",
-		session: teamrun.Session{
+		session: teamlog.Session{
 			ID:          "ts_receipt",
 			JobID:       "j1",
 			Title:       "修复构建脚本",
 			WorkspaceID: "p1",
 			Harness:     "codex",
 			Status:      "running",
-			Pending: []teamrun.Turn{
-				{Instruction: "检查并修复 CI 构建失败", At: now.Add(-time.Minute)},
-				{Instruction: "修完后顺便跑一下 lint", At: now},
-			},
 		},
-		records: []teamrun.Record{
+		records: []teamlog.Record{
 			{Turn: 1, Owner: true, Event: agentrun.Event{Kind: agentrun.KindMessage, Text: "检查并修复 CI 构建失败", At: now.Add(-time.Minute)}},
 			{Turn: 1, Event: agentrun.Event{Kind: agentrun.KindReasoning, Text: "正在排查 CI 脚本", At: now.Add(-30 * time.Second)}},
 		},
@@ -487,26 +466,17 @@ func TestTeamFeishuReadUnreadReceipts(t *testing.T) {
 	a.syncTeamSessionMessages(false)
 	ws := windowtest.New(t, window.Options{Width: 390, Height: 820, Content: el.Root(a)})
 	ws.Want("已读")
-	ws.Want("未读")
-	ws.Want("修完后顺便跑一下 lint")
-	ws.Click("修完后顺便跑一下 lint")
-	ws.Want("编辑待发送消息")
-	ws.Want("复制待发送消息")
-	ws.Want("撤回待发送消息")
-	ws.WantNot("插队发送")
+
 }
 
-func TestTeamChatFullAccess(t *testing.T) {
+func TestTeamChatUsesTeamPermissions(t *testing.T) {
 	a := teamTestClient(t)
-	a.prefs.Mode = "team"
-	a.team.view = "channel"
-	a.team.picker = teamPickerSandbox
+	a.mode, a.team.view = "team", "channel"
+	a.team.snapshot.State.Engine, a.team.snapshot.State.Connected = "hub", true
 	w := windowtest.New(t, window.Options{Width: 390, Height: 820, Content: el.Root(a)})
-	w.Want("选择默认执行权限")
-	w.Click("完全访问")
-	if a.team.chatSandbox != "full" || a.team.picker != teamPickerNone {
-		t.Fatalf("access=%q picker=%v", a.team.chatSandbox, a.team.picker)
-	}
+	w.Want("使用团队仓库和权限设置")
+	w.WantNot("选择团队权限")
+	w.WantNot("选择团队项目")
 }
 
 func TestTeamUnassignedDelegateDoesNotOccupyLead(t *testing.T) {
@@ -518,17 +488,113 @@ func TestTeamUnassignedDelegateDoesNotOccupyLead(t *testing.T) {
 	}
 }
 
-func TestTeamReviewHidesSandboxPicker(t *testing.T) {
+func TestTeamSessionUsesTeamPermissions(t *testing.T) {
 	a := teamTestClient(t)
 	a.mode, a.team.view = "team", "session"
 	job := &a.team.snapshot.State.Jobs[0]
-	job.TaskID = "ts_review"
+	job.TaskID = "T-0012"
 	a.team.session = teamSessionState{taskID: job.TaskID, jobID: job.ID, jobTitle: job.Title,
-		session: teamrun.Session{ID: job.TaskID, JobID: job.ID, Status: "running", Sandbox: "read-only", Delivery: &domain.Delivery{Stage: "review"}}}
+		session: teamlog.Session{ID: job.TaskID, JobID: job.ID, Status: "running"}}
 	w := windowtest.New(t, window.Options{Width: 390, Height: 820, Content: el.Root(a)})
 	w.Want("任务追加指令")
 	w.WantNot("会话权限")
 	w.Click("会话操作")
 	w.Want("刷新对话")
 	w.WantNot("会话权限")
+}
+
+func TestTeamChannelReplyTarget(t *testing.T) {
+	a := teamTestClient(t)
+	a.mode, a.team.view = "team", "channel"
+	a.team.snapshot.State.Jobs[0].Enabled = true
+	a.team.snapshot.State.Feed = []domain.FeedItem{{ID: "result", Kind: "result", TaskID: "ts_1", JobID: "j1", Text: "已检查", At: time.Now()}}
+	a.team.chatDraft = "继续看下移动端"
+	w := windowtest.New(t, window.Options{Width: 390, Height: 820, Content: el.Root(a)})
+	w.Click("在此追加")
+	if a.team.chatReplyTo != "ts_1" {
+		t.Fatal(a.team.chatReplyTo)
+	}
+	w.Click("取消追加")
+	if a.team.chatReplyTo != "" || a.team.chatDraft != "继续看下移动端" {
+		t.Fatal("cancel changed draft or kept target")
+	}
+}
+
+func TestHubPhoneConsoleAndTaskControls(t *testing.T) {
+	a := teamTestClient(t)
+	a.mode = "team"
+	j := domain.Job{ID: "T-0001", TaskID: "T-0001", Title: "排查构建", Runs: 2, Status: "running", Activity: &domain.Activity{Step: "检查构建脚本", Steps: 4, Plan: []domain.PlanItem{{State: "active", Text: "核对运行环境"}}}, Steps: []domain.TaskStep{{Time: "11:42", Text: "开始执行"}}}
+	a.team.snapshot.State.Jobs = []domain.Job{j}
+	a.team.chatDraft = "保留原草稿"
+	w := windowtest.New(t, window.Options{Width: 390, Height: 820, Content: el.Root(a)})
+	w.Click("团队操作")
+	w.Click("团队管理")
+	w.Want("主机与账号")
+	w.Want("规则与记忆")
+	if dir := os.Getenv("ONECATCH_KEEL_PREVIEWS"); dir != "" {
+		if err := window.Screenshot(el.Root(a), 390, 820, filepath.Join(dir, "console-phone.png")); err != nil {
+			t.Fatal(err)
+		}
+		if err := window.Screenshot(el.Root(a), 1200, 800, filepath.Join(dir, "console-tablet.png")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.Click("规则与记忆")
+	w.Want("审查记录")
+	w.Click("上一级")
+	w.Click("返回")
+	if a.team.view != "channel" || a.team.chatDraft != "保留原草稿" {
+		t.Fatal("lost main conversation")
+	}
+	a.openTeamSession(j)
+	w.Render()
+	w.Want("检查构建脚本")
+	w.Click("会话详情")
+	w.Want("核对运行环境")
+	w.Want("开始执行")
+	w.Click("关闭")
+	w.Click("会话操作")
+	w.Click("标记完成")
+	w.Want("将 T-0001 标记完成")
+	if a.team.finishID != j.ID || a.team.finishAttempt != 2 || a.team.busy {
+		t.Fatal("completion was not staged for the displayed attempt")
+	}
+}
+
+func TestHubMobileTaskHistoryReturnsToFilter(t *testing.T) {
+	a := teamTestClient(t)
+	a.mode = "team"
+	a.team.snapshot.State.Jobs = []domain.Job{
+		{ID: "T-0001", TaskID: "T-0001", Title: "检查构建", Status: "running"},
+		{ID: "T-0002", TaskID: "T-0002", Title: "整理报告", Status: "completed"},
+	}
+	w := windowtest.New(t, window.Options{Width: 360, Height: 760, Content: el.Root(a)})
+	w.Click("团队操作")
+	w.Click("团队管理")
+	w.Click("任务历史")
+	w.Click("执行中")
+	w.WantNot("T-0002  整理报告")
+	w.Click("T-0001  检查构建")
+	if a.team.view != "session" || a.team.session.taskID != "T-0001" {
+		t.Fatal("task did not open from the history list")
+	}
+	a.teamBack()
+	w.Render()
+	w.Want("✓ 执行中")
+	w.Want("T-0001  检查构建")
+	w.WantNot("T-0002  整理报告")
+	w.Click("上一级")
+	w.Want("规则与记忆")
+	w.WantNot("团队密钥")
+}
+
+func TestHubMobileMixedAttachments(t *testing.T) {
+	a := teamTestClient(t)
+	a.mode = "team"
+	a.team.snapshot.State.Feed = []domain.FeedItem{{ID: "owner", Kind: "owner", Text: "查看附件", Attachments: []string{"/media/clip.mp4", "/media/frame.png"}, At: time.Now()}}
+	w := windowtest.New(t, window.Options{Width: 360, Height: 780, Content: el.Root(a)})
+	w.Want("视频附件 · 已发送到电脑")
+	w.Want("查看附件 frame.png")
+	w.WantNot("查看附件 clip.mp4")
+	w.Want("添加附件")
 }

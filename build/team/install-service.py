@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install or remove the OneCatch scheduler for the current login user."""
+"""Install or remove the OneCatch Team service for the current login user."""
 import argparse
 import os
 import pathlib
@@ -28,7 +28,7 @@ if sys.platform == "linux":
             if any(ord(c) < 32 for c in word):
                 raise ValueError("unsupported control character in path")
             return '"' + word.replace('\\', '\\\\').replace('"', '\\"').replace('%', '%%').replace('$', '$$') + '"'
-        content = "[Unit]\nDescription=OneCatch local team\n[Service]\nExecStart=" + " ".join(map(quote, command)) + "\nCPUWeight=50\nNice=5\nRestart=on-failure\nRestartSec=5\n[Install]\nWantedBy=default.target\n"
+        content = "[Unit]\nDescription=OneCatch Team\n[Service]\nExecStart=" + " ".join(map(quote, command)) + "\nCPUWeight=50\nNice=5\nRestart=on-failure\nRestartSec=5\n[Install]\nWantedBy=default.target\n"
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content)
         run("systemctl", "--user", "daemon-reload")

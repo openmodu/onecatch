@@ -11,37 +11,26 @@ import (
 	"time"
 
 	domainteam "github.com/openmodu/onecatch/internal/domain/team"
-	"github.com/openmodu/onecatch/internal/service/teamrun"
+	"github.com/openmodu/onecatch/internal/service/teamlog"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
-
-// TeamLivePermission represents a live runtime tool-permission prompt owned by
-// an active autonomous team job.
-type TeamLivePermission struct {
-	RunID     string `json:"runId"`
-	RequestID string `json:"requestId"`
-	JobID     string `json:"jobId"`
-	TaskID    string `json:"taskId"`
-	JobTitle  string `json:"jobTitle"`
-	ToolName  string `json:"toolName"`
-	Title     string `json:"title"`
-	Detail    string `json:"detail,omitempty"`
-}
 
 // TeamSnapshot is the mobile-facing projection of autonomous team state.
 // Heavy desktop-only fields (full audit log, raw paths) are trimmed host-side.
 type TeamSnapshot struct {
-	State           domainteam.State     `json:"state"`
-	LivePermissions []TeamLivePermission `json:"livePermissions,omitempty"`
-	PendingCount    int                  `json:"pendingCount"`
-	TeamError       string               `json:"teamError,omitempty"`
-	ServerTime      time.Time            `json:"serverTime"`
+	State        domainteam.State `json:"state"`
+	PendingCount int              `json:"pendingCount"`
+	TeamError    string           `json:"teamError,omitempty"`
+	ServerTime   time.Time        `json:"serverTime"`
 }
 
 type TeamChatInput struct {
-	Text        string `json:"text"`
-	WorkspaceID string `json:"workspaceId,omitempty"`
-	Sandbox     string `json:"sandbox,omitempty"`
+	Images      []UploadedImage `json:"images,omitempty"`
+	ChannelSlug string          `json:"channelSlug,omitempty"`
+	ReplyTo     string          `json:"replyTo,omitempty"`
+	Text        string          `json:"text"`
+	WorkspaceID string          `json:"workspaceId,omitempty"`
+	Sandbox     string          `json:"sandbox,omitempty"`
 }
 
 type TeamDecisionAnswerInput struct {
@@ -58,11 +47,6 @@ type TeamJobActionInput struct {
 type TeamJobMessageInput struct {
 	Text   string          `json:"text"`
 	Images []UploadedImage `json:"images,omitempty"`
-}
-
-type TeamJobSandboxInput struct {
-	TaskID  string `json:"taskId,omitempty"`
-	Sandbox string `json:"sandbox"`
 }
 
 type TeamBriefingFeedbackInput struct {
@@ -83,8 +67,8 @@ type TeamPauseInput struct {
 }
 
 type TeamSessionView struct {
-	Session    teamrun.Session  `json:"session"`
-	Records    []teamrun.Record `json:"records,omitempty"`
+	Session    teamlog.Session  `json:"session"`
+	Records    []teamlog.Record `json:"records,omitempty"`
 	NextOffset int64            `json:"nextOffset"`
 }
 
@@ -93,12 +77,9 @@ type SharedTeam interface {
 	Snapshot(ctx context.Context) (TeamSnapshot, error)
 	Chat(ctx context.Context, input TeamChatInput) (domainteam.BrainReply, error)
 	AnswerDecision(ctx context.Context, id, answer string, unlockGates bool) error
-	RespondPermission(ctx context.Context, runID, requestID, decision string) error
 	CreateJob(ctx context.Context, job domainteam.Job) (domainteam.Job, error)
 	JobAction(ctx context.Context, id string, input TeamJobActionInput) error
 	SubmitJobMessage(ctx context.Context, taskID, text string, images []UploadedImage) error
-	ChangePending(ctx context.Context, taskID string, change teamrun.PendingChange) error
-	SetJobSandbox(ctx context.Context, jobID, taskID, sandbox string) error
 	Session(ctx context.Context, taskID string, offset int64) (TeamSessionView, error)
 	BriefingFeedback(ctx context.Context, feedID string, useful bool) error
 	RequestBriefing(ctx context.Context, workspaceID string) (domainteam.Job, error)
@@ -118,22 +99,53 @@ func (s *Server) sharedTeamHandler(w http.ResponseWriter, r *http.Request) {
 		err   error
 	)
 	switch {
+	case r.URL.Path == "/v1/team/console":
+		source, ok := s.sharedTeam.(interface {
+			TeamConsole(context.Context, domainteam.ConsoleRequest) (domainteam.ConsoleResult, error)
+		})
+		if !ok || r.TLS == nil {
+			writeError(w, http.StatusNotImplemented, "worker_unsupported", "secure team management is unavailable")
+			return
+		}
+		var input domainteam.ConsoleRequest
+		if err = decodeTeamBody(r, &input); err == nil {
+			w.Header().Set("Cache-Control", "no-store")
+			value, err = source.TeamConsole(r.Context(), input)
+		}
+	case r.URL.Path == "/v1/team/stream":
+		s.streamTeam(w, r)
+		return
+	case r.URL.Path == "/v1/team/media":
+		source, ok := s.sharedTeam.(interface {
+			TeamMedia(context.Context, string) ([]byte, error)
+		})
+		if !ok || r.TLS == nil {
+			writeError(w, http.StatusNotImplemented, "worker_unsupported", "secure team media is unavailable")
+			return
+		}
+		var input teamMediaInput
+		if err = decodeTeamBody(r, &input); err == nil {
+			w.Header().Set("Cache-Control", "no-store")
+			var data []byte
+			data, err = source.TeamMedia(r.Context(), input.Ref)
+			if err == nil {
+				w.Header().Set("Content-Type", "application/octet-stream")
+				w.Header().Set("X-Content-Type-Options", "nosniff")
+				_, _ = w.Write(data)
+				return
+			}
+		}
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/team/snapshot":
 		value, err = s.sharedTeam.Snapshot(r.Context())
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/team/chat":
 		var input TeamChatInput
-		if err = decodeTeamBody(r, &input); err == nil {
+		if err = decodeTeamBodyLimit(r, &input, MaxMediaUploadBodyBytes); err == nil {
 			value, err = s.sharedTeam.Chat(r.Context(), input)
 		}
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/team/decisions/") && strings.HasSuffix(r.URL.Path, "/answer"):
 		var input TeamDecisionAnswerInput
 		if err = decodeTeamBody(r, &input); err == nil {
 			err = s.sharedTeam.AnswerDecision(r.Context(), r.PathValue("decisionID"), input.Answer, input.UnlockGates)
-		}
-	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/team/permissions/"):
-		var input PermissionResponse
-		if err = decodeTeamBody(r, &input); err == nil {
-			err = s.sharedTeam.RespondPermission(r.Context(), r.PathValue("runID"), r.PathValue("requestID"), input.Decision)
 		}
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/team/jobs":
 		var input domainteam.Job
@@ -149,16 +161,6 @@ func (s *Server) sharedTeamHandler(w http.ResponseWriter, r *http.Request) {
 		var input TeamJobMessageInput
 		if err = decodeTeamBodyLimit(r, &input, MaxMediaUploadBodyBytes); err == nil {
 			err = s.sharedTeam.SubmitJobMessage(r.Context(), r.PathValue("taskID"), input.Text, input.Images)
-		}
-	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/team/jobs/") && strings.HasSuffix(r.URL.Path, "/sandbox"):
-		var input TeamJobSandboxInput
-		if err = decodeTeamBody(r, &input); err == nil {
-			err = s.sharedTeam.SetJobSandbox(r.Context(), r.PathValue("jobID"), input.TaskID, input.Sandbox)
-		}
-	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/team/sessions/") && strings.HasSuffix(r.URL.Path, "/pending"):
-		var input teamrun.PendingChange
-		if err = decodeTeamBodyLimit(r, &input, 2<<20); err == nil {
-			err = s.sharedTeam.ChangePending(r.Context(), r.PathValue("taskID"), input)
 		}
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/team/sessions/"):
 		var offset int64
@@ -224,8 +226,8 @@ func decodeTeamBodyOptional(r *http.Request, dst any) error {
 // TrimTeamSessionRecords shortens oversized tool output before sending over the
 // network to a mobile client. Prose (owner instructions, assistant messages,
 // and reasoning) is never truncated, matching Workbench's trimSharedEvents.
-func TrimTeamSessionRecords(records []teamrun.Record) []teamrun.Record {
-	out := make([]teamrun.Record, len(records))
+func TrimTeamSessionRecords(records []teamlog.Record) []teamlog.Record {
+	out := make([]teamlog.Record, len(records))
 	copy(out, records)
 	for i := range out {
 		if out[i].Owner {
@@ -248,6 +250,11 @@ func (c *Client) TeamSnapshot(ctx context.Context, config Config) (TeamSnapshot,
 }
 
 func (c *Client) TeamChat(ctx context.Context, config Config, input TeamChatInput) (domainteam.BrainReply, error) {
+	if len(input.Images) > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = withMediaUploadTimeout(ctx)
+		defer cancel()
+	}
 	var reply domainteam.BrainReply
 	err := c.do(ctx, config, http.MethodPost, "/v1/team/chat", input, &reply)
 	return reply, err
@@ -257,12 +264,6 @@ func (c *Client) AnswerTeamDecision(ctx context.Context, config Config, id, answ
 	return c.do(ctx, config, http.MethodPost, "/v1/team/decisions/"+url.PathEscape(id)+"/answer", TeamDecisionAnswerInput{
 		Answer:      answer,
 		UnlockGates: unlockGates,
-	}, nil)
-}
-
-func (c *Client) RespondTeamPermission(ctx context.Context, config Config, runID, requestID, decision string) error {
-	return c.do(ctx, config, http.MethodPost, "/v1/team/permissions/"+url.PathEscape(runID)+"/"+url.PathEscape(requestID), PermissionResponse{
-		Decision: decision,
 	}, nil)
 }
 
@@ -289,17 +290,6 @@ func (c *Client) SubmitTeamJobMessage(ctx context.Context, config Config, taskID
 	return c.do(ctx, config, http.MethodPost, "/v1/team/jobs/"+url.PathEscape(taskID)+"/message", TeamJobMessageInput{
 		Text:   text,
 		Images: images,
-	}, nil)
-}
-
-func (c *Client) ChangeTeamPending(ctx context.Context, config Config, taskID string, change teamrun.PendingChange) error {
-	return c.do(ctx, config, http.MethodPost, "/v1/team/sessions/"+url.PathEscape(taskID)+"/pending", change, nil)
-}
-
-func (c *Client) SetTeamJobSandbox(ctx context.Context, config Config, jobID, taskID, sandbox string) error {
-	return c.do(ctx, config, http.MethodPost, "/v1/team/jobs/"+url.PathEscape(jobID)+"/sandbox", TeamJobSandboxInput{
-		TaskID:  taskID,
-		Sandbox: sandbox,
 	}, nil)
 }
 
@@ -338,4 +328,22 @@ func (c *Client) PauseTeam(ctx context.Context, config Config, paused bool) erro
 	return c.do(ctx, config, http.MethodPost, "/v1/team/pause", TeamPauseInput{
 		Paused: paused,
 	}, nil)
+}
+
+type teamMediaBytes []byte
+
+type teamMediaInput struct {
+	Ref string `json:"ref"`
+}
+
+func (c *Client) TeamMedia(ctx context.Context, config Config, ref string) ([]byte, error) {
+	var data teamMediaBytes
+	err := c.do(ctx, config, http.MethodPost, "/v1/team/media", teamMediaInput{ref}, &data)
+	return data, err
+}
+
+func (c *Client) TeamConsole(ctx context.Context, config Config, input domainteam.ConsoleRequest) (domainteam.ConsoleResult, error) {
+	var out domainteam.ConsoleResult
+	err := c.do(ctx, config, http.MethodPost, "/v1/team/console", input, &out)
+	return out, err
 }

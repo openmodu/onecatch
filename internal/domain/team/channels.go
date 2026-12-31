@@ -4,12 +4,31 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
-	"unicode"
 )
+
+// HubEngine is the stable wire identifier for the shared team service.
+// It is independent of the installed runtime's package name.
+const HubEngine = "hub"
+
+func IsHubTask(id string) bool {
+	digits, ok := strings.CutPrefix(id, "T-")
+	if len(digits) > 0 && digits[0] >= 'A' && digits[0] <= 'Z' {
+		digits = digits[1:]
+	}
+	if !ok || len(digits) < 4 {
+		return false
+	}
+	for _, r := range digits {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
 
 const ChannelIdleAfter = 7 * 24 * time.Hour
 
-// Channel is a Noop-style work topic view (e.g. "team-mode", "ci-stability"),
+// Channel is a work topic view (e.g. "team-mode", "ci-stability"),
 // not a 1:1 repository mapping. A task can belong to 0–3 active channels.
 type Channel struct {
 	Slug           string    `json:"slug"`
@@ -54,28 +73,4 @@ func (p *ChannelPick) UnmarshalJSON(data []byte) error {
 	p.Name = strings.TrimSpace(obj.Name)
 	p.Goal = strings.TrimSpace(obj.Goal)
 	return nil
-}
-
-// SlugifyChannel creates a stable URL/filename-safe slug for a topic channel.
-func SlugifyChannel(name string) string {
-	name = strings.TrimSpace(strings.ToLower(name))
-	if name == "" {
-		return ""
-	}
-	var b strings.Builder
-	lastDash := false
-	for _, r := range name {
-		switch {
-		case unicode.IsLetter(r) || unicode.IsDigit(r):
-			b.WriteRune(r)
-			lastDash = false
-		case !lastDash && b.Len() > 0:
-			b.WriteByte('-')
-			lastDash = true
-		}
-		if b.Len() >= 48 {
-			break
-		}
-	}
-	return strings.Trim(b.String(), "-")
 }

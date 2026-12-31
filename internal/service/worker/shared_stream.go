@@ -155,35 +155,14 @@ func (s *Server) streamSharedRun(w http.ResponseWriter, r *http.Request) {
 // WatchSharedRun uses the same paired certificate and bearer credential as
 // HTTPS. Start with a complete recent page on every connection.
 func (c *Client) WatchSharedRun(ctx context.Context, config Config, id string, receive func(SharedRun)) error {
-	if !strings.HasPrefix(config.BaseURL, "https://") || config.ServerCertificateSHA256 == "" {
-		return errors.New("run stream requires paired HTTPS")
-	}
-	client, err := c.httpClient(config)
+	conn, err := c.dialStream(ctx, config, "/v1/shared-runs/"+url.PathEscape(id)+"/stream", textStreamProtocol)
 	if err != nil {
-		return err
-	}
-	transport := client.Transport.(*http.Transport)
-	tlsConfig := transport.TLSClientConfig.Clone()
-	tlsConfig.NextProtos = []string{"http/1.1"}
-	dialer := websocket.Dialer{Subprotocols: []string{textStreamProtocol}, TLSClientConfig: tlsConfig, Proxy: transport.Proxy, HandshakeTimeout: 8 * time.Second, EnableCompression: true}
-	address := "wss://" + strings.TrimPrefix(endpoint(config, "/v1/shared-runs/"+url.PathEscape(id)+"/stream"), "https://")
-	conn, response, err := dialer.DialContext(ctx, address, http.Header{"Authorization": {"Bearer " + config.Token}})
-	if err != nil {
-		if response != nil {
-			defer response.Body.Close()
-			return decodeRemoteError(response)
-		}
 		return err
 	}
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 	conn.SetReadLimit(32 << 20)
-	pong := conn.PingHandler()
-	conn.SetPingHandler(func(data string) error {
-		conn.SetReadDeadline(time.Now().Add(3 * streamHeartbeat))
-		return pong(data)
-	})
 	var view SharedRun
 	for {
 		conn.SetReadDeadline(time.Now().Add(3 * streamHeartbeat))
@@ -211,4 +190,34 @@ func (c *Client) WatchSharedRun(ctx context.Context, config Config, id string, r
 			return nil
 		}
 	}
+}
+
+func (c *Client) dialStream(ctx context.Context, config Config, path string, protocols ...string) (*websocket.Conn, error) {
+	if !strings.HasPrefix(config.BaseURL, "https://") || config.ServerCertificateSHA256 == "" {
+		return nil, errors.New("stream requires paired HTTPS")
+	}
+	client, err := c.httpClient(config)
+	if err != nil {
+		return nil, err
+	}
+	transport := client.Transport.(*http.Transport)
+	tlsConfig := transport.TLSClientConfig.Clone()
+	tlsConfig.NextProtos = []string{"http/1.1"}
+	dialer := websocket.Dialer{Subprotocols: protocols, TLSClientConfig: tlsConfig, Proxy: transport.Proxy, HandshakeTimeout: 8 * time.Second, EnableCompression: true}
+	address := "wss://" + strings.TrimPrefix(endpoint(config, path), "https://")
+	conn, response, err := dialer.DialContext(ctx, address, http.Header{"Authorization": {"Bearer " + config.Token}})
+	if err != nil {
+		if response != nil {
+			defer response.Body.Close()
+			return nil, decodeRemoteError(response)
+		}
+		return nil, err
+	}
+	pong := conn.PingHandler()
+	conn.SetPingHandler(func(data string) error {
+		conn.SetReadDeadline(time.Now().Add(3 * streamHeartbeat))
+		return pong(data)
+	})
+
+	return conn, nil
 }

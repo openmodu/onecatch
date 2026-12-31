@@ -1,23 +1,19 @@
 package keeldesktop
 
 import (
-	"context"
 	"fmt"
-	"reflect"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/dyike/keel/ui/core"
 	"github.com/dyike/keel/ui/el"
-	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/markdown"
 	"github.com/dyike/keel/ui/theme"
-	accessui "github.com/openmodu/onecatch/internal/app/access"
 	uiassets "github.com/openmodu/onecatch/internal/app/keel/assets"
+	"github.com/openmodu/onecatch/internal/app/teamui"
 	domain "github.com/openmodu/onecatch/internal/domain/team"
 	desktopservice "github.com/openmodu/onecatch/internal/service/desktop"
-	"github.com/openmodu/onecatch/internal/service/teamrun"
 )
 
 func teamSenderBadge(cx *el.Context, name string, assistant bool) el.Element {
@@ -153,45 +149,6 @@ func (s *teamState) selectableTimeline(cx *el.Context, timeline *el.DivEl) el.El
 	return s.selection.Decorate(cx, timeline)
 }
 
-func (a *app) teamMemoryPage(cx *el.Context) el.Element {
-	return el.Div().ID("team-memory").Grow().H(el.Dp(0)).ScrollY().P(24).Gap(20).Child(a.teamMemoryListContent(cx), a.teamMemorySyncContent(cx))
-}
-
-func (a *app) teamActivityPage(cx *el.Context) el.Element {
-	body := el.Div().WFull().MaxW(el.Dp(860)).Gap(20).Pt(16).Pb(24)
-	if banner := a.teamSettingsErrorBanner(); banner != nil {
-		body.Child(banner)
-	}
-	weekly := cardRing(cardBorderColor, 12, teamCard().Px(16).Py(14).Gap(10).Child(
-		el.Text("近两周概览（按 UTC 自然日）").TextSize(14).Medium(),
-		el.Div().Row().Wrap().Items(el.Center).Gap(8).Child(
-			el.Text("最近七天").TextSize(13).Grow().W(el.Dp(0)),
-			a.teamWeeklyRow(0),
-		),
-		el.Div().WFull().H(el.Dp(1)).Bg(seamColor),
-		el.Div().Row().Wrap().Items(el.Center).Gap(8).Child(
-			el.Text("前七天").TextSize(13).Grow().W(el.Dp(0)),
-			a.teamWeeklyRow(1),
-		),
-	))
-	auditHead := el.Div().Row().Items(el.Center).Gap(8).Child(
-		el.Text("审计日志").TextSize(14).Medium().Grow().W(el.Dp(0)),
-	)
-	if n := len(a.team.snapshot.Audit); n > 0 {
-		auditHead.Child(el.Text(fmt.Sprintf("共 %d 条", n)).TextSize(12).TextColor(theme.Muted))
-	}
-	audit := cardRing(cardBorderColor, 12, teamCard().Px(16).Py(14).Gap(6).Child(
-		auditHead,
-		a.teamAuditLogContent(cx),
-	))
-	body.Child(weekly, audit)
-	return el.Div().ID("team-activity").Grow().H(el.Dp(0)).ScrollY().Px(24).Child(
-		el.Div().WFull().Items(el.Center).Child(body),
-	)
-}
-
-// Use the same open requests for the sidebar, channel reminder and focused page.
-// Keep card construction lazy so a collapsed reminder has no interactive fields.
 type teamRequest struct {
 	id, title string
 	card      func(*el.Context) el.Element
@@ -200,17 +157,9 @@ type teamRequest struct {
 func (a *app) teamRequests() []teamRequest {
 	s := &a.team
 	var requests []teamRequest
-	for _, p := range s.livePerms {
-		requests = append(requests, teamRequest{"perm/" + p.RunID + "/" + p.RequestID, "审批 · " + p.JobTitle, func(cx *el.Context) el.Element { return a.teamLivePermissionCard(cx, p) }})
-	}
 	for _, d := range s.snapshot.Decisions {
 		if !d.Applied && !d.Closed {
 			requests = append(requests, teamRequest{"decision/" + d.ID, d.Question, func(cx *el.Context) el.Element { return a.teamDecisionCard(cx, d) }})
-		}
-	}
-	for _, j := range s.snapshot.Jobs {
-		if j.Status == "proposed" {
-			requests = append(requests, teamRequest{"proposal/" + j.ID, j.Title, func(cx *el.Context) el.Element { return a.teamProposalCard(cx, j) }})
 		}
 	}
 	return requests
@@ -256,9 +205,9 @@ func (a *app) teamRequestBar(cx *el.Context, requests []teamRequest) el.Element 
 }
 
 type teamThread struct {
-	access     *kit.SelectView
-	draft, err string
-	sending    bool
+	attachments []string
+	draft, err  string
+	sending     bool
 }
 
 func (a *app) teamContentWidth(cx *el.Context) float32 {
@@ -295,17 +244,12 @@ func (a *app) teamConversationPage(cx *el.Context) el.Element {
 		parts = append(parts, "下次执行 "+j.NextRun.Local().Format("01-02 15:04"))
 	}
 	_, _, _, meta := a.teamConversationInfo(j.Title)
-	info := el.Div().Gap(6).Child(el.Text(j.Title).TextSize(14).Medium())
+	info := el.Div().Gap(6).Child(el.Text(j.Title).TextSize(14).Medium(), teamui.Progress(*j))
 	if meta != "" {
 		info.Child(el.Text(meta).TextSize(12).TextColor(theme.Muted))
 	}
 	panel.Child(info)
 	panel.Child(el.Text(strings.Join(parts, " · ")).TextSize(12).TextColor(theme.Muted))
-	for _, p := range s.livePerms {
-		if p.JobID == j.ID {
-			panel.Child(a.teamLivePermissionCard(cx, p))
-		}
-	}
 	if j.Error != "" {
 		panel.Child(el.Text(j.Error).TextSize(13).TextColor(accessWarningColor()))
 	}
@@ -348,7 +292,7 @@ func (a *app) teamJobPage(cx *el.Context) el.Element {
 		)
 		if j.TaskID != "" || j.RunID != "" {
 			titleRow.Child(teamActionBtn("查看对话", func() { a.openTeamJob(j) }, false).Render(cx))
-			if teamrun.IsSession(j.TaskID) && domain.CanCancel(j.Status) {
+			if isTeamConversation(j.TaskID) && domain.CanCancel(j.Status) {
 				titleRow.Child(a.teamCancelButton(cx, j.ID, j.TaskID, nil))
 			}
 		}
@@ -366,7 +310,7 @@ func (a *app) teamJobPage(cx *el.Context) el.Element {
 		))
 
 		body := el.Div().WFull().MaxW(el.Dp(860)).Gap(16).Child(
-			headerBlock,
+			headerBlock, teamui.Progress(j),
 			el.Div().WFull().H(el.Dp(1)).Bg(seamColor),
 			reqCard,
 		)
@@ -406,30 +350,17 @@ func (a *app) teamJobPage(cx *el.Context) el.Element {
 				body.Child(a.teamFeedRow(cx, item))
 			}
 		}
-		for _, p := range s.livePerms {
-			if p.JobID == j.ID {
-				body.Child(a.teamLivePermissionCard(cx, p))
-			}
-		}
 		timeline := el.Div().ID("team-task/" + j.ID).Grow().H(el.Dp(0)).ScrollY().Items(el.Center).P(24).Child(body)
 		root := el.Div().Grow().H(el.Dp(0)).Child(s.selectableTimeline(cx, timeline))
-		if teamrun.IsSession(j.RunID) {
-			var waiting []teamrun.Turn
-			if s.history.runID == j.RunID {
-				waiting = s.history.waiting
-			}
-			if j.Status == "running" || j.Status == "completed" || j.Status == "paused" || j.Status == "queued" && len(waiting) > 0 {
-				root.Child(a.teamFollowUp(cx, j.RunID, waiting))
-			} else if len(waiting) > 0 {
-				root.Child(el.Div().NoShrink().Items(el.Center).Px(24).Pb(14).Child(a.teamPendingTray(cx, j.RunID, waiting)))
-			}
+		if domain.IsHubTask(j.RunID) && j.Status != "cancelled" {
+			root.Child(a.teamFollowUp(cx, j.RunID))
 		}
 		return root
 	}
 	return el.Div().P(24).Child(el.Text("该任务已移除"))
 }
 
-func (a *app) teamFollowUp(cx *el.Context, runID string, waiting []teamrun.Turn) el.Element {
+func (a *app) teamFollowUp(cx *el.Context, runID string) el.Element {
 	if a.team.threads == nil {
 		a.team.threads = map[string]*teamThread{}
 	}
@@ -440,23 +371,29 @@ func (a *app) teamFollowUp(cx *el.Context, runID string, waiting []teamrun.Turn)
 	}
 	send := func() {
 		draft := t.draft
-		if t.sending || strings.TrimSpace(draft) == "" {
+		if t.sending || strings.TrimSpace(draft) == "" && len(t.attachments) == 0 {
 			return
 		}
 		t.sending = true
+		paths := slices.Clone(t.attachments)
+		text := draft
+		if strings.TrimSpace(text) == "" {
+			text = "请查看附件"
+		}
 		t.err = ""
 		post := a.postUpdate
 		if post == nil {
 			post = core.Update
 		}
 		go func() {
-			err := a.backend.service.SubmitTeamMessage(a.ctx, runID, draft)
+			err := a.backend.service.SubmitTeamMessageWithAttachments(a.ctx, runID, text, paths)
 			post(func() {
 				if a.closed {
 					return
 				}
 				t.sending = false
 				if err == nil {
+					t.attachments = nil
 					if t.draft == draft {
 						t.draft = ""
 					}
@@ -479,68 +416,29 @@ func (a *app) teamFollowUp(cx *el.Context, runID string, waiting []teamrun.Turn)
 		}()
 	}
 	input := messageInput(cx, "team-follow/"+runID, "追加指令", "继续这项任务…", 1, 6, send, nil).Bind(&t.draft).WFull()
-	btn := sendButton(cx, "team-follow-send", "发送", send, t.sending, t.sending || strings.TrimSpace(t.draft) == "")
+	btn := sendButton(cx, "team-follow-send", "发送", send, t.sending, t.sending || strings.TrimSpace(t.draft) == "" && len(t.attachments) == 0)
 	box := messageBox("team-follow-composer").Child(messageEditor(cx, input).WFull())
 	controls := el.Div().WFull().Row().Items(el.Center).Gap(8)
-	c := a.team.detail
-	showAccess := c != nil && c.runID == runID && a.team.log.sandbox != ""
-	if showAccess && a.team.log.sandboxFixed {
-		value := a.team.log.sandbox
-		controls.Child(accessValue(cx, value, uiText(accessui.For(value).Label)+" · 已固定"))
-	} else if showAccess {
-		if t.access == nil {
-			t.access = newAccessSelect().OnChange(func(value string) {
-				jobID := a.team.log.jobID
-				a.teamAction(func(ctx context.Context) error {
-					return a.backend.service.SetTeamSandbox(ctx, jobID, runID, value)
-				}, func() {
-					if current := a.team.detail; current != nil && current.runID == runID {
-						a.team.log.sandbox = value
-						a.team.log.refreshPending = a.team.log.reading
-						a.pollTeamConversation()
-					}
-				})
-			})
+	a.teamAttachmentControls(cx, controls, "team-follow-attachments", len(t.attachments), &t.sending, func(paths []string) {
+		if paths == nil {
+			t.attachments = nil
+			return
 		}
-		if t.access.Value() != a.team.log.sandbox {
-			t.access.SetValue(a.team.log.sandbox)
-		}
-		running := a.team.log.status == "running"
-		t.access.SetDisabled(a.team.busy || a.team.log.status == "cancelling" || running && a.team.log.sandbox == "full")
-		controls.Child(el.Div().Row().NoShrink().W(el.Dp(148)).Child(t.access.Render(cx)))
-	}
+		t.attachments = append(t.attachments, paths...)
+	})
 	box.Child(controls.Child(el.Div().Grow(), btn))
 	var above []el.Element
 	if t.err != "" {
 		above = append(above, el.Text(t.err).TextSize(12).TextColor(accessWarningColor()).Pb(6))
 	}
-	if c := a.team.detail; c != nil && c.runID == runID && c.team.pending != nil {
-		above = append(above, c.pendingInstructionList(cx))
-	} else if len(waiting) > 0 {
-		above = append(above, a.teamPendingTray(cx, runID, waiting))
-	}
 	return teamInputWrap(box, above...)
 }
 
-func (a *app) teamPendingTray(cx *el.Context, runID string, waiting []teamrun.Turn) el.Element {
-	list := pendingMessageList()
-	for i, turn := range waiting {
-		if i > 0 {
-			list.Child(el.Div().H(el.Dp(1)).WFull().Bg(seamColor))
-		}
-		id := fmt.Sprintf("team/%s/%d/%d", runID, turn.At.UnixNano(), i)
-		list.Child(a.pendingMessageRow(cx, id, turn.Instruction, turn.Attachments, nil))
-	}
-	return pendingMessageTray(cx, list, len(waiting))
-}
-
-// Keep team history and the pending queue separate from the workbench.
 type teamHistory struct {
 	runID, status, err string
 	version            uint64
 	reading            bool
 	items              []domain.FeedItem
-	waiting            []teamrun.Turn
 }
 
 func teamRunMessages(detail desktopservice.RunDetail) []domain.FeedItem {
@@ -576,7 +474,7 @@ func (a *app) loadTeamHistory(force bool) {
 		runID := job.RunID
 		status := job.Status + "/" + job.LastActivityAt.Format(time.RFC3339Nano)
 		if !force && s.history.runID == runID {
-			if s.history.reading || !teamrun.IsSession(runID) && s.history.status == status {
+			if s.history.reading || s.history.status == status {
 				return
 			}
 		}
@@ -592,10 +490,10 @@ func (a *app) loadTeamHistory(force bool) {
 		s.history.reading = true
 		go func() {
 			var items []domain.FeedItem
-			var waiting []teamrun.Turn
+
 			var err error
-			if teamrun.IsSession(runID) {
-				items, waiting, err = a.backend.service.TeamHistory(runID)
+			if isTeamConversation(runID) {
+				items, err = a.backend.service.TeamHistory(runID)
 			} else {
 				var detail desktopservice.RunDetail
 				detail, err = a.backend.service.ArchivedTeamConversation(a.ctx, job.TaskID)
@@ -610,12 +508,12 @@ func (a *app) loadTeamHistory(force bool) {
 				if err != nil {
 					msg = "无法读取执行记录：" + err.Error()
 				}
-				if s.history.err == msg && reflect.DeepEqual(s.history.waiting, waiting) && slices.EqualFunc(s.history.items, items, func(a, b domain.FeedItem) bool {
+				if s.history.err == msg && slices.EqualFunc(s.history.items, items, func(a, b domain.FeedItem) bool {
 					return a.ID == b.ID && a.Text == b.Text && a.From == b.From && a.At.Equal(b.At)
 				}) {
 					return false
 				}
-				s.history.waiting = waiting
+
 				s.history.items = items
 				s.pruneTeamDocs(s.snapshot)
 				s.history.err = msg
@@ -640,6 +538,9 @@ func (s *teamState) pruneTeamDocs(snapshot domain.State) {
 		live[item.ID] = true
 	}
 	for _, item := range s.history.items {
+		live[item.ID] = true
+	}
+	for _, item := range s.topicHistory.Items {
 		live[item.ID] = true
 	}
 	live["summary/"+s.jobID] = true

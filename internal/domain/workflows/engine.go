@@ -3,7 +3,6 @@ package workflows
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 )
@@ -129,7 +128,6 @@ func ApplyOutcome(input Definition, run Run, stepID string, outcome Outcome, now
 	node.Failures = 0
 	node.Inbox = nil
 	node.Wait = nil
-	node.Team = outcome.Team
 	node.FinishedAt = now
 	out.UpdatedAt = now
 
@@ -137,15 +135,6 @@ func ApplyOutcome(input Definition, run Run, stepID string, outcome Outcome, now
 	case VerdictPass:
 		node.Status = NodeCompleted
 		out.Nodes[stepID] = node
-	case VerdictDelegate:
-		if outcome.Team == nil || len(outcome.Team.FollowUps) == 0 || len(outcome.Team.FollowUps) > 8 {
-			return Run{}, fmt.Errorf("invalid delegation")
-		}
-		node.Status = NodePaused
-		out.Nodes[stepID] = node
-		out.Status = RunPaused
-		out.PauseReason = "delegated"
-		out.LastError = node.Summary
 	case VerdictWait:
 		if err := ValidateWait(outcome.Wait); err != nil {
 			return Run{}, err
@@ -204,11 +193,6 @@ func CheckOutcome(input Definition, stepID string, outcome Outcome) error {
 	switch outcome.Verdict {
 	case VerdictWait:
 		return ValidateWait(outcome.Wait)
-	case VerdictDelegate:
-		if outcome.Team == nil || len(outcome.Team.FollowUps) == 0 || len(outcome.Team.FollowUps) > 8 {
-			return ErrInvalidOutcome{StepID: stepID, Reason: "delegate requires 1–8 followups"}
-		}
-		return nil
 	case VerdictPass, VerdictAskHuman:
 		return nil
 	case VerdictRework:
@@ -455,13 +439,6 @@ func cloneRun(run Run) Run {
 			if state.Wait != nil {
 				wait := *state.Wait
 				state.Wait = &wait
-			}
-			if state.Team != nil {
-				report := *state.Team
-				report.FollowUps = slices.Clone(report.FollowUps)
-				report.Lessons = slices.Clone(report.Lessons)
-				report.Options = slices.Clone(report.Options)
-				state.Team = &report
 			}
 			state.Inbox = append([]Message(nil), state.Inbox...)
 			out.Nodes[stepID] = state

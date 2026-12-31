@@ -9,6 +9,12 @@ import (
 // Intermediate runtime noise (queued/running/retries) stays in task details;
 // the feed only carries owner messages, brain replies, decisions, and outcomes.
 type FeedItem struct {
+	EventKind   string   `json:"eventKind,omitempty"`
+	Priority    string   `json:"priority,omitempty"`
+	Attachments []string `json:"attachments,omitempty"`
+	// Topic is set only for messages sent in a channel. Channels also includes
+	// inferred task associations, which may appear in the main feed.
+	Topic       string    `json:"topic,omitempty"`
 	ID          string    `json:"id"`
 	Kind        string    `json:"kind"` // owner, brain, result, decision, notice
 	From        string    `json:"from"`
@@ -59,47 +65,65 @@ func (s State) FeedSender(item FeedItem) string {
 	return UnassignedMember
 }
 
-type BrainWorkspace struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Path string `json:"path,omitempty"`
+// ReplyTitle only resolves the current dispatch. A historical result must
+// never redirect a reply to a later run of the same goal.
+func (s State) ReplyTitle(id string) string {
+	if id != "" {
+		for _, j := range s.Jobs {
+			if j.TaskID == id && j.Enabled && j.JudgeDecisionID == "" && j.Status != "cancelled" && j.Status != "cancelling" && j.Status != "scheduled" && j.Status != "rejected" {
+				return j.Title
+			}
+		}
+	}
+	return ""
+}
+
+type TeamHost struct {
+	OS        string   `json:"os,omitempty"`
+	Arch      string   `json:"arch,omitempty"`
+	Active    int      `json:"active,omitempty"`
+	Capacity  int      `json:"capacity,omitempty"`
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Online    bool     `json:"online"`
+	Available bool     `json:"available"`
+	Runtimes  []string `json:"runtimes"`
 }
 
 type BrainRequest struct {
-	RoutineContext string           `json:"-"`
-	Text           string           `json:"text"`
-	WorkspaceID    string           `json:"workspaceId,omitempty"`
-	Sandbox        string           `json:"sandbox,omitempty"`
-	Workspaces     []BrainWorkspace `json:"workspaces,omitempty"`
-}
-
-type BrainAction struct {
-	Implementation  bool          `json:"implementation,omitempty"`
-	Type            string        `json:"type"`
-	Title           string        `json:"title,omitempty"`
-	Prompt          string        `json:"prompt,omitempty"`
-	WorkspaceID     string        `json:"workspaceId,omitempty"`
-	WorkflowID      string        `json:"workflowId,omitempty"`
-	MemberID        string        `json:"memberId,omitempty"`
-	Harness         string        `json:"harness,omitempty"`
-	Sandbox         string        `json:"sandbox,omitempty"`
-	IntervalMinutes int           `json:"intervalMinutes,omitempty"`
-	JobID           string        `json:"jobId,omitempty"`
-	Action          string        `json:"action,omitempty"`
-	Paused          *bool         `json:"paused,omitempty"`
-	DecisionID      string        `json:"decisionId,omitempty"`
-	Answer          string        `json:"answer,omitempty"`
-	MemoryID        string        `json:"memoryId,omitempty"`
-	Category        string        `json:"category,omitempty"`
-	Text            string        `json:"text,omitempty"`
-	Channels        []ChannelPick `json:"channels,omitempty"`
-	ChannelSlug     string        `json:"channelSlug,omitempty"`
-	ChannelName     string        `json:"channelName,omitempty"`
-	ChannelGoal     string        `json:"channelGoal,omitempty"`
-	Archived        *bool         `json:"archived,omitempty"`
+	Images      []string `json:"-"`
+	ChannelSlug string   `json:"channelSlug,omitempty"`
+	ReplyTo     string   `json:"replyTo,omitempty"`
+	Text        string   `json:"text"`
+	WorkspaceID string   `json:"workspaceId,omitempty"`
+	Sandbox     string   `json:"sandbox,omitempty"`
 }
 
 type BrainReply struct {
 	Reply   string   `json:"reply"`
 	Actions []string `json:"actions,omitempty"`
+}
+
+func (r BrainRequest) Channels() []string {
+	if r.ChannelSlug != "" {
+		return []string{r.ChannelSlug}
+	}
+	return nil
+}
+
+func (s State) MainFeed() []FeedItem {
+	for i, item := range s.Feed {
+		if item.Topic == "" {
+			continue
+		}
+		main := make([]FeedItem, i, len(s.Feed))
+		copy(main, s.Feed[:i])
+		for _, item := range s.Feed[i+1:] {
+			if item.Topic == "" {
+				main = append(main, item)
+			}
+		}
+		return main
+	}
+	return s.Feed
 }

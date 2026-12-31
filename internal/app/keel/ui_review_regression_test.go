@@ -315,7 +315,7 @@ func TestSkillFilesEditorWidthAt960(t *testing.T) {
 	}
 }
 
-func TestTeamDecisionGateUnlockCheckboxDefaultsOff(t *testing.T) {
+func TestTeamDecisionDoesNotOfferWorkbenchGateOverride(t *testing.T) {
 	locale.Apply(locale.Chinese())
 	a := teamTestApp(t)
 	a.ui.Preferences.Mode = "team"
@@ -336,30 +336,17 @@ func TestTeamDecisionGateUnlockCheckboxDefaultsOff(t *testing.T) {
 	size := image.Pt(1280, 800)
 	reviewFrame(root, &router, size)
 	sems := router.AppendSemantics(nil)
-	if a.team.unlockGate["dec-1"] {
-		t.Fatal("temporary gate unlock must default to false")
-	}
 	reminder, ok := alignmentButton(sems, "1 项待你决定")
 	if !ok {
 		t.Fatal("missing pending decision reminder")
 	}
 	reviewClick(root, &router, size, reminder.Bounds)
 	reviewFrame(root, &router, size)
-	cb, ok := findReviewNodeContaining(router.AppendSemantics(nil), "同时临时解锁本次硬门控")
-	if !ok {
-		t.Fatal("missing explicit temporary gate unlock checkbox")
+	if _, ok := findReviewNodeContaining(router.AppendSemantics(nil), "同时临时解锁本次硬门控"); ok {
+		t.Fatal("Team Hub approval cannot unlock workbench permissions")
 	}
-	if cb.Desc.Selected {
-		t.Fatal("checkbox must render unselected by default")
-	}
-	reviewClick(root, &router, size, cb.Desc.Bounds)
-	if !a.team.unlockGate["dec-1"] {
-		t.Fatal("clicking checkbox did not enable temporary gate unlock")
-	}
-	reviewFrame(root, &router, size)
-	cbAfter, ok := findReviewNodeContaining(router.AppendSemantics(nil), "提交决定时将附带本次临时硬门控解锁")
-	if !ok || !cbAfter.Desc.Selected {
-		t.Fatal("checked state label/selected state did not update")
+	if _, ok := alignmentButton(router.AppendSemantics(nil), "合并"); !ok {
+		t.Fatal("missing Team Hub answer")
 	}
 }
 
@@ -464,12 +451,14 @@ func TestTeamWorkflowsIsolatedFromWorkbench(t *testing.T) {
 		t.Fatal("team policies leaked into workbench settings")
 	}
 	a.definitions = nil
-	// 3. Autonomous Team form picker only contains team workflows (isolated from workbench workflows).
-	a.team.workflow.SetValue("design_to_pr")
+	// The Team Hub form submits a member and an optional repo, never a workflow.
 	a.syncTeamPickers()
-	if got := a.team.workflow.Value(); got != "team_lead" && got != "team_goal" {
-		t.Fatalf("expected team selector to pick a team workflow, got %q", got)
+	for _, entry := range a.team.member.Entries() {
+		if entry.Value == "design_to_pr" || entry.Value == "team_lead" || entry.Value == "team_goal" {
+			t.Fatal("workflow exposed as member")
+		}
 	}
+
 }
 
 func TestConversationScrollerReachesBottomRegardlessOfComposerHeight(t *testing.T) {
@@ -662,20 +651,15 @@ func TestCaptureReviewFixesVisuals(t *testing.T) {
 	if err := screenshotWithFocus(el.Root(a), 960, 720, filepath.Join(dir, "skills_960_error.png")); err != nil {
 		t.Fatal(err)
 	}
-	for _, unlocked := range []bool{false, true} {
+	{
 		ta := teamTestApp(t)
 		ta.ui.Preferences.Mode = "team"
 		ta.team.view = "channel"
-		ta.team.unlockGate["dec-1"] = unlocked
 		ta.team.snapshot = domain.State{
 			Version: 1, Members: domain.DefaultMembers(),
 			Decisions: []domain.Decision{{ID: "dec-1", TaskID: "t1", Question: "是否合并 PR #42？", Options: []string{"合并", "延后"}, CreatedAt: time.Now()}},
 		}
-		name := "team_unlock_off.png"
-		if unlocked {
-			name = "team_unlock_on.png"
-		}
-		if err := screenshotWithFocus(el.Root(ta), 1280, 760, filepath.Join(dir, name)); err != nil {
+		if err := screenshotWithFocus(el.Root(ta), 1280, 760, filepath.Join(dir, "team_decision.png")); err != nil {
 			t.Fatal(err)
 		}
 	}

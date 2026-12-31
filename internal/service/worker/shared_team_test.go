@@ -2,13 +2,14 @@ package worker
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	domainteam "github.com/openmodu/onecatch/internal/domain/team"
-	"github.com/openmodu/onecatch/internal/service/teamrun"
+	"github.com/openmodu/onecatch/internal/service/teamlog"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
 
@@ -18,17 +19,11 @@ type stubSharedTeam struct {
 	answeredID     string
 	answeredText   string
 	answeredUnlock bool
-	permRun        string
-	permReq        string
-	permDecision   string
 	jobActionID    string
 	jobAction      string
 	msgTaskID      string
 	msgText        string
 	msgImageCount  int
-	sandboxJobID   string
-	sandboxTaskID  string
-	sandboxValue   string
 	feedbackID     string
 	feedbackUseful bool
 	readSlug       string
@@ -44,10 +39,7 @@ func (s *stubSharedTeam) AnswerDecision(_ context.Context, id, answer string, un
 	s.answeredID, s.answeredText, s.answeredUnlock = id, answer, unlock
 	return nil
 }
-func (s *stubSharedTeam) RespondPermission(_ context.Context, runID, reqID, decision string) error {
-	s.permRun, s.permReq, s.permDecision = runID, reqID, decision
-	return nil
-}
+
 func (s *stubSharedTeam) CreateJob(_ context.Context, job domainteam.Job) (domainteam.Job, error) {
 	job.ID = "job-created"
 	return job, nil
@@ -56,22 +48,15 @@ func (s *stubSharedTeam) JobAction(_ context.Context, id string, input TeamJobAc
 	s.jobActionID, s.jobAction = id, input.Action
 	return nil
 }
-func (s *stubSharedTeam) ChangePending(context.Context, string, teamrun.PendingChange) error {
-	return nil
-}
 func (s *stubSharedTeam) SubmitJobMessage(_ context.Context, taskID, text string, images []UploadedImage) error {
 	s.msgTaskID, s.msgText, s.msgImageCount = taskID, text, len(images)
-	return nil
-}
-func (s *stubSharedTeam) SetJobSandbox(_ context.Context, jobID, taskID, sandbox string) error {
-	s.sandboxJobID, s.sandboxTaskID, s.sandboxValue = jobID, taskID, sandbox
 	return nil
 }
 func (s *stubSharedTeam) Session(_ context.Context, taskID string, offset int64) (TeamSessionView, error) {
 	big := strings.Repeat("x", MaxSharedEventText+500)
 	return TeamSessionView{
-		Session:    teamrun.Session{ID: taskID, Title: "Check CI", Status: "running"},
-		Records:    TrimTeamSessionRecords([]teamrun.Record{{Turn: 1, Event: agentrun.Event{Kind: agentrun.KindToolResult, Text: big}}}),
+		Session:    teamlog.Session{ID: taskID, Title: "Check CI", Status: "running"},
+		Records:    TrimTeamSessionRecords([]teamlog.Record{{Turn: 1, Event: agentrun.Event{Kind: agentrun.KindToolResult, Text: big}}}),
 		NextOffset: offset + 128,
 	}, nil
 }
@@ -130,28 +115,43 @@ func TestSharedTeamEndpointsAndCapabilities(t *testing.T) {
 		t.Fatalf("expected team capability true, got %+v err=%v", h, err)
 	}
 
+	if _, exists := h.Capabilities["teamExecution"]; exists {
+		t.Fatal("advertised obsolete team executor")
+	}
+	for _, tc := range []struct {
+		path, body string
+		status     int
+	}{
+		{"/v1/execute", `{"runId":"r1","teamProfile":true}`, http.StatusBadRequest},
+		{"/v1/execute", `{"runId":"r1","teamSeed":{}}`, http.StatusBadRequest},
+		{"/v1/team/sessions/ts_1/pending", "{}", http.StatusNotFound},
+		{"/v1/team/jobs/j1/sandbox", "{}", http.StatusNotFound},
+		{"/v1/team/permissions/ts_1/req", "{}", http.StatusNotFound},
+	} {
+		req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Authorization", "Bearer "+cfg.Token)
+		rec := httptest.NewRecorder()
+		server.Handler().ServeHTTP(rec, req)
+		if rec.Code != tc.status {
+			t.Errorf("%s: got %d, want %d", tc.path, rec.Code, tc.status)
+		}
+	}
 	snap, err := client.TeamSnapshot(ctx, cfg)
 	if err != nil || snap.State.Version != 7 || snap.PendingCount != 1 {
 		t.Fatalf("snapshot = %+v, err=%v", snap, err)
 	}
-	reply, err := client.TeamChat(ctx, cfg, TeamChatInput{Text: "帮我检查测试", WorkspaceID: "ws1", Sandbox: "read-only"})
-	if err != nil || reply.Reply != "收到" || stub.lastChat.WorkspaceID != "ws1" {
+	reply, err := client.TeamChat(ctx, cfg, TeamChatInput{ReplyTo: "ts_1", Text: "帮我检查测试", WorkspaceID: "ws1", Sandbox: "read-only"})
+	if err != nil || reply.Reply != "收到" || stub.lastChat.WorkspaceID != "ws1" || stub.lastChat.ReplyTo != "ts_1" {
 		t.Fatalf("chat = %+v stub=%+v err=%v", reply, stub.lastChat, err)
 	}
 	if err := client.AnswerTeamDecision(ctx, cfg, "d1", "立即发布", true); err != nil || stub.answeredID != "d1" || !stub.answeredUnlock {
 		t.Fatalf("answer err=%v stub=%+v", err, stub)
-	}
-	if err := client.RespondTeamPermission(ctx, cfg, "ts_1", "req_1", "allow_once"); err != nil || stub.permRun != "ts_1" || stub.permDecision != "allow_once" {
-		t.Fatalf("perm err=%v stub=%+v", err, stub)
 	}
 	if err := client.TeamJobAction(ctx, cfg, "j1", "cancel"); err != nil || stub.jobActionID != "j1" || stub.jobAction != "cancel" {
 		t.Fatalf("job action err=%v stub=%+v", err, stub)
 	}
 	if err := client.SubmitTeamJobMessage(ctx, cfg, "ts_1", "优先修复构建", UploadedImage{Name: "shot.png", MIMEType: "image/png", Data: []byte("png")}); err != nil || stub.msgTaskID != "ts_1" || stub.msgText != "优先修复构建" || stub.msgImageCount != 1 {
 		t.Fatalf("job message err=%v stub=%+v", err, stub)
-	}
-	if err := client.SetTeamJobSandbox(ctx, cfg, "j1", "ts_1", "read-only"); err != nil || stub.sandboxJobID != "j1" || stub.sandboxTaskID != "ts_1" || stub.sandboxValue != "read-only" {
-		t.Fatalf("job sandbox err=%v stub=%+v", err, stub)
 	}
 	sess, err := client.TeamSession(ctx, cfg, "ts_1", 64)
 	if err != nil || sess.NextOffset != 192 || len(sess.Records) != 1 || len(sess.Records[0].Event.Text) > MaxSharedEventText+64 {
@@ -173,7 +173,7 @@ func TestSharedTeamEndpointsAndCapabilities(t *testing.T) {
 
 func TestTrimTeamSessionRecordsPreservesProse(t *testing.T) {
 	big := strings.Repeat("审查正文", MaxSharedEventText)
-	recs := []teamrun.Record{
+	recs := []teamlog.Record{
 		{Turn: 1, Owner: true, Event: agentrun.Event{Kind: agentrun.KindMessage, Text: big}},
 		{Turn: 1, Event: agentrun.Event{Kind: agentrun.KindToolResult, Text: big}},
 		{Turn: 1, Event: agentrun.Event{Kind: agentrun.KindMessage, Text: big}},

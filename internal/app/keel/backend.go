@@ -77,7 +77,7 @@ func openBackendWithEngine(ctx context.Context, root string, engine workflowuc.E
 		b.close()
 		return nil, err
 	}
-	b.service.StartTeamScheduler()
+	b.service.StartConfiguredTeamEngine()
 	// Recovery is deliberately explicit: another desktop client may still be
 	// executing against the same store. Reading history must not pause its run.
 	return b, nil

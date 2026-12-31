@@ -14,7 +14,7 @@ import (
 	"github.com/dyike/keel/ui/window"
 	"github.com/dyike/keel/ui/window/windowtest"
 	"github.com/openmodu/onecatch/internal/service/mobile"
-	"github.com/openmodu/onecatch/internal/service/teamrun"
+	"github.com/openmodu/onecatch/internal/service/teamlog"
 	"github.com/openmodu/onecatch/internal/service/worker"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
@@ -233,11 +233,11 @@ func TestCodexTeamToolActivity(t *testing.T) {
 	a.mode, a.team.view, a.team.jobID = "team", "session", "j1"
 	s := &a.team.session
 	s.taskID, s.jobID = "ts_1", "j1"
-	session := teamrun.Session{ID: s.taskID, JobID: s.jobID, Harness: "codex", Status: "running"}
+	session := teamlog.Session{ID: s.taskID, JobID: s.jobID, Harness: "codex", Status: "running"}
 	update := func(events ...agentrun.Event) {
 		view := worker.TeamSessionView{Session: session, NextOffset: s.nextOffset + int64(len(events))}
 		for _, event := range events {
-			view.Records = append(view.Records, teamrun.Record{Turn: 1, Event: event})
+			view.Records = append(view.Records, teamlog.Record{Turn: 1, Event: event})
 		}
 		a.applyTeamSession(view, s.nextOffset)
 	}

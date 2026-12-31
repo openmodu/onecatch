@@ -13,7 +13,6 @@ import (
 	uiassets "github.com/openmodu/onecatch/internal/app/keel/assets"
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
 	desktopservice "github.com/openmodu/onecatch/internal/service/desktop"
-	"github.com/openmodu/onecatch/internal/service/teamrun"
 )
 
 type instructionAction struct{ RunID, InstructionID, Kind string }
@@ -37,10 +36,6 @@ func (a *app) saveInstructionEdit() {
 		return
 	}
 	action := instructionAction{edit.RunID, edit.InstructionID, "edit"}
-	if a.team.pending != nil {
-		a.changeTeamInstruction(action, edit.Original, edit.Content)
-		return
-	}
 	a.performInstructionAction(action, func(ctx context.Context) error {
 		_, err := a.backend.service.EditInstruction(ctx, edit.RunID, edit.InstructionID, edit.Content)
 		return err
@@ -52,9 +47,6 @@ func (a *app) instructionBusy() bool {
 }
 
 func (a *app) instructions() []domainworkflows.Instruction {
-	if a.team.pending != nil {
-		return a.team.pending.items
-	}
 	if a.detail != nil && a.detail.Run.ID == a.runID {
 		return a.detail.Instructions
 	}
@@ -105,19 +97,8 @@ func (a *app) actOnInstruction(id, kind string) {
 		return
 	}
 	action := instructionAction{a.runID, id, kind}
-	if a.team.pending != nil {
-		a.changeTeamInstruction(action, item.Content, "")
-		return
-	}
 	a.performInstructionAction(action, func(ctx context.Context) error {
 		return applyInstructionAction(ctx, a.backend.service, action)
-	})
-}
-
-func (a *app) changeTeamInstruction(action instructionAction, original, text string) {
-	change := teamrun.PendingChange{ID: action.InstructionID, Original: original, Text: text, Recall: action.Kind == "remove"}
-	a.performInstructionAction(action, func(ctx context.Context) error {
-		return a.backend.service.ChangeTeamPending(ctx, action.RunID, change)
 	})
 }
 
@@ -148,11 +129,7 @@ func (a *app) performInstructionAction(action instructionAction, perform func(co
 			}
 			// The service may have changed state even on failure (for example a
 			// steering rollback). Refresh without touching the current draft.
-			if a.team.pending != nil {
-				a.team.pending.refresh()
-			} else {
-				a.reloadRun(action.RunID)
-			}
+			a.reloadRun(action.RunID)
 		})
 	}()
 }
@@ -208,9 +185,6 @@ func (a *app) pendingInstructionList(cx *el.Context) el.Element {
 		}
 		edit := iconAction(cx, "edit-instruction/"+instruction.ID, "编辑后续消息", "square-pen", func() { a.beginInstructionEdit(instruction.ID) }, false).(*el.DivEl)
 		edit.Disabled(busy || a.instructionEdit.RunID == a.runID && a.instructionEdit.InstructionID != "")
-		if a.team.pending != nil {
-			actions.Child(a.team.copyActions.render(cx, "copy-pending/"+instruction.ID, "复制待发送消息", func() string { return instruction.Content }, false))
-		}
 		actions.Child(edit, remove)
 
 		row := a.pendingMessageRow(cx, instruction.ID, instruction.Content, instruction.Attachments, actions)

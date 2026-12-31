@@ -163,12 +163,12 @@ func (a *Service) startRun(ctx context.Context, taskID string, loop *bool) (doma
 	return run, nil
 }
 
-// Delegated parents and machine waits release their queue slot. Human pauses
+// Machine waits release their queue slot. Human pauses
 // still block the project until the owner answers or cancels them.
 func (a *Service) taskYieldsQueue(task domaintasks.Task) bool {
 	if task.Status != domaintasks.StatusPaused {
 		return false
 	}
 	runs, err := a.ListRunsByTask(context.Background(), task.ID)
-	return err == nil && len(runs) > 0 && runs[0].Status == domainworkflows.RunPaused && (runs[0].PauseReason == "delegated" || runs[0].PauseReason == "waiting") && !a.isActive(runs[0].ID)
+	return err == nil && len(runs) > 0 && runs[0].Status == domainworkflows.RunPaused && runs[0].PauseReason == "waiting" && !a.isActive(runs[0].ID)
 }

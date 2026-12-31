@@ -32,7 +32,6 @@ const (
 // Request describes one long-horizon task for a runtime to execute.
 type Request struct {
 	codexProjectID string
-	TeamProfile    bool
 	// Runtime selects which local CLI to drive.
 	Runtime Runtime
 	// Workspace is the working directory the agent operates in. Files it
@@ -87,7 +86,7 @@ type Request struct {
 	// Sandbox selects the permission level; defaults to SandboxWorkspaceWrite.
 	Sandbox Sandbox
 	// DisallowedTools restricts specific tool patterns (e.g. Claude Code
-	// --disallowedTools hard gates for autonomous team tasks).
+	// --disallowedTools hard gates for a specific request).
 	DisallowedTools []string
 	// ResumeSessionID, when set, continues a prior run instead of starting a
 	// fresh one: the runtime reopens that session (keeping its context and

@@ -31,20 +31,19 @@ import (
 	"github.com/openmodu/onecatch/internal/platform/remotefs"
 	"github.com/openmodu/onecatch/internal/platform/sshcredentials"
 	"github.com/openmodu/onecatch/internal/platform/sshendpoint"
-	"github.com/openmodu/onecatch/internal/repo/git"
+	gitrepo "github.com/openmodu/onecatch/internal/repo/git"
 	localstore "github.com/openmodu/onecatch/internal/repo/localstore"
 	settingsrepo "github.com/openmodu/onecatch/internal/repo/settings"
 	repoworkflows "github.com/openmodu/onecatch/internal/repo/workflows"
 	"github.com/openmodu/onecatch/internal/repo/workspacelock"
 	"github.com/openmodu/onecatch/internal/service/desktop/runstate"
 	"github.com/openmodu/onecatch/internal/service/desktop/runstream"
-	"github.com/openmodu/onecatch/internal/service/nooproutines"
+
 	"github.com/openmodu/onecatch/internal/service/skillmanager"
-	"github.com/openmodu/onecatch/internal/service/teamrun"
+
 	"github.com/openmodu/onecatch/internal/service/worker"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 	agentrunseam "github.com/openmodu/onecatch/internal/usecase/agentrun/seam"
-	teamuc "github.com/openmodu/onecatch/internal/usecase/team"
 	workflowuc "github.com/openmodu/onecatch/internal/usecase/workflows"
 	"github.com/openmodu/onecatch/pkg/localfile"
 )
@@ -225,14 +224,10 @@ type RunDetail struct {
 const runtimeTranscriptWindow = 400
 
 type Service struct {
-	legacyTeamTasks   map[string]teamuc.Observation
-	teamQueue         *teamrun.Queue
-	team              *teamuc.Usecase
-	teamOnce          sync.Once
-	routines          *nooproutines.Runtime
-	teamWG            sync.WaitGroup
-	teamErrorMu       sync.Mutex
-	teamError         error
+	teamProcess       *engineProcess
+	teamStartError    error
+	archivedJobs      []domainteam.Job
+	legacyTeamTasks   map[string]bool
 	store             *localstore.Store
 	orchestrator      *workflowuc.Usecase
 	runtimes          *RuntimeRegistry
@@ -293,17 +288,12 @@ func NewService(store *localstore.Store, orchestrator *workflowuc.Usecase, runti
 	orchestrator.SetRemoteExecutor(&remoteExecutor{registry: app.workers, client: app.workerClient, permissions: app.remotePermissions, userInputs: app.runtimes, preparations: newRemotePreparationRegistry()})
 	app.accountUsageWG.Add(1)
 	go app.accountUsageSyncLoop()
-	app.teamQueue = teamrun.New(ctx, app.DataRoot(), teamExecutor{app: app}, teamExecutor{app: app}.Capacity)
 	app.indexLegacyTeamTasks()
-	app.routines = nooproutines.New(app.DataRoot())
-	app.initTeam()
 	return app
 }
 
 func (a *Service) Close() error {
 	a.rootCancel()
-	a.teamWG.Wait()
-	a.teamQueue.Close()
 	a.mu.Lock()
 	for _, cancel := range a.active {
 		cancel()
@@ -965,7 +955,7 @@ func (a *Service) RecoverInterruptedRuns(ctx context.Context) error {
 		return err
 	}
 	for _, run := range runs {
-		if run.Status != domainworkflows.RunRunning {
+		if run.Status != domainworkflows.RunRunning || a.legacyTeamTasks[run.TaskID] || domainteam.IsTeamWorkflow(run.WorkflowID) {
 			continue
 		}
 		if _, err := a.orchestrator.RecoverRun(ctx, run.ID); errors.Is(err, workspacelock.ErrLocked) {
@@ -1502,11 +1492,7 @@ func (a *Service) RespondPermission(input PermissionDecisionInput) error {
 	if found, err := a.remotePermissions.resolve(runID, requestID, decision); found {
 		return err
 	}
-	err := a.runtimes.ResolvePermission(runID, requestID, decision)
-	if err != nil && teamrun.IsSession(runID) {
-		return a.forwardTeamReply("permission", input, err)
-	}
-	return err
+	return a.runtimes.ResolvePermission(runID, requestID, decision)
 }
 
 func (a *Service) RespondUserInput(input UserInputResponseInput) error {
@@ -1515,11 +1501,7 @@ func (a *Service) RespondUserInput(input UserInputResponseInput) error {
 	if found, err := a.remotePermissions.resolveUserInput(runID, requestID, response); found {
 		return err
 	}
-	err := a.runtimes.ResolveUserInput(runID, requestID, response)
-	if err != nil && teamrun.IsSession(runID) {
-		return a.forwardTeamReply("input", input, err)
-	}
-	return err
+	return a.runtimes.ResolveUserInput(runID, requestID, response)
 }
 
 func (a *Service) GetRunDetail(ctx context.Context, runID string) (RunDetail, error) {

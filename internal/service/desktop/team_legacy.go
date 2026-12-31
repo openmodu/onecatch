@@ -2,57 +2,64 @@ package desktop
 
 import (
 	"context"
+	"path/filepath"
 	"slices"
 
 	"github.com/openmodu/onecatch/internal/domain/tasks"
 	domain "github.com/openmodu/onecatch/internal/domain/team"
-	repoteam "github.com/openmodu/onecatch/internal/repo/team"
-	"github.com/openmodu/onecatch/internal/service/teamrun"
-	teamuc "github.com/openmodu/onecatch/internal/usecase/team"
+	"github.com/openmodu/onecatch/internal/service/teamlog"
+	"github.com/openmodu/onecatch/pkg/localfile"
 )
 
 // Older builds also used ordinary workflows for team jobs and repairs.
-func legacyTeamTasks(state domain.State) map[string]teamuc.Observation {
-	ids := make(map[string]teamuc.Observation)
-	for _, j := range state.Jobs {
+func legacyTeamTasks(jobs []domain.Job) map[string]bool {
+	ids := make(map[string]bool)
+	add := func(id string) {
+		if id != "" && !teamlog.IsSession(id) {
+			ids[id] = true
+		}
+	}
+	for _, j := range jobs {
+		add(j.TaskID)
+		add(j.RepairTaskID)
 		for _, h := range j.History {
-			if h.TaskID != "" && !teamrun.IsSession(h.TaskID) {
-				ids[h.TaskID] = teamuc.Observation{Status: "attention"}
-			}
+			add(h.TaskID)
 		}
-		if j.RepairTaskID != "" && !teamrun.IsSession(j.RepairTaskID) {
-			ids[j.RepairTaskID] = teamuc.Observation{Status: "attention"}
-		}
-		if j.TaskID == "" || teamrun.IsSession(j.TaskID) {
-			continue
-		}
-		o := teamuc.Observation{Status: j.Status, RunID: j.RunID, Summary: j.Summary}
-		if domain.Busy(o.Status) || o.Status == "failed" {
-			o.Status = "attention"
-			o.Summary = "旧版团队会话已归档。请核对原执行结果后再决定是否重新运行。"
-		}
-		ids[j.TaskID] = o
 	}
 	return ids
 }
 
 func (a *Service) archivedTask(task tasks.Task) bool {
-	_, ok := a.legacyTeamTasks[task.ID]
-	return ok || domain.IsTeamWorkflow(task.WorkflowID)
+	return a.legacyTeamTasks[task.ID] || domain.IsTeamWorkflow(task.WorkflowID)
 }
 
-func workbenchTasks(items []tasks.Task, legacy map[string]teamuc.Observation) []tasks.Task {
+func workbenchTasks(items []tasks.Task, legacy map[string]bool) []tasks.Task {
 	return slices.DeleteFunc(items, func(t tasks.Task) bool {
-		_, archived := legacy[t.ID]
-		return domain.IsTeamWorkflow(t.WorkflowID) || archived
+		return domain.IsTeamWorkflow(t.WorkflowID) || legacy[t.ID]
 	})
 }
 
 // Only pre-upgrade data can contain team tasks in the workbench store.
 func (a *Service) indexLegacyTeamTasks() {
-	state, err := repoteam.New(a.DataRoot()).Load()
-	if err == nil {
-		a.legacyTeamTasks = legacyTeamTasks(state)
+	var state struct {
+		Version int
+		Jobs    []domain.Job
+	}
+	if err := localfile.ReadJSON(filepath.Join(a.DataRoot(), "team.json"), &state); err != nil || state.Version != 1 {
+		return
+	}
+	a.legacyTeamTasks = legacyTeamTasks(state.Jobs)
+	a.archivedJobs = nil
+	for _, j := range state.Jobs {
+		if j.TaskID == "" && len(j.History) == 0 {
+			continue
+		}
+		// Never pass pending prompts, schedules or approvals to the new engine.
+		a.archivedJobs = append(a.archivedJobs, domain.Job{
+			ID: j.ID, TaskID: j.TaskID, RunID: j.RunID, WorkspaceID: j.WorkspaceID,
+			Title: j.Title, Summary: j.Summary, CreatedAt: j.CreatedAt, History: j.History,
+			Status: "archived", Source: "archive",
+		})
 	}
 }
 

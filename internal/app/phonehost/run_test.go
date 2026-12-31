@@ -15,6 +15,7 @@ import (
 	"github.com/openmodu/onecatch/internal/app/project"
 	"github.com/openmodu/onecatch/internal/app/teamcli"
 	"github.com/openmodu/onecatch/internal/service/mobile"
+	"github.com/openmodu/onecatch/internal/testutil/teamtest"
 )
 
 func TestServePhone(t *testing.T) {
@@ -27,6 +28,7 @@ func TestServePhone(t *testing.T) {
 	port := strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
 	listener.Close()
 	root, first, second := t.TempDir(), t.TempDir(), t.TempDir()
+	teamtest.Start(t, root)
 	url := "https://127.0.0.1:" + port
 	phone, err := mobile.NewService(t.TempDir())
 	if err != nil {
@@ -82,17 +84,20 @@ func TestServePhone(t *testing.T) {
 				}
 			}
 			if attempt == 0 {
-				for _, args := range [][]string{{"member", "set", "--id", "lead", "--harness", "trae", "--model", "server-model"}, {"config", "--max-active", "4"}} {
+				for _, args := range [][]string{{"member", "set", "--id", "lead", "--harness", "codex"}, {"config", "--max-active", "4"}} {
 					if err := teamcli.Run(ctx, append(args, "--data-dir", root), io.Discard, io.Discard); err != nil {
 						t.Fatal(err)
 					}
 				}
 			}
 			snap, err := phone.TeamSnapshot(ctx, id)
-			if err != nil || snap.State.MaxActive != 4 || len(snap.State.Members) == 0 || snap.State.Members[0].Model != "server-model" || snap.State.Members[0].Harness != "trae" {
+			if err != nil || snap.State.MaxActive != 4 || len(snap.State.Members) == 0 || snap.State.Engine != "hub" || !snap.State.Connected || snap.State.Members[0].Harness != "codex" {
 				t.Fatalf("team after pairing/restart: %+v, %v", snap.State, err)
 			}
 			if err := phone.PauseTeam(ctx, id, true); err != nil {
+				t.Fatal(err)
+			}
+			if err := phone.PauseTeam(ctx, id, false); err != nil {
 				t.Fatal(err)
 			}
 			if err := project.Config(ctx, []string{"--data-dir", root}, strings.NewReader("1\nclaude\n"), io.Discard, io.Discard); err != nil {

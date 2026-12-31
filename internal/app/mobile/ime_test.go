@@ -692,17 +692,21 @@ func TestTeamCancellationKeepsDraftAcrossKeyboardResize(t *testing.T) {
 	}
 }
 
-func teamQueuedEditorClient(t *testing.T) *client {
-	a := teamTestClient(t)
-	a.mode = "team"
-	a.openTeamJob("j1")
+func workbenchQueuedEditorClient(t *testing.T) *client {
+	t.Helper()
+	a := &client{
+		page: conversation, device: worker.Info{ID: "mac", Name: "Mac"},
+		run: mobile.RunView{ID: "r1", Status: "running", Runtime: "codex", Prompt: "hi"},
+	}
+	a.scroll = kit.MessageScroller(nil, 92, a.row)
+	a.setMessages()
 	a.openQueuedEdit("q1", "编辑队列消息的光标与选区测试")
 	return a
 }
 
-func TestTeamPendingEditorKeyboardResize(t *testing.T) {
+func TestWorkbenchQueuedEditorKeyboardResize(t *testing.T) {
 	for _, width := range []int{390, 1200} {
-		a := teamQueuedEditorClient(t)
+		a := workbenchQueuedEditorClient(t)
 		root := el.Root(a)
 		var router input.Router
 		var ops op.Ops
@@ -760,6 +764,68 @@ func TestTouchInputCommandArrowsAcrossKeyboardResize(t *testing.T) {
 		frame(812)
 		if edit.Start != 0 || edit.End != 5 || a.draft != "开头🙂结尾" {
 			t.Fatalf("multiline=%t: selection %+v", multi, edit)
+		}
+	}
+}
+
+func TestTeamChannelReplyKeepsDraftAcrossKeyboardResize(t *testing.T) {
+	a := teamTestClient(t)
+	a.mode, a.team.view = "team", "channel"
+	a.team.snapshot.State.Jobs[0].Enabled = true
+	a.team.chatReplyTo = "ts_1"
+	a.team.chatDraft = "补充本次验收要求"
+	router, frame := focusTouchInput(t, "team-channel-reply", "团队指令", a)
+	var top float32
+	for i, h := range []int{812, 580, 420, 340, 340, 480, 812} {
+		if st := frame(h); st == input.TextInputClose || a.team.chatDraft != "补充本次验收要求" || a.team.chatReplyTo != "ts_1" {
+			t.Fatalf("lost focus, draft or task at %d", h)
+		}
+		pos, ok := findSemanticTextboxCenter(router, "团队指令")
+		if i == 0 {
+			top = pos.Y
+		}
+		if !ok || pos.Y != top {
+			t.Fatalf("reply editor moved during keyboard resize at height %d: %v, want %v", h, pos.Y, top)
+		}
+	}
+}
+
+func TestTeamTopicKeyboardResize(t *testing.T) {
+	checkTeamTopicKeyboard(t, topicChatClient(t))
+}
+func TestHubTopicKeyboardResize(t *testing.T) {
+	checkTeamTopicKeyboard(t, hubTopicClient(t))
+}
+func checkTeamTopicKeyboard(t *testing.T, a *client) {
+	t.Helper()
+	router, frame := focusTouchInput(t, "team-topic", "团队指令", a)
+	var top float32
+	for i, h := range []int{812, 580, 420, 340, 340, 480, 812} {
+		if st := frame(h); st == input.TextInputClose || a.team.chatDraft != "继续核对这个工作主题的项目进度" || a.team.draftTopic != "ci" {
+			t.Fatalf("lost focus, draft or task at %d", h)
+		}
+		pos, ok := findSemanticTextboxCenter(router, "团队指令")
+		if i == 0 {
+			top = pos.Y
+		}
+		if !ok || pos.Y != top {
+			t.Fatalf("reply editor moved during keyboard resize at height %d: %v, want %v", h, pos.Y, top)
+		}
+	}
+}
+
+func TestHubConsoleKeyboardResize(t *testing.T) {
+	a := consoleSearchClient(t)
+	router, frame := focusTouchInput(t, "team-console", "搜索内容", a)
+	var y float32
+	for i, h := range []int{812, 580, 420, 340, 340, 480, 812} {
+		st := frame(h)
+		pos, ok := findSemanticTextboxCenter(router, "搜索内容")
+		if i == 0 {
+			y = pos.Y
+		}
+		if !ok || st == input.TextInputClose || pos.Y != y {
+			t.Fatalf("editor shifted or lost focus at height %d: %v want %v", h, pos.Y, y)
 		}
 	}
 }

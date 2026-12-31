@@ -42,36 +42,12 @@ func TestWaitRejectsCommandsAndUntrustedURLs(t *testing.T) {
 	}
 }
 
-func TestDelegateOutcomePausesAndCloneOwnsReports(t *testing.T) {
-	d := Normalize(Definition{ID: "team_goal", Name: "Team", Steps: []Step{{ID: "work", Name: "Work", Runtime: "codex"}}})
-	run, err := NewRun(d, "run", time.Now())
-	if err != nil {
-		t.Fatal(err)
+func TestWorkbenchRejectsTeamDelegation(t *testing.T) {
+	if _, err := ParseOutcome(`{"verdict":"delegate","summary":"split work","team":{"followups":[{"title":"test","prompt":"do it"}]}}`); err == nil {
+		t.Fatal("workbench accepted a retired team verdict")
 	}
-	run, err = Start(d, run, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	run.Nodes["work"] = NodeState{StepID: "work", Status: NodeRunning}
-	o, err := ParseOutcome(`{"verdict":"delegate","summary":"split work","team":{"followups":[{"title":"test","prompt":"test it"}],"lessons":["lesson"],"options":["A"]}}`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := ApplyOutcome(d, run, "work", o, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Status != RunPaused || got.PauseReason != "delegated" {
-		t.Fatal("delegation completed parent")
-	}
-	clone := CloneRun(got)
-	clone.Nodes["work"].Team.FollowUps[0].Title = "changed"
-	clone.Nodes["work"].Team.Lessons[0] = "changed"
-	if got.Nodes["work"].Team.FollowUps[0].Title != "test" || got.Nodes["work"].Team.Lessons[0] != "lesson" {
-		t.Fatal("clone aliases report")
-	}
-	if _, err := ParseOutcome(`{"verdict":"delegate","summary":"empty"}`); err == nil {
-		t.Fatal("empty delegation accepted")
+	if err := CheckOutcome(Definition{}, "work", Outcome{Verdict: "delegate"}); err == nil {
+		t.Fatal("delegation would pause a workbench step indefinitely")
 	}
 }
 func TestExternalTeamWaitEndpoints(t *testing.T) {

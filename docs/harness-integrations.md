@@ -73,7 +73,6 @@ for runner behavior such as a Codex writer conflict.
 
 ```sh
 go test ./internal/service/desktop -run TestHostedFollowUpsKeepSessionAndProfile -count=1
-go test ./internal/service/teamrun -run TestResumeRoutineAcrossDispatches -count=1
 go test ./internal/service/mobile -run 'Test(FollowUpKeepsConversationID|StandaloneResumeScope)' -count=1
 go test ./internal/usecase/workflows -run TestResumeProfileSeparatesExecutionEnvironments -count=1
 EGL_PLATFORM=surfaceless go test ./internal/app/keel -run TestReopenDirectConversationUsesLatestProfile -count=1

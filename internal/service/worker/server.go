@@ -11,6 +11,7 @@ import (
 	posixpath "path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -242,14 +243,14 @@ func (s *Server) Handler() http.Handler {
 	}
 	for _, route := range []string{
 		"GET /v1/team/snapshot",
+		"GET /v1/team/stream",
+		"POST /v1/team/media",
+		"POST /v1/team/console",
 		"POST /v1/team/chat",
 		"POST /v1/team/decisions/{decisionID}/answer",
-		"POST /v1/team/permissions/{runID}/{requestID}",
 		"POST /v1/team/jobs",
 		"POST /v1/team/jobs/{jobID}/action",
-		"POST /v1/team/jobs/{jobID}/sandbox",
 		"POST /v1/team/jobs/{taskID}/message",
-		"POST /v1/team/sessions/{taskID}/pending",
 		"GET /v1/team/sessions/{taskID}",
 		"POST /v1/team/briefing/feedback",
 		"POST /v1/team/briefing/request",
@@ -631,6 +632,7 @@ func (s *Server) health(writer http.ResponseWriter, request *http.Request) {
 
 func (s *Server) healthValue() Health {
 	return Health{
+		OS: runtime.GOOS, Arch: runtime.GOARCH, Active: len(s.slots), Capacity: cap(s.slots),
 		WorkerID: s.id, Name: s.name, ProtocolVersion: 3,
 		Runtimes:     workerRuntimeAvailability(s.engine),
 		Capabilities: map[string]bool{"sharedRuns": s.sharedRuns != nil, "team": s.sharedTeam != nil, "interactivePermissions": true, "workspaceSync": true, "workspaceManagement": s.workspaceRegistry != nil, "pairing": s.pairing != nil},

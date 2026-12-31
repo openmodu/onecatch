@@ -1,4 +1,4 @@
-// Package teamdaemon runs the local team scheduler without a window.
+// Package teamdaemon runs the managed Team Hub server without a window.
 package teamdaemon
 
 import (
@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/openmodu/onecatch/internal/app/headless"
 	"github.com/openmodu/onecatch/internal/repo/localstore"
+	"github.com/openmodu/onecatch/internal/service/teamengine"
 )
 
 func Run(ctx context.Context, args []string, stderr io.Writer) error {
@@ -21,27 +21,14 @@ func Run(ctx context.Context, args []string, stderr io.Writer) error {
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
 	}
-	store, err := localstore.OpenStore(*root)
+	paths, err := localstore.ResolvePaths(*root)
 	if err != nil {
 		return err
 	}
-	restore, err := daemonScratch(ctx, store.Data.Paths.Root)
+	restore, err := daemonScratch(ctx, paths.Root)
 	if err != nil {
-		store.Close()
 		return err
 	}
 	defer restore()
-	service, err := headless.Open(ctx, store)
-	if err != nil {
-		return err
-	}
-	defer service.Close()
-	closeReplies, err := service.ServeTeamReplies(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeReplies()
-	service.StartDaemonScheduler()
-	<-ctx.Done()
-	return nil
+	return teamengine.New(paths.Root).Run(ctx, []string{"start"}, io.Discard, stderr)
 }

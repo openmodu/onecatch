@@ -21,7 +21,7 @@ import (
 	"github.com/dyike/keel/ui/theme"
 	domain "github.com/openmodu/onecatch/internal/domain/team"
 	"github.com/openmodu/onecatch/internal/service/mobile"
-	"github.com/openmodu/onecatch/internal/service/teamrun"
+	"github.com/openmodu/onecatch/internal/service/teamlog"
 	"github.com/openmodu/onecatch/internal/service/worker"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
@@ -128,6 +128,7 @@ func TestAndroidConversationMessageLongPressCopyWithRetainFrames(t *testing.T) {
 			Runtime:     "codex",
 			WorkspaceID: "p1",
 			Prompt:      "用户消息测试复制功能",
+			Queued:      []worker.QueuedInstruction{{ID: "q1", Text: "后续任务\t保留制表符"}},
 			Result:      &agentrun.Result{FinalMessage: "助手回复 **Markdown** 复制测试"},
 		},
 	}
@@ -137,17 +138,14 @@ func TestAndroidConversationMessageLongPressCopyWithRetainFrames(t *testing.T) {
 	checkMessageLongPressCopy(t, a)
 }
 
-func TestTeamPendingAndSentMessageCopy(t *testing.T) {
+func TestTeamSentMessageCopy(t *testing.T) {
 	locale.Apply(locale.Chinese())
 	a := teamTestClient(t)
 	a.mode = "team"
 	a.openTeamJob("j1")
 	s := &a.team.session
-	s.session = teamrun.Session{ID: s.taskID, Status: "running", Attempt: 1, Pending: []teamrun.Turn{
-		{Instruction: "用户消息测试复制功能"},
-		{ID: "q1", Instruction: "后续任务\t保留制表符"},
-	}}
-	s.records = []teamrun.Record{
+	s.session = teamlog.Session{ID: s.taskID, Status: "running", Attempt: 1}
+	s.records = []teamlog.Record{
 		{Turn: 1, Owner: true, Event: agentrun.Event{Kind: agentrun.KindMessage, Text: "用户消息测试复制功能"}},
 		{Turn: 1, Event: agentrun.Event{Kind: agentrun.KindMessage, Text: "助手回复 **Markdown** 复制测试"}},
 	}
@@ -296,7 +294,7 @@ func checkMessageLongPressCopy(t *testing.T, a *client) {
 	if !copied || string(data) != "助手回复 Markdown 复制测试" {
 		t.Fatalf("markdown corner-tap Copy wrote %q (copied=%v), want full markdown text", string(data), copied)
 	}
-	if a.inTeamMode() {
+	if !a.inTeamMode() {
 		tap := func(label string) {
 			t.Helper()
 			frame()
@@ -435,7 +433,6 @@ func TestPhoneTeamChatKeyboardResize(t *testing.T) {
 func TestPhoneTeamDecisionKeyboardResize(t *testing.T) {
 	a := teamTestClient(t)
 	a.mode, a.team.view = "team", "pending"
-	a.team.snapshot.LivePermissions = nil
 	a.team.snapshot.State.Decisions = []domain.Decision{{ID: "d1", Question: "是否继续？"}}
 	router, frame := focusTouchInput(t, "decision-draft-d1", "自定义回复 d1", a)
 	for _, h := range []int{670, 420, 360, 520, 812} {
@@ -459,7 +456,30 @@ func TestAllMobileInputsLongPressAndCaretScrub(t *testing.T) {
 		w, h  int
 		setup func() *client
 	}
+	teamReply := func() *client {
+		a := teamTestClient(t)
+		a.mode, a.team.view = "team", "channel"
+		a.team.snapshot.State.Jobs[0].Enabled = true
+		a.team.chatReplyTo = a.team.snapshot.State.Jobs[0].TaskID
+		a.team.chatDraft = "继续检查同一任务的改动"
+		return a
+	}
+	hubChannel := func() *client {
+		a := teamReply()
+		a.team.snapshot.State.Engine = "hub"
+		a.team.snapshot.State.Connected = true
+		a.team.chatReplyTo = ""
+		return a
+	}
 	cases := []tc{
+		{name: "hub-console-phone", label: "搜索内容", w: 390, h: 812, setup: func() *client { return consoleSearchClient(t) }},
+		{name: "hub-console-tablet", label: "搜索内容", w: 1200, h: 800, setup: func() *client { return consoleSearchClient(t) }},
+		{name: "hub-main", label: "团队指令", w: 390, h: 812, setup: hubChannel},
+		{name: "hub-topic", label: "团队指令", w: 390, h: 812, setup: func() *client { return hubTopicClient(t) }},
+		{name: "hub-tablet", label: "团队指令", w: 1200, h: 800, setup: hubChannel},
+		{name: "team-topic", label: "团队指令", w: 390, h: 812, setup: func() *client { return topicChatClient(t) }},
+		{name: "team-channel-reply", label: "团队指令", w: 390, h: 812, setup: teamReply},
+		{name: "tablet-team-channel-reply", label: "团队指令", w: 1200, h: 800, setup: teamReply},
 		{
 			name:  "phone-compose-empty",
 			label: "任务内容",
@@ -537,16 +557,10 @@ func TestAllMobileInputsLongPressAndCaretScrub(t *testing.T) {
 			},
 		},
 		{
-			name:  "team-queued-edit",
-			label: "待发送消息内容",
-			w:     390, h: 812,
-			setup: func() *client { return teamQueuedEditorClient(t) },
-		},
-		{
-			name:  "tablet-team-queued-edit",
+			name:  "tablet-queued-edit",
 			label: "待发送消息内容",
 			w:     1200, h: 800,
-			setup: func() *client { return teamQueuedEditorClient(t) },
+			setup: func() *client { return workbenchQueuedEditorClient(t) },
 		},
 		{
 			name:  "pair-address",
@@ -681,4 +695,31 @@ func TestAllMobileInputsLongPressAndCaretScrub(t *testing.T) {
 			}
 		})
 	}
+}
+
+func topicChatClient(t *testing.T) *client {
+	a := teamTestClient(t)
+	a.mode = "team"
+	a.team.snapshot.State.Channels = []domain.Channel{{Slug: "ci", Name: "CI"}}
+	a.openTeamTopic("ci")
+	a.team.switchChatDraft()
+	a.team.chatDraft = "继续核对这个工作主题的项目进度"
+	return a
+}
+
+func hubTopicClient(t *testing.T) *client {
+	a := topicChatClient(t)
+	a.team.snapshot.State.Engine = "hub"
+	a.team.snapshot.State.Connected = true
+	return a
+}
+
+func consoleSearchClient(t *testing.T) *client {
+	a := teamTestClient(t)
+	a.mode = "team"
+	a.team.snapshot.State.Engine = "hub"
+	a.team.snapshot.State.Connected = true
+	a.openTeamConsole("home")
+	a.team.console.Search()
+	return a
 }

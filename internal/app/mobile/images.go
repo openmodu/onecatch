@@ -15,6 +15,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openmodu/onecatch/internal/app/teamui"
+	domain "github.com/openmodu/onecatch/internal/domain/team"
+
 	"github.com/dyike/keel/gio/op/paint"
 	"github.com/dyike/keel/ui/core"
 	"github.com/dyike/keel/ui/el"
@@ -913,6 +916,11 @@ func (a *client) renderStaticAttachmentCard(cx *el.Context, path, iconName, subt
 }
 
 func (a *client) renderMessageAttachments(cx *el.Context, paths []string, onBubble bool) el.Element {
+	teamMedia := a.inTeamMode() && a.team.view == "session" && domain.IsHubTask(a.team.session.taskID)
+	return a.renderAttachmentCards(cx, paths, onBubble, teamMedia)
+}
+
+func (a *client) renderAttachmentCards(cx *el.Context, paths []string, onBubble, teamMedia bool) el.Element {
 	if len(paths) == 0 {
 		return nil
 	}
@@ -929,6 +937,8 @@ func (a *client) renderMessageAttachments(cx *el.Context, paths []string, onBubb
 				badge = "视频"
 			}
 			col.Child(a.renderStaticAttachmentCard(cx, p, "play", "视频附件 · 已发送到电脑", badge, onBubble))
+		case teamMedia:
+			col.Child(teamui.MediaLinks([]string{p}, a.openTeamMedia))
 		case !isLikelyImageAttachmentPath(p):
 			col.Child(a.renderStaticAttachmentCard(cx, p, "paperclip", "文件附件 · 已发送到电脑", "文件", onBubble))
 		default:

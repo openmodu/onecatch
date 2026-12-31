@@ -1,18 +1,16 @@
 package keeldesktop
 
 import (
-	"context"
 	"fmt"
-	"reflect"
 	"strings"
 
 	"github.com/dyike/keel/ui/core"
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/theme"
 	uiassets "github.com/openmodu/onecatch/internal/app/keel/assets"
+	"github.com/openmodu/onecatch/internal/app/teamui"
 	"github.com/openmodu/onecatch/internal/domain/team"
-	"github.com/openmodu/onecatch/internal/domain/workflows"
-	"github.com/openmodu/onecatch/internal/service/teamrun"
+	"github.com/openmodu/onecatch/internal/service/teamlog"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
 
@@ -70,11 +68,12 @@ func (a *app) openTeamTask(id string) {
 	if a.team.threads == nil {
 		a.team.threads = map[string]*teamThread{}
 	}
-	if teamrun.IsSession(id) && a.team.threads[id] == nil {
+	if isTeamConversation(id) && a.team.threads[id] == nil {
 		a.team.threads[id] = &teamThread{}
 	}
 	c := newConversation(a.ctx, a.backend)
 	c.taskID, c.loading = id, true
+	c.team.openMedia = a.openTeamMedia
 	a.team.detail = c
 	if j := a.team.conversationJob(); j != nil {
 		a.team.jobID = j.ID
@@ -86,9 +85,8 @@ func (a *app) openTeamTask(id string) {
 	c.workspaces = a.workspaces
 	c.settings = a.settings
 	a.team.log = teamLog{}
-	if teamrun.IsSession(id) {
+	if isTeamConversation(id) {
 		c.runID = id
-		c.team.pending = &teamPendingList{refresh: a.pollTeamConversation}
 		a.pollTeamConversation()
 		return
 	}
@@ -116,13 +114,6 @@ func (a *app) openTeamTask(id string) {
 func (a *app) closeTeamTask() {
 	a.team.overviewOpen = false
 	if c := a.team.detail; c != nil {
-		if !c.loading && a.team.log.status != "ready" && a.team.history.runID == c.runID && teamrun.IsSession(c.runID) {
-			// Carry the latest queue into the overview even if an earlier
-			// history read is still in flight.
-			a.team.history.version++
-			a.team.history.reading = false
-			a.team.history.waiting = a.team.log.waiting
-		}
 		a.team.detail = nil
 		c.closed = true
 		c.cancel()
@@ -130,7 +121,9 @@ func (a *app) closeTeamTask() {
 	}
 }
 
-func (a *app) teamSession() bool { return teamrun.IsSession(a.taskID) }
+func isTeamConversation(id string) bool { return team.IsHubTask(id) || teamlog.IsSession(id) }
+
+func (a *app) teamSession() bool { return isTeamConversation(a.taskID) }
 
 func (a *app) teamConversationInfo(fallback string) (title, member, status, metadata string) {
 	c, log := a.team.detail, &a.team.log
@@ -140,7 +133,7 @@ func (a *app) teamConversationInfo(fallback string) (title, member, status, meta
 		member = a.teamJobMember(*j)
 	}
 	var meta []string
-	if teamrun.IsSession(c.taskID) && log.title != "" {
+	if isTeamConversation(c.taskID) && log.title != "" {
 		title, status = log.title, log.status
 		meta = append(meta, member)
 		for _, v := range []string{log.harness, log.model, a.teamWorkspaceName(log.workspaceID)} {
@@ -219,26 +212,10 @@ func teamDesktopInfoBanner(cx *el.Context, iconName, text string, actions ...el.
 	)
 }
 
-func (a *app) teamDshRetryBanner(cx *el.Context) el.Element {
-	c, attempt := a.team.detail, a.team.log.attempt
-	id := c.runID
-	retry := teamActionBtn("重试原消息", func() {
-		a.teamAction(func(ctx context.Context) error {
-			return a.backend.service.RetryTeamDsh(ctx, id, attempt)
-		}, func() {
-			if a.team.detail == c {
-				a.team.log.refreshPending = a.team.log.reading
-				a.pollTeamConversation()
-			}
-		})
-	}, false).Loading(a.team.busy).Render(cx)
-	return teamDesktopInfoBanner(cx, "clock", "上次恢复 DSH 会话时被占用，消息未发送。请确认其他窗口已释放该会话，再重试。", retry)
-}
-
 func (a *app) teamConversation(cx *el.Context) el.Element {
 	c := a.team.detail
 	root := el.Div().Grow().H(el.Dp(0))
-	if teamrun.IsSession(c.taskID) {
+	if isTeamConversation(c.taskID) {
 		log := &a.team.log
 		if c.loading {
 			return root.Child(el.Div().Grow().Center().Gap(8).Child(
@@ -255,24 +232,28 @@ func (a *app) teamConversation(cx *el.Context) el.Element {
 		if log.title == "" {
 			return root
 		}
+		if j := a.team.conversationJob(); j != nil {
+			if line := teamui.Latest(*j); line != "" {
+				root.Child(teamDesktopInfoBanner(cx, "activity", line, teamActionBtn("计划和步骤", func() { a.team.overviewOpen = true }, false).Render(cx)))
+			}
+		}
 		root.Child(c.errorBanner(cx), c.conversationScroll(cx))
 		if _, items := c.activeRunSteps(); len(items) > 0 {
 			root.Child(el.Div().WFull().Center().Px(24).Pt(6).Child(el.Div().WFull().MaxW(el.Dp(860)).Child(c.liveStepsDock(cx))))
 		}
 		switch {
-		case log.canRetryDsh:
-			root.Child(a.teamDshRetryBanner(cx))
-		case log.dshWaiting:
-			root.Child(teamDesktopInfoBanner(cx, "clock", log.summary))
 		case log.status == "failed" && strings.TrimSpace(log.summary) != "":
 			root.Child(teamDesktopAlertBanner(cx, "triangle-alert", formatTeamDisplayText(log.summary)))
 		case log.status == "ready" || log.status == "queued":
 			root.Child(teamDesktopInfoBanner(cx, "clock", "等待团队调度，开始执行后会自动显示对话。"))
 		}
+		if log.status == "archived" {
+			return root.Child(teamDesktopInfoBanner(cx, "history", "旧版团队会话 · 只读"))
+		}
 		if log.status == "ready" {
 			return root
 		}
-		return root.Child(a.teamFollowUp(cx, c.runID, log.waiting))
+		return root.Child(a.teamFollowUp(cx, c.runID))
 	}
 	if c.errorText != "" {
 		root.Child(c.errorBanner(cx))
@@ -290,46 +271,19 @@ func (a *app) teamConversation(cx *el.Context) el.Element {
 	return root.Child(teamDesktopInfoBanner(cx, "history", "旧版团队会话 · 只读"))
 }
 
-// Only the child conversation owns this list. Keep it separate from the
-// workbench run detail and refresh it even when no log entries were appended.
-type teamPendingList struct {
-	items   []workflows.Instruction
-	refresh func()
-}
-
-func (p *teamPendingList) sync(s teamrun.Session) bool {
-	var items []workflows.Instruction
-	for i, turn := range s.Pending {
-		if id := s.PendingID(i); id != "" {
-			items = append(items, workflows.Instruction{
-				ID: id, Content: turn.Instruction, Attachments: turn.Attachments,
-				CreatedAt: turn.At, Status: workflows.InstructionPending,
-			})
-		}
-	}
-	if reflect.DeepEqual(p.items, items) {
-		return false
-	}
-	p.items = items
-	return true
-}
-
 type teamLog struct {
 	jobID                                string
 	attempt                              int
 	offset, seq                          int64
 	title, status, summary, err          string
 	workspaceID, harness, model, sandbox string
-	sandboxFixed                         bool
 	reading, refreshPending              bool
-	canRetryDsh, dshWaiting              bool
-	waiting                              []teamrun.Turn
 }
 
-// Consume only complete, newly appended events. The daemon may own the agent.
+// Only merge new Team Hub events into the open document. Archives never change.
 func (a *app) pollTeamConversation() {
 	c := a.team.detail
-	if c == nil || !teamrun.IsSession(c.taskID) || a.team.log.reading {
+	if c == nil || !isTeamConversation(c.taskID) || a.team.log.reading || a.team.log.status == "archived" {
 		return
 	}
 	a.team.log.reading = true
@@ -356,20 +310,7 @@ func (a *app) pollTeamConversation() {
 				l.err = err.Error()
 				return changed
 			}
-			// Enqueueing a follow-up changes the session before it writes any records.
-			waiting := session.WaitingTurns()
-			if !reflect.DeepEqual(l.waiting, waiting) {
-				l.waiting = waiting
-				changed = true
-			}
 			changed = changed || l.err != "" || session.Status != l.status || l.summary != session.Summary || l.workspaceID != session.WorkspaceID || l.harness != session.Harness || l.model != session.Model || l.sandbox != session.Sandbox || l.attempt != session.Attempt
-			fixed := teamrun.SandboxFixed(session.Policy, session.Delivery)
-			changed = changed || l.sandboxFixed != fixed
-			l.sandboxFixed = fixed
-			changed = c.team.pending.sync(session) || changed
-			canRetry, waitingDsh := session.CanRetryDsh(), session.Status == "queued" && session.DshResume != nil
-			changed = changed || l.canRetryDsh != canRetry || l.dshWaiting != waitingDsh
-			l.canRetryDsh, l.dshWaiting = canRetry, waitingDsh
 			l.jobID, l.attempt = session.JobID, session.Attempt
 			c.team.activeStep = ""
 			if session.Status == "running" {
@@ -381,7 +322,7 @@ func (a *app) pollTeamConversation() {
 				l.seq++
 				e := r.Event
 				step := fmt.Sprintf("%s-%d", id, r.Turn)
-				c.transcript.merge(entry{key: eventKey(step, e.StreamID, l.seq, e.Kind), step: step, stream: e.StreamID, seq: l.seq, kind: e.Kind, text: e.Text, at: e.At, revision: uint64(l.seq), streaming: e.Phase != "" && e.Phase != agentrun.StreamEnd, failed: e.Failed, user: r.Owner, permission: e.Permission, question: e.UserInput, answer: e.UserInputResponse, changes: e.FileChanges}, e.Phase == agentrun.StreamDelta)
+				c.transcript.merge(entry{teamMedia: e.Attachments, key: eventKey(step, e.StreamID, l.seq, e.Kind), step: step, stream: e.StreamID, seq: l.seq, kind: e.Kind, text: e.Text, at: e.At, revision: uint64(l.seq), streaming: e.Phase != "" && e.Phase != agentrun.StreamEnd, failed: e.Failed, user: r.Owner, permission: e.Permission, question: e.UserInput, answer: e.UserInputResponse, changes: e.FileChanges}, e.Phase == agentrun.StreamDelta)
 			}
 			if len(records) > 0 {
 				c.syncMessages()

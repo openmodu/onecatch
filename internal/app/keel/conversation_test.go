@@ -546,10 +546,10 @@ func TestRenderUnifiedWorkingProcess(t *testing.T) {
 			{key: "c3", step: "commit", stream: "c3", seq: 7, kind: agentrun.KindToolUse, text: `Bash {"command":"go test ./internal/app/keel -count=1","description":"运行界面包回归测试"}`, at: at.Add(16 * time.Second)},
 			{key: "r3", step: "commit", stream: "c3", seq: 8, kind: agentrun.KindToolResult, text: "ok  github.com/openmodu/onecatch/internal/app/keel  2.14s", at: at.Add(24 * time.Second)},
 			{key: "t3", step: "commit", seq: 9, kind: agentrun.KindReasoning, text: "测试通过，暂存全部改动并提交到本地 main 分支。", at: at.Add(28 * time.Second)},
-			{key: "c4", step: "commit", stream: "c4", seq: 10, kind: agentrun.KindToolUse, text: `Bash {"command":"git add -A && git commit -m \"feat: add teamrun and noop routines\"","description":"提交本地改动"}`, at: at.Add(30 * time.Second)},
-			{key: "r4", step: "commit", stream: "c4", seq: 11, kind: agentrun.KindToolResult, text: "[main b9c423b] feat: add teamrun and noop routines\n 73 files changed, 7313 insertions(+), 786 deletions(-)", at: at.Add(36 * time.Second)},
+			{key: "c4", step: "commit", stream: "c4", seq: 10, kind: agentrun.KindToolUse, text: `Bash {"command":"git add -A && git commit -m \"feat: add teamrun and team routines\"","description":"提交本地改动"}`, at: at.Add(30 * time.Second)},
+			{key: "r4", step: "commit", stream: "c4", seq: 11, kind: agentrun.KindToolResult, text: "[main b9c423b] feat: add teamrun and team routines\n 73 files changed, 7313 insertions(+), 786 deletions(-)", at: at.Add(36 * time.Second)},
 			{key: "t4", step: "commit", seq: 12, kind: agentrun.KindReasoning, text: "确认提交号和领先远端的提交数，整理最终回复。", at: at.Add(38 * time.Second)},
-			{key: "final", step: "commit", seq: 13, kind: agentrun.KindMessage, text: "已提交到本地 `main`，提交号 `b9c423b`；尚未 push。当前 `main` 比 `origin/main` 领先 2 个提交，其中另一个是 `55b7d7d`。\n\n**提交内容**（73 个文件，+7313/-786）：\n\n- **独立团队执行层**：新增 `internal/service/teamrun`，由它管理持久化队列、会话、事件日志和进程锁，使团队执行不再依赖工作台任务和工作流。\n- **Noop 例行任务**：把固定版本的 Noop 模板和调度脚本嵌入 `internal/service/nooproutines`，在 OneCatch 数据目录中独立运行，不修改 `~/.noop`。", at: at.Add(40 * time.Second)},
+			{key: "final", step: "commit", seq: 13, kind: agentrun.KindMessage, text: "已提交到本地 `main`，提交号 `b9c423b`；尚未 push。当前 `main` 比 `origin/main` 领先 2 个提交，其中另一个是 `55b7d7d`。\n\n**提交内容**（73 个文件，+7313/-786）：\n\n- **独立团队执行层**：新增 `internal/service/teamrun`，由它管理持久化队列、会话、事件日志和进程锁，使团队执行不再依赖工作台任务和工作流。\n- **团队例行任务**：把固定版本的团队模板和调度脚本嵌入 `internal/service/teamroutines`，在 OneCatch 数据目录中独立运行，不修改独立安装的配置。", at: at.Add(40 * time.Second)},
 		}
 		for i := range items {
 			e := items[i]

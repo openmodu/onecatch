@@ -24,6 +24,7 @@ type navigationItem struct {
 var sidebarItems = []navigationItem{{"usage", "用量", kit.IconReceipt}, {"workflows", "工作流", kit.IconArchive}}
 
 type uiPreferences struct {
+	TeamNotifications bool `json:"teamNotifications,omitempty"`
 	// DshEfforts stores explicit slider choices by worker and ACP model.
 	DshEfforts map[string]string `json:"dshEfforts,omitempty"`
 

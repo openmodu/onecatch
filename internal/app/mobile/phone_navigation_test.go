@@ -289,7 +289,7 @@ func TestPhoneNavigationHidesWhileEditingTeam(t *testing.T) {
 			}
 		}
 		// 18dp from the tool's center to its edge, 5dp inset, 1dp border.
-		center, ok := findSemanticTextboxCenter(r, "选择团队项目")
+		center, ok := findSemanticTextboxCenter(r, "添加附件")
 		gap := float32(h) - center.Y - 24
 		wantGap := float32(8)
 		if visible {

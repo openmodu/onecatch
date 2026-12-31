@@ -23,6 +23,19 @@ import (
 	"github.com/dyike/keel/ui/theme"
 )
 
+// The overlay and the header both expose an expand button. Only the overlay is clickable where they overlap.
+func previewToggle(nodes []input.SemanticNode) (image.Rectangle, bool) {
+	for _, node := range nodes {
+		if node.Desc.Label == "侧栏预览" {
+			return findSkillControl(node.Children, "展开侧栏")
+		}
+		if box, ok := previewToggle(node.Children); ok {
+			return box, true
+		}
+	}
+	return image.Rectangle{}, false
+}
+
 func TestCollapsedSidebarHoverPreviewAndNestedMenus(t *testing.T) {
 	applyPalette(false)
 	for _, scale := range []int{1, 2} {
@@ -130,7 +143,11 @@ func TestCollapsedSidebarHoverPreviewAndNestedMenus(t *testing.T) {
 			if !a.ui.SidebarPeek {
 				t.Fatal("preview did not reopen")
 			}
-			click(find("展开侧栏"))
+			pin, ok := previewToggle(router.AppendSemantics(nil))
+			if !ok {
+				t.Fatal("missing preview toggle")
+			}
+			click(pin)
 			if a.ui.Preferences.Collapsed || a.ui.SidebarPeek {
 				t.Fatal("click did not pin sidebar open")
 			}
@@ -202,19 +219,7 @@ func TestSidebarToggleSharesNativeTrafficLightCenter(t *testing.T) {
 				a.ui.SidebarPeek = true
 				frame()
 				frame()
-				var inPreview func([]input.SemanticNode) (image.Rectangle, bool)
-				inPreview = func(nodes []input.SemanticNode) (image.Rectangle, bool) {
-					for _, node := range nodes {
-						if node.Desc.Label == "侧栏预览" {
-							return findSkillControl(node.Children, "展开侧栏")
-						}
-						if box, ok := inPreview(node.Children); ok {
-							return box, true
-						}
-					}
-					return image.Rectangle{}, false
-				}
-				box, ok := inPreview(router.AppendSemantics(nil))
+				box, ok := previewToggle(router.AppendSemantics(nil))
 				if !ok {
 					t.Fatal("missing preview toggle")
 				}

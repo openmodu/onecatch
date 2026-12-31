@@ -3,64 +3,19 @@ package team
 import "time"
 
 type Member struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Harness string `json:"harness"`
-	Model   string `json:"model,omitempty"`
-	Profile string `json:"profile"`
-	Enabled bool   `json:"enabled"`
+	CLIs      []string `json:"clis,omitempty"`
+	Autonomy  string   `json:"autonomy,omitempty"`
+	JudgeMode string   `json:"judgeMode,omitempty"`
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Harness   string   `json:"harness"`
+	Model     string   `json:"model,omitempty"`
+	Profile   string   `json:"profile"`
+	Enabled   bool     `json:"enabled"`
 }
 
-const (
-	MemoryFocus      = "focus"
-	MemoryTaste      = "taste"
-	MemoryPrinciples = "principles"
-	MemoryLessons    = "lessons"
-)
-
-func NormalizeMemoryCategory(category string) string {
-	switch category {
-	case MemoryFocus, MemoryTaste, MemoryPrinciples, MemoryLessons:
-		return category
-	default:
-		return MemoryLessons
-	}
-}
-
-func MemoryCategoryLabel(category string) string {
-	switch NormalizeMemoryCategory(category) {
-	case MemoryFocus:
-		return "当前重心"
-	case MemoryTaste:
-		return "品味偏好"
-	case MemoryPrinciples:
-		return "工作原则"
-	default:
-		return "经验教训"
-	}
-}
-
-type Memory struct {
-	ID          string    `json:"id"`
-	Category    string    `json:"category,omitempty"`
-	Text        string    `json:"text"`
-	WorkspaceID string    `json:"workspaceId,omitempty"`
-	MemberID    string    `json:"memberId,omitempty"`
-	Source      string    `json:"source"`
-	Approved    bool      `json:"approved"`
-	UpdatedAt   time.Time `json:"updatedAt"`
-}
 type Decision struct {
-	Kind           string    `json:"kind,omitempty"` // "", "menu"
-	SupersededBy   string    `json:"supersededBy,omitempty"`
-	GateOverride   bool      `json:"gateOverride,omitempty"`
-	RemindedAt     time.Time `json:"remindedAt,omitempty"`
-	Repeat         bool      `json:"repeat,omitempty"`
-	Automatic      bool      `json:"automatic,omitempty"`
-	ShadowAnswer   string    `json:"shadowAnswer,omitempty"`
-	ShadowReason   string    `json:"shadowReason,omitempty"`
-	ShadowAgreed   *bool     `json:"shadowAgreed,omitempty"`
-	ReportKey      string    `json:"reportKey"`
+	Kind           string    `json:"kind,omitempty"`
 	Closed         bool      `json:"closed"`
 	ID             string    `json:"id"`
 	JobID          string    `json:"jobId"`
@@ -75,18 +30,16 @@ type Decision struct {
 	CreatedAt      time.Time `json:"createdAt"`
 	AnsweredAt     time.Time `json:"answeredAt,omitempty"`
 }
-type Audit struct {
-	At   time.Time `json:"at"`
-	Kind string    `json:"kind"`
-	Ref  string    `json:"ref"`
-	Text string    `json:"text"`
-}
 
 // Agent output can propose bounded work and memories, not change permissions.
 type FollowUp struct {
-	Title    string `json:"title"`
-	Prompt   string `json:"prompt"`
-	MemberID string `json:"memberId,omitempty"`
+	Host        string `json:"host,omitempty"`
+	Requires    string `json:"requires,omitempty"`
+	Priority    string `json:"priority,omitempty"`
+	WorkspaceID string `json:"workspaceId,omitempty"`
+	Title       string `json:"title"`
+	Prompt      string `json:"prompt"`
+	MemberID    string `json:"memberId,omitempty"`
 }
 type Report struct {
 	Review         string        `json:"review,omitempty"`
@@ -98,10 +51,6 @@ type Report struct {
 	Recommendation string        `json:"recommendation,omitempty"`
 	Attention      *Attention    `json:"attention,omitempty"`
 	Channels       []ChannelPick `json:"channels,omitempty"`
-}
-type ReportEvent struct {
-	Key, RunID, Question, Verdict string
-	Report                        Report
 }
 
 func DefaultMembers() []Member {

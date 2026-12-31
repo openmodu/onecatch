@@ -10,7 +10,6 @@ import (
 
 	access "github.com/openmodu/onecatch/internal/domain/sandbox"
 	domaintasks "github.com/openmodu/onecatch/internal/domain/tasks"
-	domainteam "github.com/openmodu/onecatch/internal/domain/team"
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
 	domainworkspaces "github.com/openmodu/onecatch/internal/domain/workspaces"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
@@ -151,27 +150,12 @@ func (s *Usecase) drive(ctx context.Context, task domaintasks.Task, workspace do
 	case pauseReason != "":
 		return s.pause(ctx, &task, definition, run, pauseReason, pauseMessage)
 	case run.Status == domainworkflows.RunPaused:
-		// Clear one-shot gate override on a new human decision; keep it across CI/PR waits (Noop D-0075).
-		if run.GateOverride && run.PauseReason == domainworkflows.PauseReasonAskHuman {
-			run.GateOverride = false
-			run.UpdatedAt = s.now()
-			if updated, err := s.workflows.UpdateRun(ctx, run, run.Revision); err == nil {
-				run = updated
-			}
-		}
 		if err := s.setTaskStatus(ctx, &task, domaintasks.StatusPaused); err != nil {
 			return run, err
 		}
 		_ = s.appendEvent(ctx, run.ID, "run.paused", run.CurrentStepID, map[string]any{"reason": run.PauseReason, "error": run.LastError})
 		return run, nil
 	case run.Status == domainworkflows.RunCompleted:
-		if run.GateOverride {
-			run.GateOverride = false
-			run.UpdatedAt = s.now()
-			if updated, err := s.workflows.UpdateRun(ctx, run, run.Revision); err == nil {
-				run = updated
-			}
-		}
 		if err := s.setTaskStatus(ctx, &task, domaintasks.StatusCompleted); err != nil {
 			return run, err
 		}
@@ -512,14 +496,8 @@ func (s *Usecase) executeStep(ctx context.Context, task domaintasks.Task, worksp
 		if effort == "" {
 			effort = resolvedReasoningEffort(run, step.Runtime)
 		}
-		isTeam := domainteam.IsTeamWorkflow(definition.ID)
-		sandbox := agentrun.Sandbox(step.Sandbox)
-		var disallowed []string
-		if isTeam && sandbox != agentrun.SandboxReadOnly {
-			disallowed = domainteam.DisallowedTools(run.GateOverride, run.ExtraGates)
-		}
 		prompt, images := composeStepInput(task, definition, step, run, delivered)
-		request := agentrun.Request{TeamProfile: isTeam, RunID: run.ID, StepRunID: stepRun.ID, Runtime: agentrun.Runtime(step.Runtime), Workspace: workspace.Path, Prompt: prompt, LocalImages: images, ThreadTitle: formatWorkflowThreadTitle(task, definition, step), Model: step.Model, ReasoningEffort: effort, ServiceTier: resolvedServiceTier(run, step.Runtime), MaxContextWindow: resolvedMaxContextWindow(run, step.Runtime), Provider: resolvedRuntimeProvider(run, step.Runtime), Sandbox: sandbox, DisallowedTools: disallowed, ResumeSessionID: resumeSessionID, EnvironmentAllowlist: resolvedEnvironmentAllowlist(run, step.Runtime), InterruptGrace: time.Duration(run.InterruptGraceSeconds) * time.Second, RuntimeDefaultsResolved: true, Remote: workspaceRemoteTarget(workspace)}
+		request := agentrun.Request{RunID: run.ID, StepRunID: stepRun.ID, Runtime: agentrun.Runtime(step.Runtime), Workspace: workspace.Path, Prompt: prompt, LocalImages: images, ThreadTitle: formatWorkflowThreadTitle(task, definition, step), Model: step.Model, ReasoningEffort: effort, ServiceTier: resolvedServiceTier(run, step.Runtime), MaxContextWindow: resolvedMaxContextWindow(run, step.Runtime), Provider: resolvedRuntimeProvider(run, step.Runtime), Sandbox: agentrun.Sandbox(step.Sandbox), ResumeSessionID: resumeSessionID, EnvironmentAllowlist: resolvedEnvironmentAllowlist(run, step.Runtime), InterruptGrace: time.Duration(run.InterruptGraceSeconds) * time.Second, RuntimeDefaultsResolved: true, Remote: workspaceRemoteTarget(workspace)}
 		result, err = s.dispatchStep(ctx, definition, step, workspace.ID, request, stepSink)
 	}
 	if streamErr := collector.Close(); streamErr != nil && err == nil {

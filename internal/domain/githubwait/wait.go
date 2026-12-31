@@ -3,12 +3,16 @@ package githubwait
 import (
 	"errors"
 	"regexp"
+	"time"
 )
 
 // WaitCondition is data, never an agent-authored shell command.
 type WaitCondition struct {
-	Kind string `json:"kind"`
-	URL  string `json:"url"`
+	Minutes    int       `json:"minutes,omitempty"`
+	Until      time.Time `json:"until,omitzero"`
+	Checkpoint string    `json:"checkpoint,omitempty"`
+	Kind       string    `json:"kind"`
+	URL        string    `json:"url"`
 }
 
 var githubRunURL = regexp.MustCompile(`^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/actions/runs/([0-9]+)$`)

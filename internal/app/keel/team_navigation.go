@@ -2,7 +2,6 @@ package keeldesktop
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"image/color"
 	"slices"
@@ -13,16 +12,12 @@ import (
 	"github.com/dyike/keel/ui/theme"
 	uiassets "github.com/openmodu/onecatch/internal/app/keel/assets"
 	domain "github.com/openmodu/onecatch/internal/domain/team"
-	"github.com/openmodu/onecatch/internal/service/teamrun"
 )
 
 func teamDot(c color.NRGBA) el.Element { return el.Div().NoShrink().Size(el.Dp(7)).Rounded(4).Bg(c) }
 
 func teamActivity(j domain.Job) time.Time {
 	t := j.LastActivityAt
-	if t.IsZero() {
-		t = j.DispatchedAt
-	}
 	if t.IsZero() {
 		t = j.CreatedAt
 	}
@@ -57,7 +52,7 @@ func teamBuckets(jobs []domain.Job) (running, queued, recent []domain.Job) {
 		switch j.Status {
 		case "running", "dispatching":
 			running = append(running, j)
-		case "ready", "queued", "scheduled", "delegated", "waiting":
+		case "ready", "queued", "scheduled", "delegated", "waiting", "blocked":
 			if j.Enabled || domain.Busy(j.Status) {
 				queued = append(queued, j)
 			} else {
@@ -182,21 +177,26 @@ func (a *app) teamSidebar(cx *el.Context, height float32, peek bool) el.Element 
 	link("briefing", "简报", "file-text", a.teamBriefingCount())
 	link("tasks", "全部任务", "list-tree", 0)
 	link("routine", "例行任务", "play", 0)
-	link("memory", "记忆", "book-open", 0)
-	link("activity", "周报与审计", "history", 0)
-
+	if s.snapshot.Connected {
+		link("prs", "Pull Requests", "git-fork", 0)
+		link("library", "规则与记忆", "book-open", 0)
+		link("console", "团队管理", "settings", 0)
+	}
 	return el.Div().ID("team-sidebar").W(el.Dp(a.sidebarWidth(cx))).H(el.Dp(height)).NoShrink().Bg(sidebarPanelColor(peek)).P(theme.SpaceLg).Gap(4).Child(
 		a.sidebarPanelHeader(cx, peek), nav, a.sidebarFooter(cx))
 }
 
-func (s *teamState) schedulerStatus() (string, color.NRGBA) {
+func (s *teamState) connectionStatus() (string, color.NRGBA) {
 	if s.loadErr != "" {
 		return "同步失败", accessWarningColor()
+	}
+	if !s.snapshot.Connected {
+		return "团队服务未连接", theme.Muted
 	}
 	if s.snapshot.Paused {
 		return "已暂停", theme.Muted
 	}
-	return "调度中", theme.Success
+	return "团队服务已连接", theme.Success
 }
 
 func (a *app) teamHeader(cx *el.Context, title string) el.Element {
@@ -212,7 +212,7 @@ func (a *app) teamHeader(cx *el.Context, title string) el.Element {
 	if s.view != "channel" {
 		return row
 	}
-	status, fg := s.schedulerStatus()
+	status, fg := s.connectionStatus()
 	row.Child(el.Div().Row().NoShrink().Items(el.Center).Gap(5).Child(
 		teamDot(fg), el.Text(status).TextSize(12).Medium().TextColor(theme.Muted).MaxLines(1)))
 	if a.teamContentWidth(cx) >= 540 && len(s.snapshot.Members) > 0 {
@@ -231,7 +231,7 @@ func (a *app) teamHeader(cx *el.Context, title string) el.Element {
 func (a *app) teamToolbar(cx *el.Context) el.Element {
 	s := &a.team
 	row := el.Div().Row().Gap(6).Items(el.Center).Pr(12)
-	if s.detail != nil && teamrun.IsSession(s.detail.taskID) && domain.CanCancel(s.log.status) && s.log.jobID != "" {
+	if s.detail != nil && isTeamConversation(s.detail.taskID) && domain.CanCancel(s.log.status) && s.log.jobID != "" {
 		attempt := s.log.attempt
 		row.Child(a.teamCancelButton(cx, s.log.jobID, s.detail.taskID, &attempt))
 	}
@@ -251,9 +251,12 @@ func (a *app) teamToolbar(cx *el.Context) el.Element {
 	if s.detail == nil && s.view != "channel" && s.view != "" && s.view != "job" {
 		row.Child(button("返回主会话", func() { a.selectTeamPage("channel") }, kit.ButtonGhost).Compact(true).Size(28).Render(cx))
 	}
-	if (s.detail == nil && s.view != "channel") || (s.detail != nil && (s.loadErr != "" || s.snapshot.Paused)) {
-		status, c := s.schedulerStatus()
-		row.Child(teamDot(c), el.Text(status).TextSize(12).TextColor(theme.Muted))
+	if s.snapshot.Connected && s.detail == nil && a.teamContentWidth(cx) >= 520 {
+		row.Child(button("打开本机网页", a.openTeamWeb, kit.ButtonGhost).Compact(true).Size(28).Render(cx))
+	}
+	row.Child(button("服务设置", func() { a.openSettingsSection("team-policy") }, kit.ButtonGhost).Compact(true).Size(28).Render(cx))
+	if !s.snapshot.Connected || s.detail != nil {
+		return row
 	}
 	if s.menu == nil {
 		s.menu = kit.Popover(el.ViewFunc(func(cx *el.Context) el.Element {
@@ -263,32 +266,20 @@ func (a *app) teamToolbar(cx *el.Context) el.Element {
 			}
 			action("new", "新建目标", "plus", func() {
 				a.selectTeamPage("tasks")
-				s.manage.editing = ""
-				s.access.SetValue(s.chatSandbox)
 				a.syncTeamPickers()
-				if a.teamChatProjectAvailable(s.chatWorkspaceID) {
-					s.workspace.SetValue(s.chatWorkspaceID)
-				}
 				s.form = true
 			})
 			action("routine", "例行任务", "play", func() { a.selectTeamPage("routine") })
-			action("project", "添加项目", "folder", a.newProject)
+			action("console", "团队管理", "settings", func() { a.selectTeamPage("console") })
+			action("web", "打开本机网页", "globe", a.openTeamWeb)
 			if s.detail == nil && s.view == "channel" {
 				action("latest", "跳到最新", "arrow-down", func() { s.scrollVersion++ })
 			}
 			action("read", "全部已读", "check", func() {
 				a.teamAction(func(ctx context.Context) error { return a.backend.service.MarkTeamFeedRead(ctx, "") })
 			})
-			briefingID := s.chatWorkspaceID
-			if j := s.conversationJob(); j != nil {
-				briefingID = j.WorkspaceID
-			}
-			briefingLabel := "巡检全部本地项目"
-			if briefingID != "" {
-				briefingLabel = "幕僚长巡检 · " + a.teamWorkspaceName(briefingID)
-			}
-			action("briefing", briefingLabel, "sparkles", func() {
-				a.requestTeamBriefings(briefingID)
+			action("briefing", "请求团队简报", "sparkles", func() {
+				a.teamAction(func(ctx context.Context) error { _, err := a.backend.service.RequestTeamBriefing(ctx, ""); return err })
 			})
 			pause := !s.snapshot.Paused
 			label := "暂停调度"
@@ -305,30 +296,4 @@ func (a *app) teamToolbar(cx *el.Context) el.Element {
 		}))
 	}
 	return row.Child(s.menu.Render(cx))
-}
-
-// Snapshot the visible local projects on the UI thread before dispatching.
-func (a *app) requestTeamBriefings(id string) {
-	var targets []domain.BrainWorkspace
-	for _, w := range a.workspaces {
-		if !w.Hidden && w.RemoteFS == nil && (id == "" || w.ID == id) {
-			targets = append(targets, domain.BrainWorkspace{ID: w.ID, Name: w.Name})
-		}
-	}
-	if len(targets) == 0 {
-		a.team.err = "没有可巡检的本地项目"
-		return
-	}
-	a.teamAction(func(ctx context.Context) error {
-		var failures []error
-		for _, w := range targets {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if _, err := a.backend.service.RequestTeamBriefing(ctx, w.ID); err != nil {
-				failures = append(failures, fmt.Errorf("%s：%w", w.Name, err))
-			}
-		}
-		return errors.Join(failures...)
-	})
 }

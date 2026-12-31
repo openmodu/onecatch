@@ -57,7 +57,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	defer service.Close()
 	service.SetRunStateHub(states)
 	service.SetRunStreamHub(runstream.NewHub())
-	service.StartTeamScheduler()
+	service.StartConfiguredTeamEngine()
 	if err := addProjects(ctx, service, projects); err != nil {
 		return err
 	}

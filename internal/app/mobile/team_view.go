@@ -2,21 +2,25 @@ package mobile
 
 import (
 	"cmp"
+	"context"
+	"errors"
 	"fmt"
+	"image"
 	"image/color"
 	"slices"
 	"strings"
+
+	"github.com/dyike/keel/gio/op/paint"
 
 	"github.com/dyike/keel/gio/font"
 	"github.com/dyike/keel/gio/io/key"
 	"github.com/dyike/keel/ui/core"
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/theme"
-	accessui "github.com/openmodu/onecatch/internal/app/access"
 	"github.com/openmodu/onecatch/internal/app/inputnav"
 	"github.com/openmodu/onecatch/internal/app/keel/assets"
+	"github.com/openmodu/onecatch/internal/app/teamui"
 	domain "github.com/openmodu/onecatch/internal/domain/team"
-	"github.com/openmodu/onecatch/internal/service/worker"
 )
 
 func teamStatusMeta(status string) (string, color.NRGBA) {
@@ -240,7 +244,10 @@ func (a *client) renderTeamSidebar(cx *el.Context, root *el.DivEl) {
 
 	statusDot := ui.success
 	statusText := "调度中"
-	if a.team.snapshot.State.Paused {
+	if st := a.team.snapshot.State; st.Engine == domain.HubEngine && !st.Connected {
+		statusDot = ui.muted
+		statusText = "团队服务未连接"
+	} else if a.team.snapshot.State.Paused {
 		statusDot = ui.muted
 		statusText = "已暂停"
 	} else if a.team.err != "" {
@@ -368,6 +375,9 @@ func (a *client) renderTeamSidebar(cx *el.Context, root *el.DivEl) {
 		}
 	}
 
+	if a.team.snapshot.State.Connected {
+		navItem("console", "团队管理", "settings", 0, activeView == "console", func() { a.openTeamConsole("home") })
+	}
 	navWrap.Child(a.teamPull.indicator(cx, a.team.syncing, a.team.err != ""), nav)
 	root.Child(navWrap)
 	root.Child(a.sharedTabletSidebarFooter(cx))
@@ -530,10 +540,15 @@ func (a *client) teamDetailSubtitle(view string) (dot color.NRGBA, status, meta 
 			}
 		}
 		return ui.accentInk, "工作主题", "· 主题归档频道"
+	case "console":
+		return ui.accentInk, "团队服务", "· 连接的主机"
 	case "job":
 		if j, ok := a.findTeamJob(a.team.jobID); ok {
 			stLabel, stFg := teamStatusMeta(j.Status)
 			parts := []string{a.teamMemberForJob(j), a.projectName(j.WorkspaceID)}
+			if j.Host != "" {
+				parts = append(parts, "设备 "+j.Host)
+			}
 			if j.Harness != "" {
 				parts = append(parts, agentName(j.Harness))
 			}
@@ -543,6 +558,9 @@ func (a *client) teamDetailSubtitle(view string) (dot color.NRGBA, status, meta 
 	default:
 		if a.team.unsupported {
 			return ui.warning, "接口未开启", "· 需升级电脑端 OneCatch"
+		}
+		if st := a.team.snapshot.State; st.Engine == domain.HubEngine && !st.Connected {
+			return ui.muted, "团队服务未连接", ""
 		}
 		enabled := 0
 		for _, m := range a.teamMembers() {
@@ -592,7 +610,7 @@ func (a *client) teamDetailHeader(cx *el.Context, view string, wide bool) *el.Di
 
 	if wide {
 		left := row().Gap(8).NoShrink().Child(a.teamGlassSidebarToggle(cx))
-		if view == "job" || view == "topic" {
+		if view == "job" || view == "topic" || view == "console" {
 			left.Child(a.teamGlassCircle(cx, true, "chevron-left", "返回", a.teamBack))
 		}
 		meta := row().Gap(5).Child(
@@ -627,7 +645,7 @@ func (a *client) teamDetailHeader(cx *el.Context, view string, wide bool) *el.Di
 		return row().Gap(8).Px(14).H(el.Dp(tabletHeaderHeight)).NoShrink().Child(left, titlePill, right)
 	}
 
-	if view != "job" && view != "topic" {
+	if view != "job" && view != "topic" && view != "console" {
 		return nil
 	}
 	meta := row().Gap(5).Child(
@@ -666,13 +684,14 @@ func (a *client) teamDetailTopInset(view string, wide bool) float32 {
 	if wide {
 		return tabletHeaderHeight + 6
 	}
-	if view == "job" || view == "topic" {
+	if view == "job" || view == "topic" || view == "console" {
 		return conversationHeaderHeight + 4
 	}
 	return 10
 }
 
 func (a *client) renderTeamDetail(cx *el.Context, root *el.DivEl, wide bool) {
+	a.team.switchChatDraft()
 	view := cmp.Or(a.team.view, "channel")
 
 	// Session log owns its own native floating-glass header matching workbench conversation.go.
@@ -708,6 +727,8 @@ func (a *client) renderTeamDetail(cx *el.Context, root *el.DivEl, wide bool) {
 
 	var dock el.Element
 	switch view {
+	case "console":
+		bodyArea.Child(a.team.console.Render(cx, topInset+8))
 	case "pending":
 		a.renderTeamPending(cx, bodyArea, wide, topInset)
 	case "briefing":
@@ -754,6 +775,9 @@ func (a *client) renderTeamDetail(cx *el.Context, root *el.DivEl, wide bool) {
 }
 
 func (a *client) teamViewTitle(view string) string {
+	if view == "console" {
+		return teamui.Title
+	}
 	switch view {
 	case "pending":
 		return "待你决定"
@@ -839,16 +863,29 @@ func (a *client) renderTeamChannel(cx *el.Context, root *el.DivEl, wide bool, to
 		padX = a.detailInsetX(cx, conversationReadingMaxW, 20)
 	}
 
+	if st := a.team.snapshot.State; st.Engine == domain.HubEngine && !st.Connected {
+		root.Child(el.Div().Grow().Items(el.Center).Pt(topInset + 24).Px(padX).Child(note("请先在电脑端的自主团队页面启动团队服务。")))
+		return nil
+	}
 	pending := a.teamPendingCount()
 	listTop := topInset
 	if wide && pending > 0 {
 		listTop += 50
 	}
+	// Anchor the targeted reply above the scrollable feed. The editor
+	// stays under the finger while the software keyboard resizes the view.
+	if a.team.chatReplyTo != "" {
+		if wide && a.team.err != "" {
+			listTop += 52
+		}
+		root.Child(el.Div().NoShrink().WFull().Pt(listTop).Child(a.renderTeamChatDock(cx, wide, padX)))
+		listTop = 0
+	}
 	list := el.Div().ID("team-channel-feed").Grow().H(el.Dp(0)).ScrollY().StickToBottom().ScrollToEndOn(a.team.scrollVersion).Px(padX).Pt(listTop).Pb(10).Gap(14)
 	var overlap float32
 	if !wide {
 		a.phoneNav.restore(cx, list, "team-channel-feed")
-		if !a.team.phoneKeyboard.hideTabs {
+		if !a.team.phoneKeyboard.hideTabs && a.team.chatReplyTo == "" {
 			// Let the feed pass behind the glass while keeping the last
 			// message above both controls at the end of the scroll range.
 			_, dockHeight := cx.LastSize("team-chat-dock")
@@ -856,8 +893,8 @@ func (a *client) renderTeamChannel(cx *el.Context, root *el.DivEl, wide bool, to
 			list.Mb(-overlap).Pb(10 + overlap)
 		}
 	}
-	feed := a.team.snapshot.State.Feed
-	showOptimisticOwner := a.team.chatting && strings.TrimSpace(a.team.pendingChatText) != "" &&
+	feed := a.team.snapshot.State.MainFeed()
+	showOptimisticOwner := a.team.pendingTopic == "" && a.team.chatting && strings.TrimSpace(a.team.pendingChatText) != "" &&
 		(len(feed) == 0 || feed[len(feed)-1].Kind != "owner" || strings.TrimSpace(feed[len(feed)-1].Text) != strings.TrimSpace(a.team.pendingChatText))
 	if len(feed) == 0 && !showOptimisticOwner && a.team.syncing && !a.team.loaded {
 		list.Child(row().Gap(8).Py(28).Justify(el.Center).Child(
@@ -881,7 +918,7 @@ func (a *client) renderTeamChannel(cx *el.Context, root *el.DivEl, wide bool, to
 			el.Text("直接在下方说话即可交代目标、询问进展或触发巡检。中间执行噪声不会刷屏，只呈现结果与待决策事项。").
 				TextSize(subSize).TextColor(ui.muted).TextAlign(el.Center).LineHeight(1.5),
 			row().Pt(2).Gap(8).Child(
-				softButton(cx, "", "发起幕僚长巡检", a.triggerTeamBriefing),
+				softButton(cx, "", "请求团队简报", a.triggerTeamBriefing),
 			),
 		))
 	} else {
@@ -930,6 +967,9 @@ func (a *client) renderTeamChannel(cx *el.Context, root *el.DivEl, wide bool, to
 		}
 		root.Child(el.Div().Absolute().Top(pendingTop).Left(padX).Right(padX).Child(a.teamPendingBanner(cx, true, pending)))
 	}
+	if a.team.chatReplyTo != "" {
+		return nil
+	}
 	return a.renderTeamChatDock(cx, wide, padX)
 }
 
@@ -947,7 +987,26 @@ func teamFeedOwnerRead(items []domain.FeedItem, idx int) bool {
 	return false
 }
 
+func (a *client) openTeamMedia(ref string) {
+	service, id := a.service, a.device.ID
+	if service == nil || id == "" {
+		return
+	}
+	a.team.media.Open(ref, func(ctx context.Context, ref string) ([]byte, error) { return service.TeamMedia(ctx, id, ref) }, func(name string, img image.Image) { a.openImagePreview(name, paint.NewImageOp(img)) }, nil)
+}
 func (a *client) renderTeamFeedItem(cx *el.Context, item domain.FeedItem, read bool) el.Element {
+	content := a.teamFeedContent(cx, item, read)
+	if len(item.Attachments) == 0 {
+		return content
+	}
+	box := el.Div().WFull().Gap(6)
+	if item.Kind == "owner" {
+		box.Items(el.End)
+	}
+	return box.Child(content, a.renderAttachmentCards(cx, item.Attachments, false, true))
+}
+func (a *client) teamFeedContent(cx *el.Context, item domain.FeedItem, read bool) el.Element {
+	sentAt := item.At.Local().Format("15:04")
 	if item.Kind == "owner" {
 		bubble := el.Div().MaxW(el.Dp(520)).Px(16).Py(11).
 			RoundedCorners(18, 6, 18, 18).
@@ -960,7 +1019,7 @@ func (a *client) renderTeamFeedItem(cx *el.Context, item domain.FeedItem, read b
 		bubbleRow := el.Div().Row().Items(el.End).Justify(el.End).Gap(6).Child(receipt, bubble)
 		return el.Div().WFull().Pl(40).Items(el.End).Gap(4).Child(
 			bubbleRow,
-			el.Text(item.At.Local().Format("15:04")).TextSize(microSize).TextColor(ui.faint),
+			el.Text(sentAt).TextSize(microSize).TextColor(ui.faint),
 		)
 	}
 
@@ -994,14 +1053,21 @@ func (a *client) renderTeamFeedItem(cx *el.Context, item domain.FeedItem, read b
 	}
 	if item.JobID != "" {
 		jobID := item.JobID
-		box.Child(row().Pt(2).Child(
+		actions := row().Pt(2).Child(
 			conversationGlass(row().Name("查看任务").Gap(5).Px(12).Py(7).Rounded(16)).
 				OnClick(func() { a.openTeamJob(jobID) }).
 				Child(
 					el.Text("查看对话").TextSize(captionSize).Medium().TextColor(ui.accentInk),
 					assets.Lucide(cx, "chevron-right", 13, ui.accentInk),
 				),
-		))
+		)
+		if item.Kind == "result" && (a.team.view == "" || a.team.view == "channel") && a.team.snapshot.State.ReplyTitle(item.TaskID) != "" {
+			actions.Child(conversationGlass(row().Name("在此追加").Px(12).Py(7).Rounded(16)).OnClick(func() {
+				a.team.chatReplyTo = item.TaskID
+				cx.Focus("team-chat-input")
+			}).Child(el.Text("在此追加").TextSize(captionSize).Medium().TextColor(ui.accentInk)))
+		}
+		box.Child(actions)
 	}
 	return box
 }
@@ -1032,46 +1098,45 @@ func (a *client) teamSendButton(cx *el.Context, tapKey, inputID, label string, w
 }
 
 func (a *client) renderTeamChatDock(cx *el.Context, wide bool, padX float32) el.Element {
-	wsLabel := "全部项目"
-	if a.team.chatWorkspaceID != "" {
-		wsLabel = a.projectName(a.team.chatWorkspaceID)
-	}
-	sandbox := cmp.Or(a.team.chatSandbox, "workspace-write")
-	hint := wsLabel + " · " + runSandboxLabel(sandbox)
-	dock := a.renderReplyDock(cx, replyDockConfig{
+	imageKey := "chat/" + a.team.draftTopic
+	cfg := replyDockConfig{
+		hasImages:   len(a.team.jobPendingImages[imageKey]) > 0,
+		renderStrip: func(cx *el.Context) el.Element { return a.renderTeamJobImagesStrip(cx, imageKey) },
+		leftLabel:   "添加附件",
+		onLeft:      func() { a.pickTeamJobImages(imageKey) },
 		id:          "team-chat-input",
 		key:         "team-chat",
 		editorLabel: "团队指令",
-		hint:        hint,
+		hint:        "给团队发消息",
 		draft:       &a.team.chatDraft,
 		growth:      &a.team.chatGrowth,
-		sandbox:     sandbox,
-		accessLabel: "选择团队权限",
 		busy:        a.team.chatting || a.team.busy,
 		wide:        wide,
 		padX:        padX,
-		leftIcon:    "folder",
-		leftLabel:   "选择团队项目",
-		leftActive:  a.team.chatWorkspaceID != "",
-		onLeft: func() {
-			cx.Focus("")
-			a.team.picker = teamPickerWorkspace
-		},
-		onAccess: func() {
-			a.team.picker = teamPickerSandbox
-		},
-		onSend:    a.sendTeamChat,
-		sendLabel: "发送团队消息",
-	})
-	if !wide {
-		dock.ID("team-chat-dock")
+		onSend:      a.sendTeamChat,
+		sendLabel:   "发送团队消息",
+	}
+	var heading el.Element
+	if id := a.team.chatReplyTo; id != "" {
+		heading = row().Px(padX).Child(
+			el.Text("追加到 · "+a.team.snapshot.State.ReplyTitle(id)).MaxLines(1).TextSize(captionSize).TextColor(ui.accentInk).Grow().W(el.Dp(0)),
+			subtleIconButton(cx, "x", "取消追加", func() { a.team.chatReplyTo = "" }),
+		)
+	} else {
+		heading = row().Px(padX).Child(note("使用团队仓库和权限设置"))
+	}
+	dock := a.renderReplyDock(cx, cfg)
+	wrap := el.Div().WFull().NoShrink().Child(heading, dock)
+	if !wide && a.team.view == "channel" && a.team.chatReplyTo == "" {
+		wrap.ID("team-chat-dock")
 		if a.team.phoneKeyboard.hideTabs {
 			dock.Pb(8)
 		} else {
-			dock.Bg(transparent()).Decorate(a.phoneNav.blockThrough)
+			dock.Bg(transparent())
+			wrap.Decorate(a.phoneNav.blockThrough)
 		}
 	}
-	return dock
+	return wrap
 }
 
 // The channel has a separate composer. The other team tabs scroll behind
@@ -1092,10 +1157,6 @@ func (a *client) renderTeamPending(cx *el.Context, root *el.DivEl, wide bool, to
 	list := a.teamTabList(cx, "team-pending-list", wide, topInset, 12)
 
 	count := 0
-	for _, p := range a.team.snapshot.LivePermissions {
-		count++
-		list.Child(a.renderTeamPermissionCard(cx, p))
-	}
 	for _, d := range a.team.snapshot.State.Decisions {
 		if d.Applied || d.Closed {
 			continue
@@ -1103,14 +1164,6 @@ func (a *client) renderTeamPending(cx *el.Context, root *el.DivEl, wide bool, to
 		count++
 		list.Child(a.renderTeamDecisionCard(cx, d))
 	}
-	for _, j := range a.team.snapshot.State.Jobs {
-		if j.Status != "proposed" {
-			continue
-		}
-		count++
-		list.Child(a.renderTeamProposalCard(cx, j))
-	}
-
 	if count == 0 {
 		list.Child(el.Div().Mt(28).P(24).Rounded(16).Bg(ui.surface).Border(1, ui.seam).Items(el.Center).Gap(10).Child(
 			el.Div().W(el.Dp(46)).H(el.Dp(46)).Rounded(14).Bg(ui.successSoft).Center().Child(
@@ -1124,40 +1177,15 @@ func (a *client) renderTeamPending(cx *el.Context, root *el.DivEl, wide bool, to
 	root.Child(list)
 }
 
-func (a *client) renderTeamPermissionCard(cx *el.Context, p worker.TeamLivePermission) el.Element {
-	memberName := a.teamMemberForPerm(p)
-	c := el.Div().Rounded(16).Bg(ui.warningSoft).Border(1, ui.warningBorder).P(14).Gap(10).Child(
-		row().Gap(8).Child(
-			assets.TeamAvatar(cx, memberName, 26),
-			el.Div().Grow().W(el.Dp(0)).Gap(1).Child(
-				el.Text(memberName+" · 实时工具审批").Bold().TextSize(captionSize).TextColor(ui.warning).MaxLines(1),
-				el.Text(cmp.Or(p.JobTitle, p.ToolName)).TextSize(microSize).TextColor(ui.muted).MaxLines(1),
-			),
-		),
-		el.Text(cmp.Or(p.Title, p.ToolName)).Bold().TextSize(taskTitleSize).TextColor(ui.ink),
-	)
-	if strings.TrimSpace(p.Detail) != "" {
-		c.Child(el.Div().P(10).Rounded(10).Bg(ui.surface).Border(1, ui.seam).Child(
-			el.Text(p.Detail).Mono().TextSize(captionSize).TextColor(ui.ink).LineHeight(1.4),
-		))
-	}
-	denyBtn := secondaryButton("拒绝", nil).Grow().W(el.Dp(0))
-	a.attachReliableTap(cx, "team-perm-deny-"+p.RequestID, denyBtn, a.team.busy, func() { a.respondTeamPerm(p.RunID, p.RequestID, "deny") })
-	allowBtn := primaryButton("允许一次", nil, a.team.busy).MinH(el.Dp(44)).Grow().W(el.Dp(0))
-	a.attachReliableTap(cx, "team-perm-allow-"+p.RequestID, allowBtn, a.team.busy, func() { a.respondTeamPerm(p.RunID, p.RequestID, "allow_once") })
-	c.Child(row().Gap(10).Pt(2).Child(denyBtn, allowBtn))
-	return c
-}
-
 func (a *client) renderTeamDecisionCard(cx *el.Context, d domain.Decision) el.Element {
-	if a.team.unlockGates == nil {
-		a.team.unlockGates = make(map[string]bool)
-	}
 	tag := "待你拍板"
 	if d.Kind == "menu" {
 		tag = "幕僚长候选菜单"
 	}
 	memberName := a.teamMemberForDecision(d)
+	if d.Kind == domain.HubEngine {
+		memberName, tag = "自主团队", "审批"
+	}
 	c := el.Div().Rounded(16).Bg(ui.surface).Border(1, ui.warningBorder).P(14).Gap(10).Child(
 		row().Gap(8).Child(
 			assets.TeamAvatar(cx, memberName, 28),
@@ -1176,19 +1204,14 @@ func (a *client) renderTeamDecisionCard(cx *el.Context, d domain.Decision) el.El
 			el.Text("建议："+d.Recommendation).TextSize(captionSize).Medium().TextColor(ui.accentInk).Grow().W(el.Dp(0)).LineHeight(1.4),
 		))
 	}
-	if strings.TrimSpace(d.ShadowAnswer) != "" {
-		shadow := "影子裁决：" + d.ShadowAnswer
-		if strings.TrimSpace(d.ShadowReason) != "" {
-			shadow += "（" + d.ShadowReason + "）"
-		}
-		c.Child(el.Text(shadow).TextSize(captionSize).TextColor(ui.muted).LineHeight(1.4))
-	}
-
 	if len(d.Options) > 0 {
 		opts := el.Div().Gap(8)
 		for i, opt := range d.Options {
 			opt := opt
 			letter := string(rune('A' + i))
+			if d.Kind == domain.HubEngine {
+				letter = "›"
+			}
 			isRec := strings.EqualFold(strings.TrimSpace(d.Recommendation), strings.TrimSpace(opt))
 			bg, border, fg := ui.canvas, ui.border, ui.ink
 			if isRec {
@@ -1210,32 +1233,6 @@ func (a *client) renderTeamDecisionCard(cx *el.Context, d domain.Decision) el.El
 				))
 		}
 		c.Child(opts)
-	}
-
-	// Optional hard-gate temporary unlock toggle (requires 2-step confirmation on submit).
-	if d.Kind != "menu" {
-		unlocked := a.team.unlockGates[d.ID]
-		checkBg, checkBorder := ui.surface, ui.border
-		if unlocked {
-			checkBg, checkBorder = ui.danger, ui.danger
-		}
-		toggle := row().Name("同时临时解锁本次硬门控").Gap(8).Py(4).
-			OnClick(func() { a.team.unlockGates[d.ID] = !unlocked }).
-			Child(
-				el.Div().Size(el.Dp(18)).NoShrink().Rounded(5).Bg(checkBg).Border(1, checkBorder).Center().Child(func() el.Element {
-					if unlocked {
-						return assets.Lucide(cx, "check", 12, ui.onAccent)
-					}
-					return el.Div()
-				}()),
-				el.Text("同时临时解锁本次硬门控（需二次确认）").TextSize(captionSize).TextColor(func() color.NRGBA {
-					if unlocked {
-						return ui.danger
-					}
-					return ui.muted
-				}()),
-			)
-		c.Child(toggle)
 	}
 
 	draftPtr := a.teamDraftPtr(&a.team.decisionDrafts, d.ID)
@@ -1262,28 +1259,6 @@ func (a *client) renderTeamDecisionCard(cx *el.Context, d domain.Decision) el.El
 		submitBtn,
 	))
 	return c
-}
-
-func (a *client) renderTeamProposalCard(cx *el.Context, j domain.Job) el.Element {
-	ignoreBtn := secondaryButton("忽略", nil).Grow().W(el.Dp(0))
-	a.attachReliableTap(cx, "team-prop-cancel-"+j.ID, ignoreBtn, a.team.busy, func() { a.teamJobAction(j.ID, "reject", "已忽略提案") })
-	approveBtn := primaryButton("批准执行", nil, a.team.busy).MinH(el.Dp(44)).Grow().W(el.Dp(0))
-	a.attachReliableTap(cx, "team-prop-approve-"+j.ID, approveBtn, a.team.busy, func() { a.teamJobAction(j.ID, "approve", "已批准执行") })
-	memberName := a.teamMemberForJob(j)
-	return card().P(14).Gap(10).Child(
-		row().Gap(8).Child(
-			assets.TeamAvatar(cx, memberName, 26),
-			el.Text(memberName).Weight(font.SemiBold).TextSize(subSize).TextColor(ui.ink),
-			el.Div().Px(8).Py(2).Rounded(6).Bg(ui.accentSoft).Child(
-				el.Text("待批准提案").TextSize(microSize).Bold().TextColor(ui.accentInk),
-			),
-			el.Div().Grow(),
-			el.Text(a.projectName(j.WorkspaceID)).TextSize(captionSize).TextColor(ui.muted),
-		),
-		el.Text(j.Title).Bold().TextSize(taskTitleSize).TextColor(ui.ink),
-		el.Text(j.Prompt).TextSize(subSize).TextColor(ui.muted).MaxLines(4).LineHeight(1.45),
-		row().Gap(10).Pt(2).Child(ignoreBtn, approveBtn),
-	)
 }
 
 func (a *client) renderTeamBriefing(cx *el.Context, root *el.DivEl, wide bool, topInset float32) {
@@ -1532,18 +1507,20 @@ func (a *client) renderTeamTopic(cx *el.Context, root *el.DivEl, wide bool, topI
 		padX = a.detailInsetX(cx, conversationReadingMaxW, 20)
 	}
 	slug := a.team.topicSlug
-	list := el.Div().ID("team-topic-" + slug).Grow().H(el.Dp(0)).ScrollY().Px(padX).Pt(topInset).Pb(14).Gap(12)
+	if slices.ContainsFunc(a.team.snapshot.State.Channels, func(ch domain.Channel) bool { return ch.Slug == slug && !ch.Archived }) {
+		root.Child(el.Div().NoShrink().WFull().Pt(topInset).Child(a.renderTeamChatDock(cx, wide, padX)))
+		topInset = 0
+	}
+	list := el.Div().ID("team-topic-" + slug).Grow().H(el.Dp(0)).ScrollY().StickToBottom().ScrollToEndOn(a.team.scrollVersion).Px(padX).Pt(topInset).Pb(14).Gap(12)
 
-	var matched []domain.FeedItem
-	for _, item := range a.team.snapshot.State.Feed {
-		if slices.Contains(item.Channels, slug) {
-			matched = append(matched, item)
-		}
+	matched := a.team.topicHistory.Feed(slug, a.team.snapshot.State.Feed)
+	if a.team.chatting && a.team.pendingTopic == slug && a.team.pendingChatText != "" {
+		matched = append(matched, domain.FeedItem{ID: "pending", Kind: "owner", Text: a.team.pendingChatText, At: a.team.pendingChatAt})
 	}
 	if len(matched) == 0 {
 		list.Child(card().Items(el.Center).Gap(6).Child(
 			el.Text("此主题暂无消息").Medium().TextSize(subSize).TextColor(ui.muted),
-			note("在主会话交代相关工作时，主脑与成员会自动归类到此主题。"),
+			note("在上方输入目标，团队会在这个主题里跟进。"),
 		))
 	} else {
 		list.Child(row().Child(
@@ -1597,23 +1574,19 @@ func (a *client) renderTeamJobDetail(cx *el.Context, root *el.DivEl, wide bool, 
 		),
 	))
 
+	list.Child(teamui.Progress(job))
 	// Primary and contextual actions: never cram 3 buttons onto one narrow phone
 	// row where labels wrap awkwardly. Put the primary CTA on its own clean row
 	// when multiple secondary actions are present.
 	var secondaryBtns []el.Element
-	switch {
-	case job.Status == "failed" || job.Status == "cancelled" || job.Status == "completed":
-		rerunBtn := secondaryButton("重新执行", nil).Grow().W(el.Dp(0))
-		a.attachReliableTap(cx, "team-job-rerun-"+job.ID, rerunBtn, a.team.busy, func() { a.teamJobAction(job.ID, "run", "已重新排队执行") })
-		secondaryBtns = append(secondaryBtns, rerunBtn)
-		if job.Status == "failed" {
-			repairBtn := secondaryButton("诊修", nil).Grow().W(el.Dp(0))
-			a.attachReliableTap(cx, "team-job-repair-"+job.ID, repairBtn, a.team.busy, func() { a.teamJobAction(job.ID, "repair", "已启动项目诊修") })
-			secondaryBtns = append(secondaryBtns, repairBtn)
-		}
-	case domain.CanCancel(job.Status):
+	if domain.CanCancel(job.Status) {
 		cancelBtn := dangerButton("取消任务", nil).MinH(el.Dp(44)).Grow().W(el.Dp(0))
-		a.attachReliableTap(cx, "team-job-cancel-"+job.ID, cancelBtn, a.team.busy, func() { a.teamJobAction(job.ID, "cancel", "已提交取消请求") })
+		a.attachReliableTap(cx, "team-job-cancel-"+job.ID, cancelBtn, a.team.busy, func() { a.cancelTeamJob(job.ID) })
+		if domain.IsHubTask(job.TaskID) {
+			finish := secondaryButton("标记完成", nil).MinH(el.Dp(44)).Grow().W(el.Dp(0))
+			a.attachReliableTap(cx, "team-job-done-"+job.ID, finish, a.team.busy, func() { a.confirmTeamFinish(job) })
+			secondaryBtns = append(secondaryBtns, finish)
+		}
 		secondaryBtns = append(secondaryBtns, cancelBtn)
 	}
 	if job.TaskID != "" {
@@ -1700,15 +1673,14 @@ func (a *client) teamJobReplyHint(job domain.Job) string {
 }
 
 func (a *client) renderTeamJobFollowUpBar(cx *el.Context, job domain.Job, wide bool, padX float32) el.Element {
+	if job.Status == "archived" {
+		return row().Px(padX).Child(note("旧版团队会话 · 只读"))
+	}
 	draftPtr := a.teamDraftPtr(&a.team.jobFollowDrafts, job.ID)
 	pendingImgs := a.team.jobPendingImages[job.ID]
 	status := job.Status
 	if a.team.view == "session" && a.team.session.taskID == job.TaskID && a.team.session.session.Status != "" {
 		status = a.team.session.session.Status
-	}
-	var onAccess func()
-	if !a.teamJobSandboxFixed(job) {
-		onAccess = func() { a.openTeamJobSandboxPicker(job) }
 	}
 	send := func() { a.sendTeamJobFollowUp(job) }
 	if status == "cancelling" {
@@ -1724,19 +1696,16 @@ func (a *client) renderTeamJobFollowUpBar(cx *el.Context, job domain.Job, wide b
 		hasImages:   len(pendingImgs) > 0,
 		renderStrip: func(cx *el.Context) el.Element { return a.renderTeamJobImagesStrip(cx, job.ID) },
 		growth:      &a.team.followGrowth,
-		sandbox:     a.effectiveTeamJobSandbox(job),
-		accessLabel: "会话权限",
 		running:     status == "running",
 		busy:        a.team.busy,
 		wide:        wide,
 		padX:        padX,
 		leftIcon:    "paperclip",
-		leftLabel:   "添加图片",
+		leftLabel:   "添加附件",
 		leftActive:  len(pendingImgs) > 0,
 		onLeft:      func() { a.pickTeamJobImages(job.ID) },
-		onAccess:    onAccess,
 		onSend:      send,
-		onStop:      func() { a.teamJobAction(job.ID, "cancel", "已提交取消请求") },
+		onStop:      func() { a.cancelTeamJob(job.ID) },
 	})
 }
 
@@ -1975,6 +1944,9 @@ func (a *client) renderTeamSessionLog(cx *el.Context, root *el.DivEl, wide bool)
 			)
 		}
 	}
+	if line := teamui.Latest(job); line != "" && !followFocused {
+		noticeSlot.Hidden(false).Px(padX).Child(row().Name("执行计划和步骤 · "+line).Py(6).OnClick(func() { a.team.picker = teamPickerSessionStatus }).Child(el.Text(line).TextColor(ui.accentInk).TextSize(captionSize).MaxLines(1).Grow().W(el.Dp(0)), assets.Lucide(cx, "chevron-right", 14, ui.faint)))
+	}
 	root.Child(noticeSlot)
 	if hasJob && job.TaskID != "" {
 		root.Child(a.renderTeamJobFollowUpBar(cx, job, wide, padX))
@@ -1987,110 +1959,14 @@ func (a *client) renderTeamOverlay(cx *el.Context) el.Element {
 	}
 	closeSheet := func() {
 		a.team.picker = teamPickerNone
-		a.team.gateConfirm = teamGateConfirm{}
 	}
 	vw, _ := a.usableSize(cx)
 	wideModal := sidebarWidth(vw) > 0
-	sheetHeader := func(title string) el.Element {
-		hdr := row().Gap(8).Child(el.Text(title).Bold().TextSize(navTitleSize).TextColor(ui.ink).Grow())
-		if wideModal {
-			hdr.Child(modalCloseButton(cx, closeSheet))
-		}
-		return hdr
-	}
-	pickerRow := func(name, titleText, subText string, icon el.Element, selected bool, fn func()) el.Element {
-		bg := ui.surface
-		titleClr := ui.ink
-		if selected {
-			bg = ui.accentSoft
-			titleClr = ui.accentInk
-		}
-		r := row().Name(name).Gap(10).MinH(el.Dp(48)).Px(12).Py(9).Rounded(12).Bg(bg).
-			Active(func(s *el.Style) { s.Bg(ui.subtle) }).
-			OnClick(fn)
-		if icon != nil {
-			r.Child(el.Div().W(el.Dp(26)).H(el.Dp(26)).NoShrink().Rounded(8).Bg(ui.subtle).Center().Child(icon))
-		}
-		col := el.Div().Grow().W(el.Dp(0)).Gap(2).Child(
-			el.Text(titleText).TextSize(subSize).Medium().TextColor(titleClr).MaxLines(1),
-		)
-		if subText != "" {
-			col.Child(el.Text(subText).TextSize(microSize).TextColor(ui.muted).MaxLines(2))
-		}
-		r.Child(col)
-		if selected {
-			r.Child(assets.Lucide(cx, "check", 16, ui.accentInk))
-		}
-		return r
-	}
-
 	sheet := el.Div().Px(16).Pb(18).Gap(12)
 	switch a.team.picker {
-	case teamPickerWorkspace:
-		sheet.Child(sheetHeader("选择关联项目"))
-		list := el.Div().Gap(4)
-		list.Child(pickerRow("全部项目（团队级）", "全部项目（团队级）", "跨项目统筹协调", assets.Lucide(cx, "users-round", 14, ui.accentInk), a.team.chatWorkspaceID == "", func() {
-			a.team.chatWorkspaceID = ""
-			closeSheet()
-		}))
-		for _, p := range a.orderedProjects() {
-			id := p.ID
-			name := a.projectName(id)
-			list.Child(pickerRow(name, name, "", assets.Lucide(cx, "folder", 14, ui.accentInk), a.team.chatWorkspaceID == id, func() {
-				a.team.chatWorkspaceID = id
-				closeSheet()
-			}))
-		}
-		sheet.Child(list)
-		if !wideModal {
-			sheet.Child(secondaryButton("取消", closeSheet))
-		}
-		return a.bottomSheet(cx, "team-ws", sheet, closeSheet)
-
-	case teamPickerSandbox:
-		sheet.Child(sheetHeader("选择默认执行权限"))
-		cur := cmp.Or(a.team.chatSandbox, "workspace-write")
-		list := el.Div().Gap(4)
-		for _, item := range accessui.Options() {
-			item := item
-			iconName, iconFg, _ := sandboxVisual(item.Value)
-			if iconFg == ui.muted {
-				iconFg = ui.accentInk
-			}
-			label := item.Label
-			list.Child(pickerRow(label, label, item.Description, assets.Lucide(cx, iconName, 14, iconFg), cur == item.Value, func() {
-				a.team.chatSandbox = item.Value
-				closeSheet()
-			}))
-		}
-		sheet.Child(list)
-		if !wideModal {
-			sheet.Child(secondaryButton("取消", closeSheet))
-		}
-		return a.bottomSheet(cx, "team-sandbox", sheet, closeSheet)
-
-	case teamPickerJobSandbox:
-		target := a.team.sandboxTargetJob
-		cur := a.effectiveTeamJobSandbox(target)
-		sheet.Child(sheetHeader("任务权限"))
-		list := el.Div().Gap(4)
-		for _, item := range accessui.Options() {
-			item := item
-			iconName, iconFg, _ := sandboxVisual(item.Value)
-			if iconFg == ui.muted {
-				iconFg = ui.accentInk
-			}
-			label := item.Label
-			list.Child(pickerRow(label, label, item.Description, assets.Lucide(cx, iconName, 14, iconFg), cur == item.Value, func() {
-				a.setTeamJobSandbox(target, item.Value)
-			}))
-		}
-		sheet.Child(list)
-		if !wideModal {
-			sheet.Child(secondaryButton("取消", closeSheet))
-		}
-		return a.bottomSheet(cx, "team-job-sandbox", sheet, closeSheet)
-
+	case teamPickerFinish:
+		id := a.team.finishID
+		return a.centerAlertDialog(cx, "team-finish", "将 "+id+" 标记完成？", teamui.FinishNotice, nil, alertAction{label: "返回", onClick: closeSheet}, alertAction{label: "标记完成", bold: true, accent: true, disabled: a.team.busy, onClick: func() { closeSheet(); a.closeTeamJob(id, true) }}, closeSheet)
 	case teamPickerActions:
 		paused := a.team.snapshot.State.Paused
 		pauseLabel := "暂停团队调度"
@@ -2098,7 +1974,10 @@ func (a *client) renderTeamOverlay(cx *el.Context) el.Element {
 			pauseLabel = "恢复团队调度"
 		}
 		items := []pullDownMenuItem{
-			{label: "发起幕僚长巡检", icon: "sparkles", onClick: func() { closeSheet(); a.triggerTeamBriefing() }},
+			{label: "团队管理", icon: "settings", onClick: func() { closeSheet(); a.openTeamConsole("home") }},
+			{label: "Pull Requests", icon: "git-fork", onClick: func() { closeSheet(); a.openTeamConsole("prs") }},
+			{label: "规则与记忆", icon: "book-open", onClick: func() { closeSheet(); a.openTeamConsole("library") }},
+			{label: "请求团队简报", icon: "sparkles", onClick: func() { closeSheet(); a.triggerTeamBriefing() }},
 			{label: "全部标记已读", icon: "check", onClick: func() { closeSheet(); a.markTeamRead("") }},
 			{label: pauseLabel, icon: "clock", onClick: func() { closeSheet(); a.toggleTeamPause() }},
 			{label: "刷新自主团队", icon: "refresh-cw", onClick: func() { closeSheet(); a.refreshTeam(true) }},
@@ -2142,6 +2021,7 @@ func (a *client) renderTeamOverlay(cx *el.Context) el.Element {
 			rule(),
 			metric("执行成员", memberName),
 		)
+		metaCard.Child(teamui.Progress(job))
 		if wsID := cmp.Or(sess.WorkspaceID, job.WorkspaceID); wsID != "" {
 			metaCard.Child(metric("项目", a.projectName(wsID)))
 		}
@@ -2150,9 +2030,6 @@ func (a *client) renderTeamOverlay(cx *el.Context) el.Element {
 		}
 		if model := cmp.Or(strings.TrimSpace(sess.Model), strings.TrimSpace(job.Model)); model != "" {
 			metaCard.Child(metric("模型", model))
-		}
-		if sb := cmp.Or(sess.Sandbox, job.Sandbox); sb != "" {
-			metaCard.Child(metric("会话权限", runSandboxLabel(sb)))
 		}
 		if sess.Attempt > 0 {
 			metaCard.Child(metric("执行轮次", fmt.Sprintf("第 %d 轮", sess.Attempt)))
@@ -2216,13 +2093,11 @@ func (a *client) renderTeamOverlay(cx *el.Context) el.Element {
 		sheet.Child(secondaryButton("关闭", closeSheet))
 		return a.bottomSheet(cx, "team-session-status", sheet, closeSheet)
 
-	case teamPickerSessionActions, teamPickerSessionSandbox:
+	case teamPickerSessionActions:
 		s := &a.team.session
 		sess := s.session
 		job, hasJob := a.findTeamJob(cmp.Or(s.jobID, a.team.jobID))
 		statusRaw := cmp.Or(sess.Status, job.Status)
-		canChangeAccess := hasJob && !a.teamJobSandboxFixed(job)
-		accessOpen := canChangeAccess && a.team.picker == teamPickerSessionSandbox
 		items := []pullDownMenuItem{}
 		if hasJob {
 			items = append(items, pullDownMenuItem{
@@ -2232,27 +2107,6 @@ func (a *client) renderTeamOverlay(cx *el.Context) el.Element {
 					closeSheet()
 					a.team.jobID = job.ID
 					a.openTeamView("job")
-				},
-			})
-		}
-		if canChangeAccess {
-			sb := a.effectiveTeamJobSandbox(job)
-			accessIcon, accessFg, _ := sandboxVisual(sb)
-			items = append(items, pullDownMenuItem{
-				label:    "会话权限",
-				sub:      runSandboxLabel(sb),
-				icon:     accessIcon,
-				fg:       accessFg,
-				chevron:  true,
-				active:   accessOpen,
-				disabled: a.team.busy || statusRaw == "cancelling",
-				onClick: func() {
-					if accessOpen {
-						a.team.picker = teamPickerSessionActions
-					} else {
-						a.team.sandboxTargetJob = job
-						a.team.picker = teamPickerSessionSandbox
-					}
 				},
 			})
 		}
@@ -2267,6 +2121,9 @@ func (a *client) renderTeamOverlay(cx *el.Context) el.Element {
 		})
 		if hasJob {
 			if domain.CanCancel(statusRaw) {
+				if domain.IsHubTask(job.TaskID) {
+					items = append(items, pullDownMenuItem{label: "标记完成", icon: "check", disabled: a.team.busy, onClick: func() { a.confirmTeamFinish(job) }})
+				}
 				items = append(items, pullDownMenuItem{
 					label:       "取消任务",
 					icon:        "square",
@@ -2274,79 +2131,55 @@ func (a *client) renderTeamOverlay(cx *el.Context) el.Element {
 					disabled:    a.team.busy,
 					onClick: func() {
 						closeSheet()
-						a.teamJobAction(job.ID, "cancel", "已提交取消请求")
-					},
-				})
-			} else if statusRaw == "failed" || statusRaw == "cancelled" {
-				items = append(items, pullDownMenuItem{
-					label:    "重新执行",
-					icon:     "refresh-cw",
-					fg:       ui.accentInk,
-					disabled: a.team.busy,
-					onClick: func() {
-						closeSheet()
-						a.teamJobAction(job.ID, "run", "已重新排队执行")
+						a.cancelTeamJob(job.ID)
 					},
 				})
 			}
 		}
 
-		var sub *cascadingSubmenu
-		if accessOpen {
-			target := a.team.sandboxTargetJob
-			if target.ID == "" {
-				target = job
-			}
-			cur := a.effectiveTeamJobSandbox(target)
-			subItems := make([]pullDownMenuItem, 0, 3)
-			for _, item := range accessui.Options() {
-				item := item
-				iconName, iconFg, _ := sandboxVisual(item.Value)
-				subItems = append(subItems, pullDownMenuItem{
-					label:    item.Label,
-					sub:      item.Description,
-					icon:     iconName,
-					fg:       iconFg,
-					checked:  cur == item.Value,
-					disabled: a.team.busy,
-					onClick: func() {
-						a.setTeamJobSandbox(target, item.Value)
-					},
-				})
-			}
-			sub = &cascadingSubmenu{
-				key:           "team-session-sandbox",
-				anchorIndex:   1,
-				items:         subItems,
-				showSubtitles: wideModal,
-			}
-		}
-		return a.topRightCascadingMenu(cx, "team-session-actions", items, sub, closeSheet)
+		return a.topRightMenuPopover(cx, "team-session-actions", items, closeSheet)
 
-	case teamPickerUnlockGate:
-		gc := a.team.gateConfirm
-		preview := el.Div().P(10).Rounded(11).Bg(ui.canvas).Border(1, ui.seam).Child(
-			el.Text("将提交答复：" + gc.answer).TextSize(captionSize).Medium().TextColor(ui.ink).MaxLines(2),
-		)
-		return a.centerAlertDialog(
-			cx,
-			"team-unlock-gate",
-			"确认临时解锁本次硬门控？",
-			"仅对紧接的一个 Agent 轮次放开常规门控，永久禁令与自定义禁令仍保持锁定。",
-			preview,
-			alertAction{label: "取消", onClick: closeSheet},
-			alertAction{
-				label:       "确认解锁并提交",
-				bold:        true,
-				destructive: true,
-				disabled:    a.team.busy,
-				reliableKey: "team-gate-confirm",
-				onClick: func() {
-					a.submitAnswerDecision(gc.decisionID, gc.answer, true)
-				},
-			},
-			closeSheet,
-		)
 	}
 	return nil
+}
+
+func (a *client) openTeamConsole(page string) {
+	if a.team.view == "channel" || a.team.view == "pending" || a.team.view == "activity" || a.team.view == "briefing" {
+		a.team.prevTab = a.team.view
+	}
+	a.openTeamView("console")
+	service, id := a.service, a.device.ID
+	a.team.console.Open(teamui.Client{
+		Call: func(ctx context.Context, r domain.ConsoleRequest) (domain.ConsoleResult, error) {
+			if service == nil || id == "" {
+				return domain.ConsoleResult{}, errors.New("请先连接电脑")
+			}
+			return service.TeamConsole(ctx, id, r)
+		},
+		Refresh: func() {
+			if a.device.ID == id && a.teamVisible() {
+				a.refreshTeam(false)
+			}
+		},
+		Editor: a.teamConsoleEditor,
+		Jobs:   func() []domain.Job { return a.team.snapshot.State.Jobs },
+		Media:  a.openTeamMedia,
+		Task: func(id string) {
+			if domain.IsHubTask(id) {
+				a.openTeamJob(id)
+			}
+		},
+		Draft: func(v string) {
+			a.openTeamView("channel")
+			a.team.switchChatDraft()
+			a.team.chatReplyTo = ""
+			if a.team.chatDraft != "" {
+				a.team.chatDraft += "\n"
+			}
+			a.team.chatDraft += v
+		},
+	}, page)
+}
+func (a *client) teamConsoleEditor(cx *el.Context, id, label string, draft *string) el.Element {
+	return a.attachPasteReader(inputnav.TextArea(cx, id).Name(label).Bind(draft).Placeholder("输入内容…").AutoGrow(2, 6).WFull().MinH(el.Dp(54)).Px(12).Py(10).TextSize(bodySize).TextColor(ui.ink).Bg(ui.canvas).Rounded(8).Border(1, ui.seam), false)
 }

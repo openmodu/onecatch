@@ -7,7 +7,6 @@ import (
 	"time"
 
 	domainteam "github.com/openmodu/onecatch/internal/domain/team"
-	"github.com/openmodu/onecatch/internal/service/teamrun"
 	"github.com/openmodu/onecatch/internal/service/worker"
 )
 
@@ -20,22 +19,16 @@ func (t *testSharedTeam) Chat(context.Context, worker.TeamChatInput) (domainteam
 	return domainteam.BrainReply{Reply: "已安排"}, nil
 }
 func (t *testSharedTeam) AnswerDecision(context.Context, string, string, bool) error { return nil }
-func (t *testSharedTeam) RespondPermission(context.Context, string, string, string) error {
-	return nil
-}
+
 func (t *testSharedTeam) CreateJob(_ context.Context, j domainteam.Job) (domainteam.Job, error) {
 	return j, nil
 }
 func (t *testSharedTeam) JobAction(context.Context, string, worker.TeamJobActionInput) error {
 	return nil
 }
-func (t *testSharedTeam) ChangePending(context.Context, string, teamrun.PendingChange) error {
-	return nil
-}
 func (t *testSharedTeam) SubmitJobMessage(context.Context, string, string, []worker.UploadedImage) error {
 	return nil
 }
-func (t *testSharedTeam) SetJobSandbox(context.Context, string, string, string) error { return nil }
 func (t *testSharedTeam) Session(context.Context, string, int64) (worker.TeamSessionView, error) {
 	return worker.TeamSessionView{}, nil
 }
@@ -54,9 +47,9 @@ func TestMobileServiceTeamSnapshotAndCache(t *testing.T) {
 	teamStub := &testSharedTeam{
 		snap: worker.TeamSnapshot{
 			State: domainteam.State{
-				Version: 3,
+				Version: 3, Engine: "previous",
 				Feed: []domainteam.FeedItem{{
-					ID:   "f1",
+					ID:   "previous/f1",
 					Kind: "brain",
 					From: "协调员",
 					Text: "测试已通过",
@@ -93,6 +86,13 @@ func TestMobileServiceTeamSnapshotAndCache(t *testing.T) {
 	if err != nil || snap.State.Version != 3 || snap.PendingCount != 2 {
 		t.Fatalf("team snapshot = %+v err=%v", snap, err)
 	}
+	if err := svc.MarkTeamFeedRead(ctx, paired.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	snap, err = svc.TeamSnapshot(ctx, paired.ID)
+	if err != nil || !snap.State.Feed[0].Read || teamStub.snap.State.Feed[0].Read {
+		t.Fatal("read receipts should be private to this phone")
+	}
 	if err := svc.PauseTeam(ctx, paired.ID, true); err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,16 @@ func TestMobileServiceTeamSnapshotAndCache(t *testing.T) {
 	}
 	defer reopened.Close()
 	cached, ok := reopened.CachedTeamSnapshot(paired.ID)
-	if !ok || cached.State.Version != 3 || len(cached.State.Feed) != 1 || cached.State.Feed[0].Text != "测试已通过" {
+	if !ok || cached.State.Version != 3 || len(cached.State.Feed) != 1 || !cached.State.Feed[0].Read || cached.State.Feed[0].Text != "测试已通过" {
 		t.Fatalf("cached snapshot = %+v ok=%v", cached, ok)
+	}
+	// Updating the host changes the transport prefix, not which events the
+	// phone has read. New event IDs must still appear as unread.
+	teamStub.snap.State.Engine = domainteam.HubEngine
+	teamStub.snap.State.Feed[0].ID = "hub/f1"
+	teamStub.snap.State.Feed = append(teamStub.snap.State.Feed, domainteam.FeedItem{ID: "hub/f2", Kind: "brain"})
+	updated, err := reopened.TeamSnapshot(ctx, paired.ID)
+	if err != nil || len(updated.State.Feed) != 2 || !updated.State.Feed[0].Read || updated.State.Feed[1].Read {
+		t.Fatalf("lost read status across host upgrade: %v %+v", err, updated.State.Feed)
 	}
 }

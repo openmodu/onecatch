@@ -1295,3 +1295,43 @@ func TestRecoverRunRestoresStartedSessionIdempotently(t *testing.T) {
 		t.Fatalf("RecoverRun sessions = %+v, want execute=agy-crashed-session", recovered.Sessions)
 	}
 }
+
+func TestArchivedTeamWorkflowCannotStartOrResume(t *testing.T) {
+	ctx := t.Context()
+	def := reviewLoop()
+	def.ID = "team_goal"
+	engine := &scriptedEngine{}
+	uc, store, task := setupUsecase(t, def, engine)
+	if _, err := uc.StartTask(ctx, task.ID); !errors.Is(err, errArchivedTeam) {
+		t.Fatalf("start: %v", err)
+	}
+	run, err := domainworkflows.NewRun(def, "old", uc.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.TaskID = task.ID
+	run, err = domainworkflows.Start(def, run, uc.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Repos.Workflows.SaveRun(ctx, run, def); err != nil {
+		t.Fatal(err)
+	}
+	before, err := store.Repos.Workflows.GetRun(ctx, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := uc.ExecuteRun(ctx, run.ID); !errors.Is(err, errArchivedTeam) {
+		t.Fatalf("execute: %v", err)
+	}
+	if _, err := uc.RecoverRun(ctx, run.ID); err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	if _, err := uc.ResumeRun(ctx, run.ID, "continue"); !errors.Is(err, errArchivedTeam) {
+		t.Fatalf("resume: %v", err)
+	}
+	after, err := store.Repos.Workflows.GetRun(ctx, run.ID)
+	if err != nil || !reflect.DeepEqual(before, after) || len(engine.calls) != 0 {
+		t.Fatalf("archive changed: %v, calls %d", err, len(engine.calls))
+	}
+}

@@ -61,8 +61,6 @@ type runMenuState struct {
 }
 
 type queuedEditState struct {
-	teamTaskID   string
-	original     string
 	open         bool
 	id           string
 	draft        string
@@ -107,7 +105,6 @@ type client struct {
 	busy, confirmStop       bool
 	queuedMenuID            string
 	confirmRecallID         string
-	confirmRecallTaskID     string
 	confirmRecallText       string
 	stale, dark             bool
 	composeSandbox          string
@@ -254,7 +251,7 @@ func (m *mobileRoot) dismissTopmostOverlay() bool {
 	}
 	if a.confirmRecallID != "" {
 		a.confirmRecallID = ""
-		a.confirmRecallText, a.confirmRecallTaskID = "", ""
+		a.confirmRecallText = ""
 		return true
 	}
 	if a.queuedEdit.open {
@@ -463,7 +460,7 @@ func (a *client) navigate(p screen) {
 	a.confirmStop = false
 	a.queuedMenuID = ""
 	a.confirmRecallID = ""
-	a.confirmRecallText, a.confirmRecallTaskID = "", ""
+	a.confirmRecallText = ""
 	a.stale = false
 	a.draft = ""
 	a.pendingImages = nil
@@ -1658,12 +1655,7 @@ func (a *client) closeQueuedMenu() {
 func (a *client) openQueuedEdit(id, text string) {
 	a.queuedMenuID = ""
 	delete(a.taps, "queued-save")
-	if a.queuedTeamTask() != "" {
-		a.team.session.actionErr = ""
-	}
 	a.queuedEdit = queuedEditState{
-		teamTaskID:   a.queuedTeamTask(),
-		original:     text,
 		open:         true,
 		id:           id,
 		draft:        text,
@@ -1682,10 +1674,6 @@ func (a *client) saveQueuedEdit() {
 	text := strings.TrimSpace(a.queuedEdit.draft)
 	if text == "" {
 		a.problem = "待发送消息内容不能为空"
-		return
-	}
-	if edit := a.queuedEdit; edit.teamTaskID != "" {
-		a.changeTeamPending(edit.teamTaskID, edit.id, edit.original, text, false)
 		return
 	}
 	run := a.run
@@ -1725,10 +1713,6 @@ func (a *client) removeQueuedEdit() {
 	if a.queuedBusy() || !a.queuedEdit.open {
 		return
 	}
-	if edit := a.queuedEdit; edit.teamTaskID != "" {
-		a.confirmRecallID, a.confirmRecallText, a.confirmRecallTaskID = edit.id, edit.original, edit.teamTaskID
-		return
-	}
 	a.recallQueuedByID(a.queuedEdit.id)
 }
 
@@ -1737,12 +1721,7 @@ func (a *client) recallQueuedByID(instructionID string) {
 		return
 	}
 	a.queuedMenuID = ""
-	taskID, original := a.confirmRecallTaskID, a.confirmRecallText
-	a.confirmRecallID, a.confirmRecallText, a.confirmRecallTaskID = "", "", ""
-	if taskID != "" {
-		a.changeTeamPending(taskID, instructionID, original, "", true)
-		return
-	}
+	a.confirmRecallID, a.confirmRecallText = "", ""
 	if a.service == nil {
 		a.closeQueuedEdit()
 		return

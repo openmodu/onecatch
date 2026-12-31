@@ -48,15 +48,9 @@ func ParseOutcomeMessage(text string) (OutcomeMessage, error) {
 	outcome.Verdict = strings.TrimSpace(outcome.Verdict)
 	outcome.Target = strings.TrimSpace(outcome.Target)
 	switch outcome.Verdict {
-	case VerdictPass, VerdictRework, VerdictAskHuman, VerdictWait, VerdictDelegate:
+	case VerdictPass, VerdictRework, VerdictAskHuman, VerdictWait:
 	default:
-		return OutcomeMessage{}, fmt.Errorf("%w: verdict must be pass, rework, ask_human, wait or delegate", ErrProtocol)
-	}
-	if outcome.Team != nil && (len(outcome.Team.FollowUps) > 8 || len(outcome.Team.Lessons) > 8 || len(outcome.Team.Options) > 6) {
-		return OutcomeMessage{}, fmt.Errorf("%w: team report exceeds limits", ErrProtocol)
-	}
-	if outcome.Verdict == VerdictDelegate && (outcome.Team == nil || len(outcome.Team.FollowUps) == 0) {
-		return OutcomeMessage{}, fmt.Errorf("%w: delegate requires followups", ErrProtocol)
+		return OutcomeMessage{}, fmt.Errorf("%w: verdict must be pass, rework, ask_human or wait", ErrProtocol)
 	}
 	if outcome.Verdict == VerdictWait {
 		if err := ValidateWait(outcome.Wait); err != nil {

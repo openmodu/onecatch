@@ -371,13 +371,21 @@ go vet ./internal/repo/workflows ./internal/usecase/workflows ./internal/service
 
 验证覆盖 `TestCodexTurnAttachments`、`TestCodexNativeImageTurn`、`TestCodexImageNotifications`、`TestCodexInlineImages`，以及 `TestConversationMarkdownImageClickPreviewsLoadedPixels` 的 codex-file 分支。协议样例与离屏预览测试不代表已在安装客户端调用真实模型验证。
 
+## 团队任务详情与只读归档（2026-12-31）
+
+当前 `T-` 任务通过 `/api/tasks/get` 读取请求、执行摘要和事件。该接口只返回最近五轮摘要和有限的事件窗口。`threadRecordsSince` 使用事件时间和同毫秒内的顺序增量返回，避免窗口向前滑动后按数组长度漏读消息。后台刷新仍经 `pollTeamConversation` 和 `core.UpdateIf`，没有内容变化时保留已有文档。`ts_` 会话只从归档读记录，保留原有字节偏移方式，隐藏所有待发送操作。
+
+`TestHubThreadRollingWindow` 覆盖窗口滑动和同毫秒事件，`TestTeamConversationHubFollowUp` 覆盖发送线程消息时已有读取请求仍在返回的情形。旧版排队、工作流和 DSH 描述仅用于追溯历史。这些是服务和离屏界面回归，不代表真实客户端的拖选、滚动或性能已经验证。
+
 ## 自主团队完整对话与工作台会话
 
 截图显示排队任务打开“完整对话”时出现“任务列表尚未更新”。旧入口在工作台的 `a.tasks` 中查找任务，命中后调用 `openTask`，会替换工作台当前会话。截图无法确定当时任务未进入缓存的具体原因。
 
-新任务的完整对话按团队会话 ID 增量读取 `team/sessions` 下的事件日志。团队使用独立的消息列表、选区、滚动位置和跟进输入框。排队时先显示状态，执行后按文件偏移量接收完整事件。后台读取通过 `core.UpdateIf` 应用，关闭页面后丢弃过期回调。旧任务仅从归档入口读取。参见[自主团队模式](team-mode.md)。
+当前团队对话有独立的消息列表、选区、滚动位置和跟进输入框。打开 `T-` 任务时读取团队服务返回的记录。`internal/service/teamlog` 只保存对话数据类型和归档读取逻辑。打开旧的 `ts_` 会话时按文件偏移读取，状态固定为归档。后台读取通过 `core.UpdateIf` 应用，关闭页面后丢弃过期回调。参见[自主团队模式](team-mode.md)。
 
-离屏回归 `TestTeamFullConversationWithoutWorkbenchCache` 在临时项目中用测试引擎模拟先打开团队任务、随后派发并读取事件，检查返回原页后工作台草稿、工作流与消息记录保持不变。`TestWorkbenchTasksExcludeTeamAndHistoricalRepairs` 覆盖旧团队任务和诊修记录。尚未在安装客户端验证真实排队、切换和选区复制。
+桌面离屏回归 `TestTeamFullConversationWithoutWorkbenchCache` 读取临时目录里的旧会话，检查返回后工作台草稿、工作流和消息记录保持不变。`TestReadProjectArchive` 检查项目索引、会话身份、偏移量和损坏的日志。`TestWorkbenchTasksExcludeTeamAndHistoricalRepairs` 覆盖旧团队任务和诊修记录。
+
+旧版队列和工具审批已移除。桌面和手机通过团队服务卡片答复审批，历史工具请求只供查看。`TestArchivedTeamToolPromptIsReadOnly` 和 `TestTeamOldToolApprovalIsReadOnly` 覆盖这一点。工作台继续支持待发送消息编辑。`TestAllMobileInputsLongPressAndCaretScrub` 和 `TestWorkbenchQueuedEditorKeyboardResize` 检查手机和平板的触控编辑及键盘缩放。这些检查没有覆盖安装客户端。
 
 ## 重启后的待发送队列（2026-12-28）
 
@@ -453,7 +461,7 @@ go vet ./internal/repo/workflows ./internal/usecase/workflows ./internal/service
 
 `TestCodexToolActivityExpires` 用模拟时钟验证到期、重复刷新和长命令。按事件时间每秒分组离线回放上述记录，含调用的 118 批中，91 批显示执行中的工具，27 批显示短调用完成或失败。全仓测试、移动端相关竞态测试和 Pixel 8 上两轮独立 Android 测试通过。图标变化由离屏截图验证，尚未在已安装的客户端上观察真实 Codex 任务。
 
-## 自主团队追加消息的待发送队列（2026-12-30）
+## 旧版记录 · 自主团队追加消息的待发送队列（2026-12-30）
 
 执行期间，`teamrun.Queue` 会把追加消息写入会话的 `Pending`，直到开始下一轮才在事件日志中写入用户消息。因此即使日志偏移量和任务状态都没变，`pollTeamConversation` 也要比较等待中的消息。运行时第一项是当前轮，已排队但尚未执行时第一项仍在等待。桌面和手机通过 `Session.WaitingTurns` 使用同一规则。
 
@@ -493,7 +501,7 @@ Keel v0.6.22 默认的 Markdown 一级和二级标题分别为 24sp、20sp，正
 
 `TestTeamCancelButtons` 用配对测试服务验证两个入口、旧版电脑端提示和会话状态变化。`TestTeamCancelControlForActiveConversation` 检查桌面对话按钮。`TestCodexTeamCancelConformance` 使用本机 Codex CLI、隔离配置和本地模拟模型，核实取消后模型请求断开且原线程 ID 保留。全仓测试、相关竞态测试和 Pixel 8 上的独立 Android 测试通过，覆盖长按选区、滑动光标和键盘缩放。Pixel 8 已安装并核对安装包。电脑端只替换了程序文件，保留了原进程，未用已安装的两端取消真实任务。
 
-## 自主团队完整对话中待发送消息没有操作菜单（2026-12-30）
+## 旧版记录 · 自主团队完整对话中待发送消息没有操作菜单（2026-12-30）
 
 手机的 `teamSessionToRunView` 只传文字、附件和时间。气泡收到空的 `queueID`，点击后不会打开菜单。修复前在 `TestTeamFeishuReadUnreadReceipts` 中点击未读气泡，找不到「编辑待发送消息」。电脑端的完整对话也只渲染已经写入日志的消息，缺少单条队列操作。
 
@@ -511,7 +519,7 @@ ACP 客户端按调用方上下文判断中断。正常结束时也会关闭问�
 
 `TestAgyInterruptedBeforePromptKeepsInbox`、`TestAgyInterruptionKeepsRealErrors` 和 `TestLegacyAgyInterruption` 覆盖投递前中断、真实错误和旧记录。用上述两轮日志的副本离线回放，桌面详情、完整历史和移动端对话均保留一条中断结果，移动端工具组失败数为零。全仓测试、三轮相关竞态测试、静态检查和 macOS 编译通过。尚未用已安装的 iPad 和电脑客户端联调真实 AGY。
 
-## 自主团队对话内工具审批无效（2026-12-31）
+## 旧版记录 · 自主团队对话内工具审批无效（2026-12-31）
 
 用户反馈对话内点击授权无效，需切到待审批页操作。手机团队对话复用工作台消息卡片，原按钮调用 `control`，取的是工作台的 `a.run.ID`，待审批页则使用团队会话和请求 ID。现在团队消息绑定所属会话，在当前轮次通过 `RespondTeamPermission` 回答，成功后重新读取会话。电脑独立团队对话没有工作台的 `detail.Active`，从会话状态和轮次确定可操作的卡片。
 

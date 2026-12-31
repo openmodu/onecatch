@@ -12,7 +12,7 @@ import (
 	uiassets "github.com/openmodu/onecatch/internal/app/keel/assets"
 	domainteam "github.com/openmodu/onecatch/internal/domain/team"
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
-	"github.com/openmodu/onecatch/internal/service/teamrun"
+	"github.com/openmodu/onecatch/internal/service/teamlog"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
 
@@ -29,11 +29,11 @@ func (a *app) workflowMessageOutcome(e *entry) (domainworkflows.OutcomeMessage, 
 	return out, err == nil
 }
 
-func (a *app) teamMessageOutcome(e *entry) (teamrun.ParsedOutcome, bool) {
-	if e.user || e.kind != agentrun.KindMessage || e.streaming || !teamrun.IsSession(a.taskID) {
-		return teamrun.ParsedOutcome{}, false
+func (a *app) teamMessageOutcome(e *entry) (teamlog.ParsedOutcome, bool) {
+	if e.user || e.kind != agentrun.KindMessage || e.streaming || !teamlog.IsSession(a.taskID) {
+		return teamlog.ParsedOutcome{}, false
 	}
-	return teamrun.ParseOutcome(e.text)
+	return teamlog.ParseOutcome(e.text)
 }
 
 func teamOutcomeStyle(verdict string) (string, string, color.NRGBA) {
@@ -53,7 +53,7 @@ func teamOutcomeStyle(verdict string) (string, string, color.NRGBA) {
 	}
 }
 
-func teamOutcomeText(out teamrun.ParsedOutcome) string {
+func teamOutcomeText(out teamlog.ParsedOutcome) string {
 	var parts []string
 	if summary := strings.TrimSpace(out.Summary); summary != "" {
 		parts = append(parts, summary)
@@ -64,7 +64,7 @@ func teamOutcomeText(out teamrun.ParsedOutcome) string {
 	return strings.Join(parts, "\n\n")
 }
 
-func (a *app) teamOutcomeCard(cx *el.Context, e *entry, out teamrun.ParsedOutcome) el.Element {
+func (a *app) teamOutcomeCard(cx *el.Context, e *entry, out teamlog.ParsedOutcome) el.Element {
 	bodySize := chatFontSize(a.ui.Preferences.ChatFontSize)
 	label, icon, tone := teamOutcomeStyle(out.Verdict)
 	header := el.Div().Row().Wrap().Items(el.Center).Gap(8).Child(

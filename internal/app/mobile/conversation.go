@@ -57,7 +57,6 @@ type messageStreamTrack struct {
 
 type message struct {
 	key, label, body, permission string
-	teamRunID                    string
 	kind                         agentrun.EventKind
 	streamID                     string
 	at                           time.Time
@@ -1987,7 +1986,6 @@ func (a *client) messageRowFrom(cx *el.Context, msgs []message, i int) el.Elemen
 					if !a.queuedBusy() {
 						a.confirmRecallID = queueID
 						a.confirmRecallText = m.body
-						a.confirmRecallTaskID = a.queuedTeamTask()
 					}
 				},
 			})
@@ -2055,17 +2053,8 @@ func (a *client) messageRowFrom(cx *el.Context, msgs []message, i int) el.Elemen
 		if m.permNote != "" {
 			approval.Child(note(m.permNote))
 		}
-		runID, permID := m.teamRunID, m.permission
-		canRespond := !a.stale && !a.busy
-		if runID != "" {
-			canRespond = !a.team.busy && a.team.session.taskID == runID
-		}
-		if permID != "" && canRespond {
+		if permID := m.permission; permID != "" && !a.stale && !a.busy {
 			respond := func(decision string) {
-				if runID != "" {
-					a.respondTeamPerm(runID, permID, decision)
-					return
-				}
 				a.control(permID, decision)
 			}
 			approval.Child(

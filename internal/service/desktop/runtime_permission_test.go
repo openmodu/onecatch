@@ -23,7 +23,7 @@ func TestRuntimeRegistryResolvesPendingPermission(t *testing.T) {
 	deadline := time.Now().Add(time.Second)
 	for {
 		registry.permissionMu.Lock()
-		pending := registry.pendingPermissions[request.ID] != nil
+		pending := registry.pendingPermissions[runtimeRequestKey("run-1", request.ID)] != nil
 		registry.permissionMu.Unlock()
 		if pending {
 			break
@@ -63,7 +63,7 @@ func TestRuntimeRegistryResolvesPendingUserInput(t *testing.T) {
 	waitUntil := time.Now().Add(time.Second)
 	for {
 		registry.userInputMu.Lock()
-		pending := registry.pendingUserInputs[request.ID] != nil
+		pending := registry.pendingUserInputs[runtimeRequestKey("run-1", request.ID)] != nil
 		registry.userInputMu.Unlock()
 		if pending {
 			break
@@ -131,5 +131,21 @@ func TestUserInputDeliveryAndClosure(t *testing.T) {
 			t.Fatal("pending request leaked")
 		}
 		cancel()
+	}
+}
+
+func TestRuntimeUserInputIDsScopedToRun(t *testing.T) {
+	r := &RuntimeRegistry{}
+	request := agentrun.UserInputRequest{ID: "same"}
+	first := r.registerUserInput(context.Background(), "run_1", "a", request)
+	second := r.registerUserInput(context.Background(), "run_2", "b", request)
+	if second == first {
+		t.Fatal("same provider request overwrote another conversation")
+	}
+	if err := r.ResolveUserInput("run_2", "same", agentrun.UserInputResponse{Cancelled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if first.answered || !second.answered {
+		t.Fatal("answer crossed conversations")
 	}
 }
