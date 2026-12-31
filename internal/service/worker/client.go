@@ -38,10 +38,18 @@ type Client struct {
 
 const (
 	controlRequestTimeout   = 15 * time.Second
+	mediaUploadTimeout      = 90 * time.Second
 	workspaceRequestTimeout = 10 * time.Minute
 	streamShutdownGrace     = 2 * time.Minute
 	defaultRunTimeout       = 35 * time.Minute
 )
+
+func withMediaUploadTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, mediaUploadTimeout)
+}
 
 func NewClient() *Client { return &Client{http: &http.Client{}, pooled: map[string]*http.Client{}} }
 

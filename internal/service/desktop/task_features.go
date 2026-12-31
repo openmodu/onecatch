@@ -18,14 +18,23 @@ import (
 	domainworkflows "github.com/openmodu/onecatch/internal/domain/workflows"
 
 	"github.com/openmodu/onecatch/internal/platform/processexec"
+	"github.com/openmodu/onecatch/internal/service/worker"
 	workflowuc "github.com/openmodu/onecatch/internal/usecase/workflows"
 )
 
 const (
-	maxAttachmentCount = 8
-	maxAttachmentSize  = 20 << 20
-	maxAttachmentTotal = 50 << 20
+	maxAttachmentCount     = 8
+	maxAttachmentSize      = 20 << 20
+	maxVideoAttachmentSize = worker.MaxSharedVideoBytes
+	maxAttachmentTotal     = 100 << 20
 )
+
+func attachmentSizeLimit(path string) int64 {
+	if worker.IsVideoExt(path) {
+		return maxVideoAttachmentSize
+	}
+	return maxAttachmentSize
+}
 
 type PastedImageInput struct {
 	Name       string `json:"name"`
@@ -482,14 +491,15 @@ func (a *Service) persistAttachments(ctx context.Context, task domaintasks.Task,
 		if err != nil || !info.Mode().IsRegular() {
 			return nil, coded("attachment_invalid", "attachment must be a readable file")
 		}
-		if info.Size() > maxAttachmentSize || total+info.Size() > maxAttachmentTotal {
+		limit := attachmentSizeLimit(abs)
+		if info.Size() > limit || total+info.Size() > maxAttachmentTotal {
 			return nil, coded("attachment_limit", "attachment size limit exceeded")
 		}
 		total += info.Size()
 		id := randomID("attachment")
 		name := safeAttachmentName(filepath.Base(abs))
 		destination := filepath.Join(root, id+"-"+name)
-		if err := copyFileAtomic(abs, destination); err != nil {
+		if err := copyFileAtomic(abs, destination, limit); err != nil {
 			return nil, err
 		}
 		items = append(items, domaintasks.Attachment{ID: id, Name: filepath.Base(abs), OriginalPath: abs, StoredPath: destination, MIMEType: mime.TypeByExtension(strings.ToLower(filepath.Ext(abs))), Size: info.Size(), CreatedAt: time.Now().UTC()})
@@ -506,7 +516,7 @@ func safeAttachmentName(value string) string {
 	return value
 }
 
-func copyFileAtomic(source, destination string) error {
+func copyFileAtomic(source, destination string, limit int64) error {
 	input, err := os.Open(source)
 	if err != nil {
 		return err
@@ -517,7 +527,7 @@ func copyFileAtomic(source, destination string) error {
 	if err != nil {
 		return err
 	}
-	_, copyErr := io.Copy(output, io.LimitReader(input, maxAttachmentSize+1))
+	_, copyErr := io.Copy(output, io.LimitReader(input, limit+1))
 	closeErr := output.Close()
 	if copyErr != nil {
 		_ = os.Remove(temp)

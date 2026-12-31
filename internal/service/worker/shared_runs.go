@@ -262,7 +262,7 @@ func (s *Server) sharedRunsHandler(w http.ResponseWriter, r *http.Request) {
 		value, err = s.sharedRuns.SteerQueued(r.Context(), id, r.PathValue("instructionID"))
 	case r.Method == http.MethodPost && (strings.HasSuffix(r.URL.Path, "/queue") || strings.HasSuffix(r.URL.Path, "/steer")):
 		var input QueuedPrompt
-		if err = json.NewDecoder(io.LimitReader(r.Body, 32<<20)).Decode(&input); err == nil {
+		if err = json.NewDecoder(io.LimitReader(r.Body, MaxMediaUploadBodyBytes)).Decode(&input); err == nil {
 			if strings.HasSuffix(r.URL.Path, "/steer") {
 				value, err = s.sharedRuns.Steer(r.Context(), id, input.Prompt, input.Images)
 			} else if len(input.Images) > 0 {
@@ -308,7 +308,7 @@ func (s *Server) sharedRunsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	default:
 		var input SharedRunInput
-		decoder := json.NewDecoder(io.LimitReader(r.Body, 32<<20))
+		decoder := json.NewDecoder(io.LimitReader(r.Body, MaxMediaUploadBodyBytes))
 		decoder.DisallowUnknownFields()
 		if err = decoder.Decode(&input); err == nil {
 			value, err = s.sharedRuns.Start(r.Context(), input)
@@ -347,6 +347,11 @@ func (c *Client) GetSharedRun(ctx context.Context, config Config, id string, win
 	return run, err
 }
 func (c *Client) StartSharedRun(ctx context.Context, config Config, input SharedRunInput) (SharedRun, error) {
+	if len(input.Images) > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = withMediaUploadTimeout(ctx)
+		defer cancel()
+	}
 	var run SharedRun
 	err := c.do(ctx, config, http.MethodPost, "/v1/shared-runs", input, &run)
 	return run, err
@@ -395,6 +400,11 @@ func (c *Client) RemoveSharedConversation(ctx context.Context, config Config, id
 // QueueSharedFollowUp holds a message for the turn that is still running, and
 // RemoveSharedQueued takes one back out. Both answer with the whole queue.
 func (c *Client) QueueSharedFollowUp(ctx context.Context, config Config, id, prompt string, images ...UploadedImage) ([]QueuedInstruction, error) {
+	if len(images) > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = withMediaUploadTimeout(ctx)
+		defer cancel()
+	}
 	queued := []QueuedInstruction{}
 	err := c.do(ctx, config, http.MethodPost, "/v1/shared-runs/"+url.PathEscape(id)+"/queue", QueuedPrompt{Prompt: prompt, Images: images}, &queued)
 	return queued, err
@@ -407,6 +417,11 @@ func (c *Client) EditSharedQueued(ctx context.Context, config Config, id, instru
 }
 
 func (c *Client) SteerSharedRun(ctx context.Context, config Config, id, prompt string, images []UploadedImage) ([]QueuedInstruction, error) {
+	if len(images) > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = withMediaUploadTimeout(ctx)
+		defer cancel()
+	}
 	queued := []QueuedInstruction{}
 	err := c.do(ctx, config, http.MethodPost, "/v1/shared-runs/"+url.PathEscape(id)+"/steer", QueuedPrompt{Prompt: prompt, Images: images}, &queued)
 	return queued, err

@@ -17,6 +17,7 @@ import (
 	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/theme"
 	uiassets "github.com/openmodu/onecatch/internal/app/keel/assets"
+	"github.com/openmodu/onecatch/internal/service/worker"
 )
 
 type conversationAttachment struct {
@@ -47,6 +48,13 @@ func (item conversationAttachment) isImage() bool {
 		return true
 	}
 	return false
+}
+
+func (item conversationAttachment) isVideo() bool {
+	if strings.HasPrefix(item.MIMEType, "video/") {
+		return true
+	}
+	return worker.IsVideoExt(item.Path)
 }
 
 func (a *app) conversationAttachments(cx *el.Context, items []conversationAttachment, id string, compact bool) el.Element {
@@ -92,6 +100,11 @@ func (a *app) conversationAttachments(cx *el.Context, items []conversationAttach
 			}
 			card.Child(preview.render(cx))
 			row.Child(card)
+		} else if item.isVideo() {
+			row.Child(el.Div().Row().Items(el.Center).Gap(6).Px(9).Py(5).Rounded(8).Bg(theme.SubtleHover).MaxW(el.Dp(260)).Child(
+				uiassets.Lucide(cx, "play", 13, theme.PrimaryText),
+				el.Text(name).TextSize(11).TextColor(theme.Text).MaxLines(1).MaxW(el.Dp(210)),
+			))
 		} else {
 			row.Child(el.Div().Row().Items(el.Center).Gap(5).Px(8).Py(5).Rounded(8).Bg(theme.SubtleHover).MaxW(el.Dp(240)).Child(
 				uiassets.Lucide(cx, "paperclip", 14, theme.Muted), el.Text(name).TextSize(11).TextColor(theme.Muted).MaxLines(1).MaxW(el.Dp(200)),

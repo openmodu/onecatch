@@ -3,7 +3,6 @@ package desktop
 import (
 	"context"
 	"crypto/rand"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -134,23 +133,25 @@ func (h *hostedTeam) SubmitJobMessage(ctx context.Context, taskID, text string, 
 			return err
 		}
 		for _, img := range images {
-			if len(img.Data) == 0 || len(img.Data) > worker.MaxSharedImageBytes {
-				return coded("image_invalid", "上传的图片为空或超过大小限制")
+			if len(img.Data) == 0 {
+				return coded("image_invalid", "上传的附件为空")
 			}
-			detected := http.DetectContentType(img.Data)
-			if !worker.IsPreviewImage(detected) {
-				return coded("image_invalid", "仅支持 PNG、JPEG、WEBP 或 GIF 图片")
+			detected := worker.DetectMediaMIME(img.Data, img.Name)
+			if !worker.IsSupportedUploadMedia(detected) {
+				return coded("image_invalid", "仅支持 PNG、JPEG、WEBP、GIF 图片或 MP4、MOV、WEBM、MKV 视频")
 			}
-			ext := ".png"
-			switch detected {
-			case "image/jpeg":
-				ext = ".jpg"
-			case "image/webp":
-				ext = ".webp"
-			case "image/gif":
-				ext = ".gif"
+			if len(img.Data) > worker.MaxMediaBytesForMIME(detected) {
+				if worker.IsVideoMIME(detected) {
+					return coded("image_invalid", "上传的视频超过 50MB 限制")
+				}
+				return coded("image_invalid", "上传的图片超过 20MB 限制")
 			}
-			dst := filepath.Join(dir, "img_"+rand.Text()+ext)
+			ext := worker.MediaExtension(detected)
+			prefix := "img_"
+			if worker.IsVideoMIME(detected) {
+				prefix = "vid_"
+			}
+			dst := filepath.Join(dir, prefix+rand.Text()+ext)
 			if err := os.WriteFile(dst, img.Data, 0o600); err != nil {
 				return err
 			}

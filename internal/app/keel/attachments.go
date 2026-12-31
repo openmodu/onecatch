@@ -23,6 +23,7 @@ import (
 	"github.com/dyike/keel/ui/window"
 	uiassets "github.com/openmodu/onecatch/internal/app/keel/assets"
 	desktopservice "github.com/openmodu/onecatch/internal/service/desktop"
+	"github.com/openmodu/onecatch/internal/service/worker"
 	_ "golang.org/x/image/bmp"
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/tiff"
@@ -31,7 +32,8 @@ import (
 
 const attachmentCount = 8
 const attachmentSize = 20 << 20
-const attachmentTotal = 50 << 20
+const attachmentVideoSize = worker.MaxSharedVideoBytes
+const attachmentTotal = 100 << 20
 const attachmentPixels = 16 << 20
 
 type selectedAttachment struct {
@@ -78,12 +80,18 @@ func validateAttachmentFiles(paths []string, existing []selectedAttachment) ([]s
 		if len(result) >= attachmentCount {
 			return nil, fmt.Errorf("最多添加 %d 个附件", attachmentCount)
 		}
-		if info.Size() > attachmentSize {
-			return nil, fmt.Errorf("附件不能超过 20 MiB：%s", filepath.Base(path))
+		limit := int64(attachmentSize)
+		limitLabel := "20 MiB"
+		if worker.IsVideoExt(path) {
+			limit = int64(attachmentVideoSize)
+			limitLabel = "50 MiB"
+		}
+		if info.Size() > limit {
+			return nil, fmt.Errorf("附件不能超过 %s：%s", limitLabel, filepath.Base(path))
 		}
 		total += info.Size()
 		if total > attachmentTotal {
-			return nil, fmt.Errorf("附件总大小不能超过 50 MiB")
+			return nil, fmt.Errorf("附件总大小不能超过 100 MiB")
 		}
 		result = append(result, selectedAttachment{Path: path, Name: filepath.Base(path), Size: info.Size(), Image: attachmentThumbnail(path)})
 		seen[path] = true
@@ -367,6 +375,12 @@ func (a *app) attachmentStrip(cx *el.Context) el.Element {
 				a.attachments.Images[item.Path] = view
 			}
 			row.Child(el.Div().W(el.Dp(72)).H(el.Dp(72)).Rounded(10).Bg(theme.Subtle).Child(view.Render(cx), el.Div().Absolute().Right(4).Top(4).Child(removeControl)))
+		} else if worker.IsVideoExt(item.Path) {
+			row.Child(el.Div().Row().Items(el.Center).Gap(5).Bg(theme.SubtleHover).Rounded(8).Pl(8).Pr(6).Py(4).MaxW(el.Dp(240)).Child(
+				uiassets.Lucide(cx, "play", 12, theme.PrimaryText),
+				el.Text(item.Name).TextSize(11).TextColor(theme.Text).MaxLines(1).MaxW(el.Dp(180)),
+				removeControl,
+			))
 		} else {
 			row.Child(el.Div().Row().Items(el.Center).Gap(5).Bg(theme.SubtleHover).Rounded(8).Pl(9).Pr(6).Py(4).MaxW(el.Dp(240)).Child(el.Text(item.Name).TextSize(11).TextColor(theme.Muted).MaxLines(1).MaxW(el.Dp(195)), removeControl))
 		}

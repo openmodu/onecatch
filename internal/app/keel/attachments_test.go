@@ -42,6 +42,29 @@ func TestAttachmentSelectionDeduplicatesAndEnforcesBounds(t *testing.T) {
 	if _, err = validateAttachmentFiles([]string{path}, existing); err == nil {
 		t.Fatal("too many attachments accepted")
 	}
+
+	// Video files allow up to 50 MiB (above the 20 MiB regular-file cap).
+	video := filepath.Join(t.TempDir(), "screen.mp4")
+	vf, err := os.Create(video)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vf.Truncate(attachmentSize + 1024)
+	vf.Close()
+	gotVideo, err := validateAttachmentFiles([]string{video}, nil)
+	if err != nil || len(gotVideo) != 1 || gotVideo[0].Name != "screen.mp4" {
+		t.Fatalf("20MiB+ video rejected: %+v, %v", gotVideo, err)
+	}
+	hugeVideo := filepath.Join(t.TempDir(), "huge.mov")
+	hf, err := os.Create(hugeVideo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hf.Truncate(attachmentVideoSize + 1)
+	hf.Close()
+	if _, err = validateAttachmentFiles([]string{hugeVideo}, nil); err == nil {
+		t.Fatal("oversized video (>50 MiB) accepted")
+	}
 }
 func TestPastedImagePersistsIntoTaskAndCleanupKeepsUserFile(t *testing.T) {
 	ctx := context.Background()

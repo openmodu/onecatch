@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -139,7 +140,21 @@ func (s Session) request(extra []string) (agentrun.Request, error) {
 	} else if s.Sandbox != "read-only" {
 		prompt += "\n如果本轮实际修改了项目代码，请在 team 中返回 changed:true，以便独立审查。"
 	}
-	req := agentrun.Request{RunID: s.ID, StepRunID: fmt.Sprintf("%s-%d", s.ID, s.Attempt), TeamProfile: true, Runtime: agentrun.Runtime(s.Harness), Model: s.Model, Workspace: s.Path, Sandbox: agentrun.Sandbox(s.Sandbox), ThreadTitle: s.Title, Prompt: prompt, LocalImages: turn.Attachments, ResumeSessionID: s.AgentSession}
+	var localImages, extraFiles []string
+	for _, path := range turn.Attachments {
+		switch strings.ToLower(filepath.Ext(strings.TrimSpace(path))) {
+		case ".png", ".jpg", ".jpeg", ".gif", ".webp":
+			localImages = append(localImages, path)
+		default:
+			if strings.TrimSpace(path) != "" {
+				extraFiles = append(extraFiles, path)
+			}
+		}
+	}
+	if len(extraFiles) > 0 {
+		prompt += "\nAttachments:\n- " + strings.Join(extraFiles, "\n- ")
+	}
+	req := agentrun.Request{RunID: s.ID, StepRunID: fmt.Sprintf("%s-%d", s.ID, s.Attempt), TeamProfile: true, Runtime: agentrun.Runtime(s.Harness), Model: s.Model, Workspace: s.Path, Sandbox: agentrun.Sandbox(s.Sandbox), ThreadTitle: s.Title, Prompt: prompt, LocalImages: localImages, ResumeSessionID: s.AgentSession}
 	if policy.ReadOnly {
 		req.Sandbox = agentrun.SandboxReadOnly
 	}

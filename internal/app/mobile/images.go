@@ -10,7 +10,6 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
-	"net/http"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -39,6 +38,8 @@ type pendingImage struct {
 	MIMEType string
 	Data     []byte
 	Thumb    *kit.ImageView
+	IsVideo  bool
+	Size     int64
 }
 
 // remoteImageState tracks an on-demand lazy-loaded conversation image.
@@ -404,14 +405,33 @@ func downscaleImage(src image.Image, maxSide int) image.Image {
 
 func preparePendingImage(p pickedImage) (pendingImage, error) {
 	if len(p.Data) == 0 {
-		return pendingImage{}, errors.New("图片内容为空")
+		return pendingImage{}, errors.New("附件内容为空")
 	}
-	if len(p.Data) > worker.MaxSharedImageBytes {
-		return pendingImage{}, errors.New("图片超过 10MB 限制")
+	mime := worker.DetectMediaMIME(p.Data, p.Name)
+	if !worker.IsSupportedUploadMedia(mime) {
+		return pendingImage{}, errors.New("仅支持 PNG、JPEG、WEBP、GIF 图片或 MP4、MOV、WEBM、MKV 视频")
 	}
-	mime := http.DetectContentType(p.Data)
-	if !worker.IsPreviewImage(mime) {
-		return pendingImage{}, errors.New("仅支持 PNG、JPEG、WEBP 或 GIF 图片")
+	maxBytes := worker.MaxMediaBytesForMIME(mime)
+	if len(p.Data) > maxBytes {
+		if worker.IsVideoMIME(mime) {
+			return pendingImage{}, errors.New("视频超过 50MB 限制")
+		}
+		return pendingImage{}, errors.New("图片超过 20MB 限制")
+	}
+	if worker.IsVideoMIME(mime) {
+		name := strings.TrimSpace(p.Name)
+		if name == "" {
+			name = "video" + worker.MediaExtension(mime)
+		} else if filepath.Ext(name) == "" {
+			name += worker.MediaExtension(mime)
+		}
+		return pendingImage{
+			Name:     name,
+			MIMEType: mime,
+			Data:     p.Data,
+			IsVideo:  true,
+			Size:     int64(len(p.Data)),
+		}, nil
 	}
 	img, err := core.DecodeImageBytes(p.Data)
 	if err != nil {
@@ -428,7 +448,42 @@ func preparePendingImage(p pickedImage) (pendingImage, error) {
 		MIMEType: mime,
 		Data:     p.Data,
 		Thumb:    view,
+		Size:     int64(len(p.Data)),
 	}, nil
+}
+
+func defaultPendingAttachmentPrompt(items []pendingImage) string {
+	hasImage, hasVideo := false, false
+	for _, item := range items {
+		if item.IsVideo || worker.IsVideoMIME(item.MIMEType) || worker.IsVideoExt(item.Name) {
+			hasVideo = true
+		} else {
+			hasImage = true
+		}
+	}
+	switch {
+	case hasVideo && hasImage:
+		return "请查看附件"
+	case hasVideo:
+		return "请查看附件视频"
+	default:
+		return "请查看附件图片"
+	}
+}
+
+func formatCompactMediaSize(size int64) string {
+	if size <= 0 {
+		return "视频"
+	}
+	const mb = 1 << 20
+	const kb = 1 << 10
+	if size >= mb {
+		return fmt.Sprintf("%.1fM", float64(size)/float64(mb))
+	}
+	if size >= kb {
+		return fmt.Sprintf("%dK", max(1, size/kb))
+	}
+	return fmt.Sprintf("%dB", size)
 }
 
 func (a *client) pendingUploadImages() []worker.UploadedImage {
@@ -452,7 +507,7 @@ func (a *client) pickImages() {
 	}
 	remaining := maxPendingImages - len(a.pendingImages)
 	if remaining <= 0 {
-		a.showToast("最多可添加 4 张图片")
+		a.showToast("最多可添加 4 个附件")
 		return
 	}
 	page := a.page
@@ -503,6 +558,40 @@ func (a *client) removePendingImage(idx int) {
 	a.pendingImages = append(a.pendingImages[:idx], a.pendingImages[idx+1:]...)
 }
 
+func (a *client) renderPendingMediaTile(cx *el.Context, item pendingImage, target float32, onRemove func()) el.Element {
+	rmLabel := "移除图片"
+	if item.IsVideo {
+		rmLabel = "移除视频"
+	}
+	rmBtn := el.Div().Absolute().Top(-5).Right(-5).Size(el.Dp(target)).Items(el.End).
+		Name(rmLabel).OnClick(onRemove).
+		Child(el.Div().Size(el.Dp(20)).Rounded(10).Center().Bg(ui.ink).Border(1.5, ui.surface).
+			Child(assets.Lucide(cx, "x", 11, ui.surface)))
+	if item.IsVideo || item.Thumb == nil {
+		badge := formatCompactMediaSize(item.Size)
+		tileBg := ui.accentSoft
+		iconBg := ui.accent
+		if ui.dark {
+			tileBg = ui.subtle
+		}
+		return el.Div().W(el.Dp(58)).H(el.Dp(58)).NoShrink().Rounded(10).
+			Bg(tileBg).Border(1, ui.accentBorder).Child(
+			el.Div().WFull().HFull().Center().Gap(3).Name("视频附件 "+item.Name).Child(
+				el.Div().Size(el.Dp(24)).Rounded(12).Bg(iconBg).Center().Child(
+					assets.Lucide(cx, "play", 11, ui.onAccent),
+				),
+				el.Text(badge).TextSize(10).Medium().TextColor(ui.accentInk).MaxLines(1),
+			),
+			rmBtn,
+		)
+	}
+	return el.Div().W(el.Dp(58)).H(el.Dp(58)).NoShrink().Rounded(10).
+		Bg(ui.subtle).Border(1, ui.seam).Child(
+		item.Thumb.Render(cx),
+		rmBtn,
+	)
+}
+
 func (a *client) renderPendingImagesStrip(cx *el.Context) el.Element {
 	if len(a.pendingImages) == 0 {
 		return nil
@@ -516,16 +605,7 @@ func (a *client) renderPendingImagesStrip(cx *el.Context) el.Element {
 	for i := range a.pendingImages {
 		idx := i
 		item := a.pendingImages[i]
-		rmBtn := el.Div().Absolute().Top(-5).Right(-5).Size(el.Dp(target)).Items(el.End).
-			Name("移除图片").OnClick(func() { a.removePendingImage(idx) }).
-			Child(el.Div().Size(el.Dp(20)).Rounded(10).Center().Bg(ui.ink).Border(1.5, ui.surface).
-				Child(assets.Lucide(cx, "x", 11, ui.surface)))
-		tile := el.Div().W(el.Dp(58)).H(el.Dp(58)).NoShrink().Rounded(10).
-			Bg(ui.subtle).Border(1, ui.seam).Child(
-			item.Thumb.Render(cx),
-			rmBtn,
-		)
-		strip.Child(tile)
+		strip.Child(a.renderPendingMediaTile(cx, item, target, func() { a.removePendingImage(idx) }))
 	}
 	return strip
 }
@@ -771,6 +851,67 @@ func (a *client) renderLazyImageCard(cx *el.Context, src, alt string, onBubble b
 	return cardEl
 }
 
+func attachmentDisplayName(path string) string {
+	name := strings.TrimSpace(filepath.Base(strings.TrimSpace(path)))
+	if strings.HasPrefix(name, "attachment_") {
+		if _, original, ok := strings.Cut(name, "-"); ok && original != "" {
+			name = original
+		}
+	}
+	if name == "" || name == "." || name == "/" {
+		return "附件"
+	}
+	return name
+}
+
+func isLikelyImageAttachmentPath(path string) bool {
+	p := strings.TrimSpace(path)
+	if strings.HasPrefix(p, "http://") || strings.HasPrefix(p, "https://") || strings.HasPrefix(p, "data:") {
+		return true
+	}
+	switch strings.ToLower(filepath.Ext(p)) {
+	case "", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff":
+		return true
+	}
+	return false
+}
+
+func (a *client) renderStaticAttachmentCard(cx *el.Context, path, iconName, subtitle, badge string, onBubble bool) el.Element {
+	label := attachmentDisplayName(path)
+	cardBg, cardBorder := ui.surface, ui.seam
+	iconBg, iconFg := ui.accentSoft, ui.accentInk
+	titleClr, subClr := ui.ink, ui.muted
+	pillBg, pillFg := ui.accentSoft, ui.accentInk
+	if onBubble {
+		cardBg = color.NRGBA{R: 255, G: 255, B: 255, A: 28}
+		cardBorder = color.NRGBA{R: 255, G: 255, B: 255, A: 54}
+		iconBg = color.NRGBA{R: 255, G: 255, B: 255, A: 40}
+		iconFg = ui.bubbleInk
+		titleClr = ui.bubbleInk
+		subClr = color.NRGBA{R: 255, G: 255, B: 255, A: 210}
+		pillBg = color.NRGBA{R: 255, G: 255, B: 255, A: 44}
+		pillFg = ui.bubbleInk
+	}
+	cardEl := row().Name(subtitle+" "+label).Gap(10).Px(11).Py(9).Rounded(12).
+		Bg(cardBg).Border(1, cardBorder).
+		Child(
+			el.Div().W(el.Dp(34)).H(el.Dp(34)).NoShrink().Rounded(9).Bg(iconBg).Center().Child(
+				assets.Lucide(cx, iconName, 16, iconFg),
+			),
+			el.Div().Grow().W(el.Dp(0)).Gap(2).Child(
+				el.Text(label).TextSize(subSize).Medium().TextColor(titleClr).MaxLines(1),
+				el.Text(subtitle).TextSize(microSize).TextColor(subClr).MaxLines(1),
+			),
+			el.Div().Px(8).Py(4).Rounded(9).Bg(pillBg).NoShrink().Child(
+				el.Text(badge).TextSize(microSize).Medium().TextColor(pillFg),
+			),
+		)
+	if !onBubble {
+		cardEl.WFull()
+	}
+	return cardEl
+}
+
 func (a *client) renderMessageAttachments(cx *el.Context, paths []string, onBubble bool) el.Element {
 	if len(paths) == 0 {
 		return nil
@@ -781,7 +922,18 @@ func (a *client) renderMessageAttachments(cx *el.Context, paths []string, onBubb
 		if p == "" {
 			continue
 		}
-		col.Child(a.renderLazyImageCard(cx, p, filepath.Base(p), onBubble))
+		switch {
+		case worker.IsVideoExt(p):
+			badge := strings.ToUpper(strings.TrimPrefix(filepath.Ext(p), "."))
+			if badge == "" {
+				badge = "视频"
+			}
+			col.Child(a.renderStaticAttachmentCard(cx, p, "play", "视频附件 · 已发送到电脑", badge, onBubble))
+		case !isLikelyImageAttachmentPath(p):
+			col.Child(a.renderStaticAttachmentCard(cx, p, "paperclip", "文件附件 · 已发送到电脑", "文件", onBubble))
+		default:
+			col.Child(a.renderLazyImageCard(cx, p, attachmentDisplayName(p), onBubble))
+		}
 	}
 	return col
 }

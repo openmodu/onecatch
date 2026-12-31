@@ -147,7 +147,7 @@ func (s *Server) sharedTeamHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/team/jobs/") && strings.HasSuffix(r.URL.Path, "/message"):
 		var input TeamJobMessageInput
-		if err = decodeTeamBodyLimit(r, &input, 32<<20); err == nil {
+		if err = decodeTeamBodyLimit(r, &input, MaxMediaUploadBodyBytes); err == nil {
 			err = s.sharedTeam.SubmitJobMessage(r.Context(), r.PathValue("taskID"), input.Text, input.Images)
 		}
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/team/jobs/") && strings.HasSuffix(r.URL.Path, "/sandbox"):
@@ -281,6 +281,11 @@ func (c *Client) SubmitTeamJobAction(ctx context.Context, config Config, jobID s
 }
 
 func (c *Client) SubmitTeamJobMessage(ctx context.Context, config Config, taskID, text string, images ...UploadedImage) error {
+	if len(images) > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = withMediaUploadTimeout(ctx)
+		defer cancel()
+	}
 	return c.do(ctx, config, http.MethodPost, "/v1/team/jobs/"+url.PathEscape(taskID)+"/message", TeamJobMessageInput{
 		Text:   text,
 		Images: images,

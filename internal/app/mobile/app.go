@@ -383,15 +383,22 @@ func (m *mobileRoot) Layout(gtx core.C) core.D {
 type commit func()
 
 func (a *client) request(work func(context.Context) (commit, error)) {
+	a.requestWithTimeout(20*time.Second, work)
+}
+
+func (a *client) requestWithTimeout(timeout time.Duration, work func(context.Context) (commit, error)) {
 	if a.busy {
 		return
+	}
+	if timeout <= 0 {
+		timeout = 20 * time.Second
 	}
 	a.stopPoll()
 	a.busy = true
 	a.problem = ""
 	generation := a.generation
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		apply, err := work(ctx)
 		core.UpdateIf(func() bool {
@@ -1292,11 +1299,15 @@ func (a *client) send() {
 	prompt := strings.TrimSpace(a.draft)
 	images := a.pendingUploadImages()
 	if prompt == "" && len(images) == 0 {
-		a.problem = "请填写任务内容或添加图片"
+		a.problem = "请填写任务内容或添加附件"
 		return
 	}
 	if prompt == "" && len(images) > 0 {
-		prompt = "请查看附件图片"
+		prompt = defaultPendingAttachmentPrompt(a.pendingImages)
+	}
+	reqTimeout := 20 * time.Second
+	if len(images) > 0 {
+		reqTimeout = 90 * time.Second
 	}
 	input := mobile.StartRunInput{
 		WorkerID:        a.device.ID,
@@ -1318,7 +1329,7 @@ func (a *client) send() {
 	if a.page == conversation {
 		run := a.run
 		if run.Status == "running" {
-			a.request(func(context.Context) (commit, error) {
+			a.requestWithTimeout(reqTimeout, func(context.Context) (commit, error) {
 				queue, err := a.service.QueueFollowUp(run.ID, prompt, images...)
 				if err != nil {
 					msg, stale := describeActionError(err, "未能确认入队，请刷新后检查待发消息")
@@ -1344,7 +1355,7 @@ func (a *client) send() {
 		input.WorktreeID = ""
 		input.Branch = ""
 	}
-	a.request(func(ctx context.Context) (commit, error) {
+	a.requestWithTimeout(reqTimeout, func(ctx context.Context) (commit, error) {
 		view, err := a.service.StartRun(ctx, input)
 		if err != nil {
 			msg, _ := describeActionError(err, "未能确认任务启动，请刷新任务列表并检查电脑上的 Agent")

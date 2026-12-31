@@ -14,6 +14,8 @@ import (
 	"github.com/dyike/keel/gio/unit"
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/kit"
+	"github.com/dyike/keel/ui/window"
+	"github.com/dyike/keel/ui/window/windowtest"
 	domaintasks "github.com/openmodu/onecatch/internal/domain/tasks"
 	"github.com/openmodu/onecatch/internal/service/mobile"
 	"github.com/openmodu/onecatch/internal/service/worker"
@@ -214,5 +216,55 @@ func TestLazyImageDoesNotFetchUntilTapped(t *testing.T) {
 	}
 	if _, ok := findSemanticTextboxCenter(&router, "加载图片 首页预览"); !ok {
 		t.Fatal("expected lazy image trigger card in semantic tree")
+	}
+}
+
+func TestPrepareAndRenderPendingAndSentVideoAttachments(t *testing.T) {
+	mp4 := []byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0x00, 0x00, 0x02, 0x00}
+	mov := []byte{0x00, 0x00, 0x00, 0x14, 'f', 't', 'y', 'p', 'q', 't', ' ', ' ', 0x00, 0x00, 0x00, 0x00}
+
+	vid, err := preparePendingImage(pickedImage{Name: "demo.mp4", MIMEType: "video/mp4", Data: mp4})
+	if err != nil {
+		t.Fatalf("preparePendingImage(mp4) failed: %v", err)
+	}
+	if !vid.IsVideo || vid.MIMEType != "video/mp4" || vid.Thumb != nil || vid.Name != "demo.mp4" {
+		t.Fatalf("unexpected pending mp4: %+v", vid)
+	}
+	vidMov, err := preparePendingImage(pickedImage{Name: "recording", Data: mov})
+	if err != nil {
+		t.Fatalf("preparePendingImage(mov) failed: %v", err)
+	}
+	if !vidMov.IsVideo || vidMov.MIMEType != "video/quicktime" || vidMov.Name != "recording.mov" {
+		t.Fatalf("unexpected pending mov: %+v", vidMov)
+	}
+	if got := defaultPendingAttachmentPrompt([]pendingImage{vid}); got != "请查看附件视频" {
+		t.Fatalf("defaultPendingAttachmentPrompt(video) = %q", got)
+	}
+
+	// Render a conversation containing both a sent video attachment card and a
+	// pending video tile in the composer dock (must not nil-deref Thumb and must
+	// not render a broken image-load card for the video).
+	a := &client{
+		page:          conversation,
+		device:        worker.Info{ID: "mac", Name: "MacBook Pro"},
+		pendingImages: []pendingImage{vid},
+		run: mobile.RunView{
+			ID: "r-vid", Title: "Video test", Status: "succeeded", Runtime: "agy", WorkspaceID: "p1",
+			Prompt: "看看这个录屏",
+			Attachments: []domaintasks.Attachment{
+				{StoredPath: "/tmp/att/attachment_123-screen.mov"},
+			},
+		},
+	}
+	a.scroll = kit.MessageScroller(nil, 92, a.row)
+	a.setMessages()
+
+	w := windowtest.New(t, window.Options{Width: 390, Height: 812, Content: el.Root(a)})
+	w.Want("移除视频")
+	w.Want("视频附件 · 已发送到电脑 screen.mov")
+	w.WantNot("加载图片 screen.mov")
+	w.Click("移除视频")
+	if len(a.pendingImages) != 0 {
+		t.Fatalf("expected pending video removed on click, got %d", len(a.pendingImages))
 	}
 }

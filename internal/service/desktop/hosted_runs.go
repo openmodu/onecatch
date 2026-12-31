@@ -3,7 +3,6 @@ package desktop
 import (
 	"context"
 	"encoding/json"
-	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -302,12 +301,32 @@ func (h *hostedRuns) Get(ctx context.Context, id string, window worker.Transcrip
 	return view, nil
 }
 
+func defaultUploadPrompt(uploads []worker.UploadedImage) string {
+	hasImage, hasVideo := false, false
+	for _, item := range uploads {
+		mimeType := worker.DetectMediaMIME(item.Data, item.Name)
+		if worker.IsVideoMIME(mimeType) || worker.IsVideoExt(item.Name) {
+			hasVideo = true
+		} else {
+			hasImage = true
+		}
+	}
+	switch {
+	case hasVideo && hasImage:
+		return "请查看附件"
+	case hasVideo:
+		return "请查看附件视频"
+	default:
+		return "请查看附件图片"
+	}
+}
+
 func (h *hostedRuns) stageUploadedImages(images []worker.UploadedImage) ([]string, func(), error) {
 	if len(images) == 0 {
 		return nil, func() {}, nil
 	}
 	if len(images) > maxAttachmentCount {
-		return nil, func() {}, coded("attachment_limit", "too many images attached")
+		return nil, func() {}, coded("attachment_limit", "too many attachments")
 	}
 	dir, err := os.MkdirTemp("", "onecatch-mobile-img-*")
 	if err != nil {
@@ -316,27 +335,31 @@ func (h *hostedRuns) stageUploadedImages(images []worker.UploadedImage) ([]strin
 	cleanup := func() { _ = os.RemoveAll(dir) }
 	paths := make([]string, 0, len(images))
 	for i, img := range images {
-		if len(img.Data) == 0 || len(img.Data) > worker.MaxSharedImageBytes {
+		if len(img.Data) == 0 {
 			cleanup()
-			return nil, func() {}, coded("image_invalid", "uploaded image is empty or exceeds size limit")
+			return nil, func() {}, coded("image_invalid", "uploaded attachment is empty")
 		}
-		detected := http.DetectContentType(img.Data)
-		if !worker.IsPreviewImage(detected) {
+		detected := worker.DetectMediaMIME(img.Data, img.Name)
+		if !worker.IsSupportedUploadMedia(detected) {
 			cleanup()
-			return nil, func() {}, coded("image_invalid", "uploaded file must be a supported image (PNG, JPEG, WEBP or GIF)")
+			return nil, func() {}, coded("image_invalid", "uploaded file must be a supported image or video (PNG, JPEG, WEBP, GIF, MP4, MOV, WEBM, MKV)")
 		}
-		ext := ".png"
-		switch detected {
-		case "image/jpeg":
-			ext = ".jpg"
-		case "image/webp":
-			ext = ".webp"
-		case "image/gif":
-			ext = ".gif"
+		maxBytes := worker.MaxMediaBytesForMIME(detected)
+		if len(img.Data) > maxBytes {
+			cleanup()
+			return nil, func() {}, coded("image_invalid", "uploaded attachment exceeds size limit")
+		}
+		ext := worker.MediaExtension(detected)
+		if ext == "" {
+			ext = ".bin"
+		}
+		basePrefix := "image-"
+		if worker.IsVideoMIME(detected) {
+			basePrefix = "video-"
 		}
 		name := safeAttachmentName(strings.TrimSpace(img.Name))
 		if name == "" || name == "attachment" {
-			name = "image-" + string(rune('1'+i%9)) + ext
+			name = basePrefix + string(rune('1'+i%9)) + ext
 		} else if filepath.Ext(name) == "" {
 			name += ext
 		}
@@ -371,7 +394,7 @@ func (h *hostedRuns) Start(ctx context.Context, input worker.SharedRunInput) (wo
 	input.Prompt = strings.TrimSpace(input.Prompt)
 	input.ConversationID = strings.TrimSpace(input.ConversationID)
 	if input.Prompt == "" && len(input.Images) > 0 {
-		input.Prompt = "请查看附件图片"
+		input.Prompt = defaultUploadPrompt(input.Images)
 	}
 	if (input.Prompt == "" && len(input.Images) == 0) || !agentrun.Runtime(input.Runtime).Valid() {
 		return worker.SharedRun{}, coded("task_invalid", "a prompt and valid runtime are required")
@@ -628,7 +651,7 @@ func (h *hostedRuns) Steer(ctx context.Context, runID, prompt string, images []w
 func (h *hostedRuns) sendInstruction(ctx context.Context, runID, prompt string, images []worker.UploadedImage, steer bool) ([]worker.QueuedInstruction, error) {
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" && len(images) > 0 {
-		prompt = "请查看附件图片"
+		prompt = defaultUploadPrompt(images)
 	}
 	if prompt == "" && len(images) == 0 {
 		return nil, coded("instruction_empty", "a queued message needs text or an image")

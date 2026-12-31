@@ -155,3 +155,26 @@ func TestTeamSandboxFixed(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionRequestSplitsImagesAndVideoAttachments(t *testing.T) {
+	s := Session{
+		ID:      "ts_video",
+		Policy:  "team_goal",
+		Sandbox: "workspace-write",
+		Attempt: 1,
+		Pending: []Turn{{
+			Instruction: "分析这段录屏和截图",
+			Attachments: []string{"/tmp/shot.png", "/tmp/screen.mp4", "/tmp/demo.mov"},
+		}},
+	}
+	req, err := s.request(nil)
+	if err != nil {
+		t.Fatalf("request failed: %v", err)
+	}
+	if len(req.LocalImages) != 1 || req.LocalImages[0] != "/tmp/shot.png" {
+		t.Fatalf("LocalImages = %+v, want only /tmp/shot.png", req.LocalImages)
+	}
+	if !strings.Contains(req.Prompt, "/tmp/screen.mp4") || !strings.Contains(req.Prompt, "/tmp/demo.mov") {
+		t.Fatalf("video attachments missing from prompt: %s", req.Prompt)
+	}
+}

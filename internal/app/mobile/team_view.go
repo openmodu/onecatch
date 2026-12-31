@@ -1663,16 +1663,7 @@ func (a *client) renderTeamJobImagesStrip(cx *el.Context, jobID string) el.Eleme
 	for i := range imgs {
 		idx := i
 		item := imgs[i]
-		rmBtn := el.Div().Absolute().Top(-5).Right(-5).Size(el.Dp(target)).Items(el.End).
-			Name("移除图片").OnClick(func() { a.removeTeamJobImage(jobID, idx) }).
-			Child(el.Div().Size(el.Dp(20)).Rounded(10).Center().Bg(ui.ink).Border(1.5, ui.surface).
-				Child(assets.Lucide(cx, "x", 11, ui.surface)))
-		tile := el.Div().W(el.Dp(58)).H(el.Dp(58)).NoShrink().Rounded(10).
-			Bg(ui.subtle).Border(1, ui.seam).Child(
-			item.Thumb.Render(cx),
-			rmBtn,
-		)
-		strip.Child(tile)
+		strip.Child(a.renderPendingMediaTile(cx, item, target, func() { a.removeTeamJobImage(jobID, idx) }))
 	}
 	return strip
 }

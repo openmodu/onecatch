@@ -742,8 +742,15 @@ func (a *client) applyTeamSession(view worker.TeamSessionView, offset int64) boo
 }
 
 func (a *client) runTeamMutation(toast string, work func(ctx context.Context, deviceID string) error, after func()) {
+	a.runTeamMutationWithTimeout(20*time.Second, toast, work, after)
+}
+
+func (a *client) runTeamMutationWithTimeout(timeout time.Duration, toast string, work func(ctx context.Context, deviceID string) error, after func()) {
 	if a.service == nil || a.device.ID == "" || a.team.busy {
 		return
+	}
+	if timeout <= 0 {
+		timeout = 20 * time.Second
 	}
 	deviceID := a.device.ID
 	var taskID string
@@ -754,7 +761,7 @@ func (a *client) runTeamMutation(toast string, work func(ctx context.Context, de
 	a.team.busy = true
 	a.team.err = ""
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		err := work(ctx, deviceID)
 		var snap worker.TeamSnapshot
@@ -968,7 +975,7 @@ func (a *client) pickTeamJobImages(jobID string) {
 	existing := a.team.jobPendingImages[jobID]
 	remaining := maxPendingImages - len(existing)
 	if remaining <= 0 {
-		a.showToast("最多可添加 4 张图片")
+		a.showToast("最多可添加 4 个附件")
 		return
 	}
 	pickPlatformImages(a.win, remaining, func(picked []pickedImage, errMsg string) {
@@ -1095,7 +1102,11 @@ func (a *client) sendTeamJobFollowUp(job domain.Job) {
 			Data:     img.Data,
 		})
 	}
-	a.runTeamMutation("已发送追加指令", func(ctx context.Context, deviceID string) error {
+	timeout := 20 * time.Second
+	if len(uploads) > 0 {
+		timeout = 90 * time.Second
+	}
+	a.runTeamMutationWithTimeout(timeout, "已发送追加指令", func(ctx context.Context, deviceID string) error {
 		return a.service.SubmitTeamJobMessage(ctx, deviceID, job.TaskID, text, uploads...)
 	}, func() {
 		delete(a.team.jobFollowDrafts, job.ID)
