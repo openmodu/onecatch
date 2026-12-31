@@ -292,3 +292,41 @@ func TestToolCommandFailureVisibleWithoutOutput(t *testing.T) {
 		t.Fatal("silent command missing exit code")
 	}
 }
+
+func TestProcessToolErrorsAndContextCompaction(t *testing.T) {
+	a := conversationFixture(t)
+	events := []*entry{
+		{key: "call", step: "s", kind: agentrun.KindToolUse, stream: "cmd", text: "go test"},
+		{key: "result", step: "s", kind: agentrun.KindToolResult, stream: "cmd", failed: true, text: "FAIL"},
+		{key: "compact", step: "s", kind: agentrun.KindContextCompaction, text: `{"afterTokens":43495,"beforeTokens":242835,"contextWindow":258400}`},
+		{key: "reply", step: "s", kind: agentrun.KindMessage, text: "修复后测试通过"},
+	}
+	group := buildConversationEntries(events)[0]
+	if s := a.processState(group); s.tools != 1 || s.failed != 1 || s.active {
+		t.Fatalf("unexpected process counts: %+v", s)
+	}
+	root := el.Root(el.ViewFunc(func(cx *el.Context) el.Element {
+		return a.processGroup(cx, group)
+	}))
+	router, frame, click := alignmentRouter(root, 640, 320, 1)
+	frame()
+	nodes := router.AppendSemantics(nil)
+	if _, ok := alignmentNode(nodes, "1 次工具报错", false); !ok {
+		t.Error("missing tool-specific error count")
+	}
+	header, ok := alignmentButton(nodes, "运行了 1 个工具")
+	if !ok {
+		t.Fatal("missing process header")
+	}
+	click(header.Bounds)
+	frame()
+	nodes = router.AppendSemantics(nil)
+	for _, title := range []string{"执行命令 · go test", "上下文已压缩 · 242835 → 43495 tokens"} {
+		if _, ok := alignmentButton(nodes, title); !ok {
+			t.Errorf("missing process item %q", title)
+		}
+	}
+	if _, ok := alignmentNode(nodes, "失败", false); !ok {
+		t.Error("expanded tool row lost failure status")
+	}
+}

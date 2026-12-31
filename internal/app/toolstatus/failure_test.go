@@ -24,3 +24,15 @@ func TestFailureDistinguishesSandboxFromExitStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestToolErrorCount(t *testing.T) {
+	defer locale.Apply(locale.Current())
+	locale.Apply(locale.Chinese())
+	if got := ErrorCount(1); got != "1 次工具报错" {
+		t.Fatal(got)
+	}
+	locale.Apply(locale.English())
+	if ErrorCount(1) != "1 tool error" || ErrorCount(2) != "2 tool errors" {
+		t.Fatal("incorrect tool error count")
+	}
+}

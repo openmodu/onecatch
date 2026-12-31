@@ -498,7 +498,7 @@ func (a *app) processGroup(cx *el.Context, e *entry) el.Element {
 		row.Child(el.Text("·").TextSize(12).TextColor(metaColor), el.Text(s.duration).TextSize(12).TextColor(metaColor).MaxLines(1))
 	}
 	if s.failed > 0 {
-		row.Child(el.Text("·").TextSize(12).TextColor(metaColor), el.Text(fmt.Sprintf("%d 失败", s.failed)).TextSize(12).Medium().TextColor(theme.Danger).MaxLines(1))
+		row.Child(el.Text("·").TextSize(12).TextColor(metaColor), el.Text(toolstatus.ErrorCount(s.failed)).TextSize(12).TextColor(muted).MaxLines(1))
 	}
 	row.Child(uiassets.Lucide(cx, caret, 14, metaColor))
 	header := el.Div().WFull().Row().Items(el.Center).Gap(10).Pb(2).Child(row)
@@ -578,6 +578,14 @@ func (a *app) processGroup(cx *el.Context, e *entry) el.Element {
 func toolDisplay(e *entry) (title, body, icon string) {
 	body = strings.TrimSpace(e.text)
 	icon = "wrench"
+	if e.kind == agentrun.KindContextCompaction {
+		title = "上下文已压缩"
+		var usage struct{ BeforeTokens, AfterTokens int }
+		if json.Unmarshal([]byte(body), &usage) == nil && usage.BeforeTokens > usage.AfterTokens && usage.AfterTokens > 0 {
+			title += fmt.Sprintf(" · %d → %d tokens", usage.BeforeTokens, usage.AfterTokens)
+		}
+		return title, body, "minimize-2"
+	}
 	if e.kind == agentrun.KindToolResult {
 		return "工具结果 · 未找到对应调用", body, icon
 	}
@@ -747,6 +755,9 @@ func (a *app) processItem(cx *el.Context, e *entry, running, stalled bool) el.El
 		}
 		if e.kind == agentrun.KindToolResult {
 			label = "结果"
+		}
+		if e.kind == agentrun.KindContextCompaction {
+			label = "压缩详情"
 		}
 		content := el.Div().Gap(12).Pt(11).Pr(12).Pb(13).Pl(40)
 		showFailure := func(result *entry) {

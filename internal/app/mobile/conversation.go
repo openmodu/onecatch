@@ -1642,9 +1642,10 @@ func (a *client) renderProcessGroup(cx *el.Context, m *message) el.Element {
 		)
 	}
 	if sum.failed > 0 {
-		trigger.Child(
+		errors := toolstatus.ErrorCount(sum.failed)
+		trigger.Name(label+" · "+errors).Child(
 			el.Text("·").TextSize(captionSize).TextColor(ui.faint),
-			el.Text(fmt.Sprintf("%d 失败", sum.failed)).TextSize(captionSize).Medium().TextColor(ui.danger).MaxLines(1),
+			el.Text(errors).TextSize(captionSize).TextColor(ui.muted).MaxLines(1),
 		)
 	}
 	trigger.Child(assets.Lucide(cx, caret, 14, ui.faint))

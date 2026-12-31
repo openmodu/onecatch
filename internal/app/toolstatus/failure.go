@@ -9,6 +9,17 @@ import (
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 )
 
+// ErrorCount describes intermediate tool outcomes independently of the task verdict.
+func ErrorCount(n int) string {
+	if locale.Current().Lang == "en" {
+		if n == 1 {
+			return "1 tool error"
+		}
+		return fmt.Sprintf("%d tool errors", n)
+	}
+	return fmt.Sprintf("%d 次工具报错", n)
+}
+
 // Failure describes a failed result without changing its copyable output.
 // Exit codes alone cannot tell us whether a command needed permission.
 func Failure(cmd *agentrun.CommandFailure, output string) string {

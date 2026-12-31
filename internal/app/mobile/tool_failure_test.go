@@ -53,7 +53,7 @@ func TestMobileCommandFailureVisibleWithoutOutput(t *testing.T) {
 	a.scroll = kit.MessageScroller(nil, 88, a.row)
 	a.setMessages()
 	ui := windowtest.New(t, window.Options{Width: 360, Height: 730, Content: &mobileRoot{a, el.Root(a)}})
-	ui.Click("运行了 1 个工具")
+	ui.Click("运行了 1 个工具 · 1 次工具报错")
 	ui.Click("执行命令 · go test")
 	ui.Want("命令退出码 1")
 }
