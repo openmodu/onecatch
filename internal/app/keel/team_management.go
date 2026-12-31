@@ -16,10 +16,10 @@ import (
 )
 
 type teamManagement struct {
-	extraGatesText        string
-	extraGatesInit        bool
-	channelName           string
-	channelGoal           string
+	extraGatesText string
+	extraGatesInit bool
+	channelName    string
+	channelGoal    string
 
 	syncWorkspace         *kit.SelectView
 	syncNotice            string
@@ -152,27 +152,6 @@ func (a *app) teamSettingsMembersContent(cx *el.Context) el.Element {
 	return root
 }
 
-func (a *app) teamSettingsMemoryGroups() []kit.SettingGroup {
-	return []kit.SettingGroup{
-		{
-			Title: "规则同步",
-			Items: []kit.SettingItem{{
-				Label:    "同步偏好到 AGENTS.md / CLAUDE.md",
-				Keywords: []string{"同步", "AGENTS.md", "CLAUDE.md", "记忆", "快照"},
-				Content:  el.ViewFunc(a.teamSettingsMemorySyncContent),
-			}},
-		},
-		{
-			Title: "分层记忆",
-			Items: []kit.SettingItem{{
-				Label:    "分层记忆",
-				Keywords: []string{"当前重心", "工作原则", "品味偏好", "经验教训", "Focus", "Principles", "Taste", "Lessons"},
-				Content:  el.ViewFunc(a.teamSettingsMemoryListContent),
-			}},
-		},
-	}
-}
-
 func (a *app) teamMemberDisplayName(id string) string {
 	id = strings.TrimSpace(id)
 	if id == "" {
@@ -233,7 +212,7 @@ func (a *app) syncableMemoryCount(workspaceID string) int {
 	return n
 }
 
-func (a *app) teamSettingsMemorySyncContent(cx *el.Context) el.Element {
+func (a *app) teamMemorySyncContent(cx *el.Context) el.Element {
 	m := &a.team.manage
 	if m.syncWorkspace == nil {
 		m.syncWorkspace = teamSelect("").Hint("选择项目").RenderValue(func(cx *el.Context, entries []kit.SelectOption) el.Element {
@@ -284,7 +263,7 @@ func (a *app) teamSettingsMemorySyncContent(cx *el.Context) el.Element {
 	return root
 }
 
-func (a *app) teamSettingsMemoryListContent(cx *el.Context) el.Element {
+func (a *app) teamMemoryListContent(cx *el.Context) el.Element {
 	m := &a.team.manage
 	if m.memoryCategory == nil {
 		m.memoryCategory = teamSelect(domain.MemoryFocus,

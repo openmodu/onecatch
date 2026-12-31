@@ -152,7 +152,7 @@ func (s *teamState) selectableTimeline(cx *el.Context, timeline *el.DivEl) el.El
 }
 
 func (a *app) teamMemoryPage(cx *el.Context) el.Element {
-	return el.Div().ID("team-memory").Grow().H(el.Dp(0)).ScrollY().P(24).Gap(20).Child(a.teamSettingsMemoryListContent(cx), a.teamSettingsMemorySyncContent(cx))
+	return el.Div().ID("team-memory").Grow().H(el.Dp(0)).ScrollY().P(24).Gap(20).Child(a.teamMemoryListContent(cx), a.teamMemorySyncContent(cx))
 }
 
 func (a *app) teamActivityPage(cx *el.Context) el.Element {

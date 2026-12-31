@@ -236,7 +236,6 @@ var settingsSections = []struct {
 	{"execution", "执行", "新流程默认值", "工作流", kit.IconClock},
 	{"workflows", "工作流管理", "创建、编辑与预览工作流", "工作流", kit.IconArchive},
 	{"team-members", "成员", "团队成员职责、Harness 与模型", "自主团队", kit.IconUser},
-	{"team-memory", "规则与记忆", "分层团队记忆与规则同步", "自主团队", kit.IconFile},
 	{"team-policy", "自主与调度", "自主等级、并发、硬门控、主题与账号轮换", "自主团队", kit.IconCalendar},
 	{"updates", "软件更新", "版本、更新说明与安装", "OneCatch", kit.IconInfo},
 }

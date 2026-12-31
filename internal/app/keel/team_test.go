@@ -183,12 +183,26 @@ func TestTeamChannelDecisionDisclosureAndSettingsTabs(t *testing.T) {
 		t.Fatal("audit log entry missing from team activity page")
 	}
 
+	memory, ok := alignmentButton(router.AppendSemantics(nil), "记忆")
+	if !ok {
+		t.Fatal("missing team memory sidebar item")
+	}
+	click(memory.Bounds)
+	frame()
+	if a.team.view != "memory" || a.settingsPanel != nil {
+		t.Fatal("memory should open directly in the team workspace")
+	}
+	for _, action := range []string{"添加记忆", "同步偏好到 AGENTS.md / CLAUDE.md"} {
+		if _, ok := alignmentButton(router.AppendSemantics(nil), action); !ok {
+			t.Fatalf("missing memory action %q", action)
+		}
+	}
 	if _, ok := alignmentButton(router.AppendSemantics(nil), "团队设置"); ok {
 		t.Fatal("duplicate team settings sidebar entry should be removed")
 	}
 	for _, sec := range settingsSections {
-		if sec.ID == "team-activity" {
-			t.Fatal("audit log should not be placed in settings")
+		if sec.ID == "team-activity" || sec.ID == "team-memory" {
+			t.Fatalf("duplicate settings section %q", sec.ID)
 		}
 	}
 	a.selectTeamPage("settings")
@@ -198,7 +212,6 @@ func TestTeamChannelDecisionDisclosureAndSettingsTabs(t *testing.T) {
 	}
 	for _, sec := range []struct{ id, title string }{
 		{"team-members", "成员"},
-		{"team-memory", "规则与记忆"},
 		{"team-policy", "自主与调度"},
 	} {
 		a.openSettingsSection(sec.id)
@@ -319,7 +332,7 @@ func TestRenderTeamPreview(t *testing.T) {
 	}
 	a.team.form = false
 	a.team.view = "channel"
-	for _, sec := range []string{"team-members", "team-memory", "team-policy"} {
+	for _, sec := range []string{"team-members", "team-policy"} {
 		a.openSettingsSection(sec)
 		if err := window.Screenshot(el.Root(a), 1200, 860, filepath.Join(dir, sec+".png")); err != nil {
 			t.Fatal(err)
