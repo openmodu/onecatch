@@ -189,3 +189,41 @@ func TestTeamMacCaptionSeparatesTextFromMoveHandle(t *testing.T) {
 		a.team.log.title = "测试任务"
 	}
 }
+
+func TestTeamMainCaptionSharesNativeCenter(t *testing.T) {
+	a := teamTestApp(t)
+	a.ui.Preferences.Mode = "team"
+	a.ui.Preferences.Collapsed = true
+	a.team.view = "channel"
+	a.team.snapshot.Members = domain.DefaultMembers()
+	defer core.SetCurrentWindow(&teamCaptionWindow{})()
+	for _, scale := range []int{1, 2} {
+		for _, width := range []int{480, 1040} {
+			root := el.Root(el.ViewFunc(func(cx *el.Context) el.Element { return a.headerForPlatform(cx, "darwin") }))
+			router, _, _ := alignmentRouter(root, width, int(mainTitleBarHeight), scale)
+			nodes := router.AppendSemantics(nil)
+			labels := []string{"展开侧栏", "主会话", "调度中", "团队操作"}
+			if width > 540 {
+				labels = append(labels[:3], "5 位成员已启用", "团队操作")
+			}
+			last := 0
+			for _, label := range labels {
+				n, ok := alignmentNode(nodes, label, false)
+				if !ok {
+					n, ok = alignmentButton(nodes, label)
+				}
+				if !ok || n.Bounds.Min.X < last || n.Bounds.Max.X > width*scale {
+					t.Fatalf("width %d: missing or overlapping %q %v", width, label, n.Bounds)
+				}
+				last = n.Bounds.Max.X
+				pt := f32.Pt(float32(n.Bounds.Min.X+n.Bounds.Dx()/2), float32(n.Bounds.Min.Y+n.Bounds.Dy()/2))
+				if dy := pt.Y - mainTitleBarHeight*float32(scale)/2; dy < -1 || dy > 1 {
+					t.Fatalf("%s center off by %v", label, dy)
+				}
+				if action, ok := router.ActionAt(pt); ok && action == system.ActionMove {
+					t.Fatalf("%s drags window", label)
+				}
+			}
+		}
+	}
+}

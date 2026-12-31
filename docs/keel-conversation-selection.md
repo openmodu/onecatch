@@ -461,6 +461,14 @@ go vet ./internal/repo/workflows ./internal/usecase/workflows ./internal/service
 
 `TestTeamConversationPendingQueue` 用临时团队队列和阻塞的测试引擎模拟连续追加消息、旧读取晚到、展开和收起概览、切换会话和依次开始执行。离屏测试已验证队列计数、顺序和草稿保留，尚未在安装客户端向真实团队任务发送消息。
 
+### 桌面任务详情的队列宽度与底部留白（2026-12-31）
+
+用户截图中，待发送队列横跨任务详情页，输入框居中，最后一条工具记录与队列之间有明显空白。修复前，`TestTeamConversationDockAlignment` 在 1900 dp 窗口测得队列列表宽 1565 dp，编辑框宽 858 dp。`teamConversation` 把列表直接挂到了页面根节点。同时，`message` 为最后一行保留了工作台悬浮输入框的高度，团队输入框已在正常布局中占位。
+
+团队会话现在由 `teamFollowUp` 选择当前会话的可编辑队列或旧版只读列表，`teamInputWrap` 将队列和输入框放在同一个限宽列。`ts_` 会话的最后一行不再保留工作台的悬浮输入框间距。`TestTeamConversationDockAlignment` 检查 480、1100、1900 dp 下打开和收起任务概览时的列宽、居中和末条工具位置。短对话按正常顺序从顶部排版。
+
+`TestTeamConversationCompactProcess` 检查执行中默认显示最新工具、折叠时仍能审批、展开能查看完整记录以及执行结束自动收起。以上为离屏回归，未用已安装客户端操作真实队列。
+
 ## 自主团队消息气泡与长消息预览（2026-12-30）
 
 主会话直接渲染 Markdown，任务对话通过 `el.Embed` 布局。深青色气泡的文字配色需要在嵌入的渲染入口内应用，外层配色负责渐隐和展开按钮。两处都沿用原始文档、链接和复制逻辑。

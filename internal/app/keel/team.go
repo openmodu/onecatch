@@ -284,14 +284,14 @@ func (a *app) switchMode(mode string) {
 }
 
 func (a *app) modeSwitcher(cx *el.Context) el.Element {
-	bar := el.Div().ID("mode-switcher").WFull().Row().Items(el.Center).Gap(3).P(3).Rounded(10).Bg(theme.Subtle).NoShrink()
+	bar := el.Div().ID("mode-switcher").WFull().Row().Items(el.Center).Gap(4).P(4).Rounded(11).Bg(theme.Subtle).NoShrink()
 	for _, option := range []struct{ id, label, icon string }{{"workbench", "工作台", "monitor"}, {"team", "自主团队", "users-round"}} {
 		selected := (option.id == "team") == (a.ui.Preferences.Mode == "team")
 		fg := theme.Muted
 		if selected {
-			fg = theme.Text
+			fg = theme.PrimaryText
 		}
-		segment := button(option.label, func() { a.switchMode(option.id) }, kit.ButtonGhost).ID("mode-" + option.id).Selected(selected).Compact(true).Size(30).Content(el.ViewFunc(func(cx *el.Context) el.Element {
+		segment := button(option.label, func() { a.switchMode(option.id) }, kit.ButtonGhost).ID("mode-" + option.id).Selected(selected).Compact(true).Size(34).Content(el.ViewFunc(func(cx *el.Context) el.Element {
 			size, gap, labelSize := float32(16), float32(6), float32(13)
 			if a.sidebarWidth(cx) < 210 {
 				size, gap, labelSize = 14, 3, 12
@@ -301,7 +301,7 @@ func (a *app) modeSwitcher(cx *el.Context) el.Element {
 				el.Text(uiText(option.label)).TextSize(labelSize).Medium().MaxLines(1).TextColor(fg))
 		})).Render(cx).(*el.DivEl).Grow().W(el.Dp(0)).Px(2).Rounded(7)
 		if selected {
-			segment.Bg(theme.Surface).Shadow(theme.ElevationSm)
+			segment.Bg(mixColor(theme.Primary, theme.Surface, .07)).Shadow(theme.ElevationSm)
 		}
 		bar.Child(segment)
 	}
@@ -1309,8 +1309,10 @@ func (a *app) teamChatComposer(cx *el.Context) el.Element {
 	}
 	a.syncTeamPickers()
 	input := messageInput(cx, "team-chat-input", "团队频道输入", "给团队下指令，或询问进度…", 1, 6, a.sendTeamChat, nil).Document(&a.team.chatDocument).OnChange(func(text string) { a.team.chatDraft = text }).WFull()
-	send := sendButton(cx, "team-chat-send", "发送", a.sendTeamChat, a.team.chatting, a.team.chatting || strings.TrimSpace(a.team.chatDraft) == "").Rounded(16)
-	box := teamInputBar("team-composer").Child(a.teamComposerWorkspacePicker(cx), messageEditor(cx, input).Grow().W(el.Dp(0)), a.teamComposerAccessPicker(cx), send)
+	send := sendButton(cx, "team-chat-send", "发送", a.sendTeamChat, a.team.chatting, a.team.chatting || strings.TrimSpace(a.team.chatDraft) == "")
+	controls := el.Div().WFull().Row().Items(el.Center).Gap(8).Child(
+		a.teamComposerWorkspacePicker(cx), a.teamComposerAccessPicker(cx), el.Div().Grow(), send)
+	box := messageBox("team-composer").Child(messageEditor(cx, input).WFull(), controls)
 	return teamInputWrap(box)
 }
 

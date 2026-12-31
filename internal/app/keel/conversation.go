@@ -340,6 +340,7 @@ type processSummary struct {
 	active       bool
 	liveThinking bool
 	tools        int
+	lastTool     int
 	thoughts     int
 	failed       int
 	stepsDone    int
@@ -390,7 +391,8 @@ func processDuration(e *entry) string {
 // and failures it holds, and its finished duration.
 func (a *app) processState(e *entry) processSummary {
 	var s processSummary
-	if a.detail != nil && a.detail.Active {
+	activeTeamStep := a.team.activeStep != "" && a.team.activeStep == e.step
+	if activeTeamStep || a.detail != nil && a.detail.Active {
 		for i := len(a.entries) - 1; i >= 0; i-- {
 			item := a.entries[i]
 			if item.step != e.step || item.kind == agentrun.KindQueueStatus {
@@ -399,17 +401,21 @@ func (a *app) processState(e *entry) processSummary {
 			s.active = item.key == e.key
 			break
 		}
-		for _, run := range a.detail.StepRuns {
-			if run.ID == e.step && run.Status != "running" {
-				s.active = false
+		if a.detail != nil {
+			for _, run := range a.detail.StepRuns {
+				if run.ID == e.step && run.Status != "running" {
+					s.active = false
+				}
 			}
 		}
 	}
 	urgent := false
-	for _, item := range e.process {
+	s.lastTool = -1
+	for i, item := range e.process {
 		switch item.kind {
 		case agentrun.KindToolUse:
 			s.tools++
+			s.lastTool = i
 		case agentrun.KindReasoning:
 			s.thoughts++
 		}
@@ -423,7 +429,7 @@ func (a *app) processState(e *entry) processSummary {
 	}
 	// Pending permission/question cards only keep the group active while the
 	// run itself is still active; a finished or stopped run always collapses.
-	if urgent && a.detail != nil && a.detail.Active {
+	if urgent && (activeTeamStep || a.detail != nil && a.detail.Active) {
 		s.active = true
 	}
 	if s.active && len(e.process) > 0 && e.process[len(e.process)-1].kind == agentrun.KindReasoning {
@@ -481,7 +487,8 @@ func (a *app) processGroup(cx *el.Context, e *entry) el.Element {
 	s := a.processState(e)
 	a.syncProcessCollapse(e.key, s.active)
 	label := processHeaderLabel(s)
-	open := a.conversationOpen(e.key, s.active)
+	expandByDefault := s.active && !a.teamSession()
+	open := a.conversationOpen(e.key, expandByDefault)
 	caret := "chevron-right"
 	if open {
 		caret = "chevron-down"
@@ -489,7 +496,7 @@ func (a *app) processGroup(cx *el.Context, e *entry) el.Element {
 	muted := theme.Muted
 	metaColor := mixColor(muted, theme.Bg, .72)
 	row := el.Div().ID(e.key).Name(label).Role("button").Focusable(true).CursorPointer().Row().Items(el.Center).Gap(6).MinH(el.Dp(30)).Py(4).Px(2).NoShrink().
-		OnClick(func() { a.toggleConversation(e.key, s.active) }).FocusStyle(neutralFocus)
+		OnClick(func() { a.toggleConversation(e.key, expandByDefault) }).FocusStyle(neutralFocus)
 	row.Child(el.Text(label).TextSize(13).TextColor(muted).MaxLines(1))
 	if s.stepsTotal > 0 && s.tools > 0 {
 		row.Child(el.Text("·").TextSize(12).TextColor(metaColor), el.Text(fmt.Sprintf("%d/%d 步骤", s.stepsDone, s.stepsTotal)).TextSize(12).TextColor(metaColor).MaxLines(1))
@@ -507,6 +514,16 @@ func (a *app) processGroup(cx *el.Context, e *entry) el.Element {
 	header.Child(el.Div().Grow().W(el.Dp(0)).H(el.Dp(1)).Bg(mixColor(seamColor, theme.Bg, .65)))
 	group := el.Div().WFull().Child(header)
 	if !open {
+		if s.active && a.teamSession() {
+			// Keep requests actionable even if the owner never opens the trace.
+			for i, item := range e.process {
+				if item.permission != nil || item.question != nil {
+					group.Child(a.requestMessage(cx, item))
+				} else if i == s.lastTool {
+					group.Child(a.processToolCard(cx, e.process[i:i+1], true, i == len(e.process)-1))
+				}
+			}
+		}
 		return group
 	}
 	showInlineSteps := len(e.steps) > 0 && !a.isLiveStepsDocked(e.key)

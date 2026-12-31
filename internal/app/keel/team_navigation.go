@@ -84,7 +84,7 @@ func teamNavButton(cx *el.Context, id, name string, row el.Element, selected boo
 
 func (a *app) teamSidebar(cx *el.Context, height float32, peek bool) el.Element {
 	s := &a.team
-	nav := el.Div().ID("team-navigation").Grow().H(el.Dp(0)).ScrollY().Gap(2).Py(6)
+	nav := el.Div().ID("team-navigation").Grow().H(el.Dp(0)).ScrollY().Gap(4).Py(10)
 	link := func(id, label, icon string, count int) {
 		selected := s.detail == nil && (s.view == id || id == "topic/"+s.topicSlug && s.view == "topic")
 		fg := theme.Text
@@ -96,23 +96,25 @@ func (a *app) teamSidebar(cx *el.Context, height float32, peek bool) el.Element 
 			label += fmt.Sprintf(" (%d)", count)
 			row.Child(el.Div().NoShrink().MinW(el.Dp(19)).H(el.Dp(19)).Px(5).Center().Rounded(10).Bg(theme.Surface).Border(1, teamTintedBg(theme.Warning, 95)).Child(el.Text(fmt.Sprint(count)).TextSize(11).Medium().TextColor(theme.Warning)))
 		}
-		nav.Child(teamNavButton(cx, "team-nav/"+id, label, row, selected, 33, func() { a.selectTeamPage(id) }))
+		nav.Child(teamNavButton(cx, "team-nav/"+id, label, row, selected, 36, func() { a.selectTeamPage(id) }))
 	}
 	section := func(name string, n int, fold *bool) {
-		row := el.Div().Row().WFull().Items(el.Center).Gap(6).Child(el.Text(name).TextSize(11).Medium().TextColor(theme.Muted), el.Div().Grow())
+		row := el.Div().Row().WFull().Items(el.Center).Gap(8).Child(el.Text(name).TextSize(12).Medium().TextColor(theme.Muted), el.Div().Grow())
 		if n > 0 {
-			row.Child(el.Text(fmt.Sprint(n)).TextSize(11).TextColor(theme.Muted))
+			row.Child(el.Text(fmt.Sprint(n)).TextSize(12).TextColor(theme.Muted))
 		}
+		header := el.Div().WFull().Pt(8)
 		if fold != nil {
 			icon := "chevron-down"
 			if *fold {
 				icon = "chevron-right"
 			}
-			row.Child(uiassets.Lucide(cx, icon, 12, theme.Muted))
-			nav.Child(el.Div().Pt(10).Child(button(name, func() { *fold = !*fold }, kit.ButtonGhost).Compact(true).Size(24).Content(el.ViewFunc(func(*el.Context) el.Element { return row })).Render(cx).(*el.DivEl).WFull().Px(9)))
+			row.Child(uiassets.Lucide(cx, icon, 14, theme.Muted))
+			header.Child(button(name, func() { *fold = !*fold }, kit.ButtonGhost).Compact(true).Size(32).Content(el.ViewFunc(func(*el.Context) el.Element { return row })).Render(cx).(*el.DivEl).WFull().Px(9))
 		} else {
-			nav.Child(row.Px(9).Pt(14).Pb(5))
+			header.Child(row.Px(9).H(el.Dp(32)))
 		}
+		nav.Child(header)
 	}
 	link("channel", "主会话", "message-square", 0)
 	if requests := a.teamRequests(); len(requests) > 0 {
@@ -202,21 +204,28 @@ func (a *app) teamHeader(cx *el.Context, title string) el.Element {
 	if s.detail != nil {
 		return a.teamConversationHeader(cx, title)
 	}
-	col := el.Div().Grow().W(el.Dp(0)).Gap(2).Child(el.Text(title).MaxLines(1).Medium().TextSize(14))
+	row := el.Div().Row().Items(el.Center).Gap(10)
 	if s.view == "channel" {
-		status, fg := s.schedulerStatus()
+		row.Child(uiassets.Lucide(cx, "message-square", 16, theme.PrimaryText))
+	}
+	row.Child(el.Text(title).MaxLines(1).Medium().TextSize(14))
+	if s.view != "channel" {
+		return row
+	}
+	status, fg := s.schedulerStatus()
+	row.Child(el.Div().Row().NoShrink().Items(el.Center).Gap(5).Child(
+		teamDot(fg), el.Text(status).TextSize(12).Medium().TextColor(theme.Muted).MaxLines(1)))
+	if a.teamContentWidth(cx) >= 540 && len(s.snapshot.Members) > 0 {
 		members := 0
 		for _, m := range s.snapshot.Members {
 			if m.Enabled {
 				members++
 			}
 		}
-		if len(s.snapshot.Members) > 0 {
-			status += fmt.Sprintf(" · %d 位成员已启用", members)
-		}
-		col.Child(el.Div().Row().Items(el.Center).Gap(6).Child(teamDot(fg), el.Text(status).TextSize(11.5).TextColor(theme.Muted).MaxLines(1)))
+		row.Child(el.Div().W(el.Dp(1)).H(el.Dp(12)).Bg(seamColor),
+			el.Text(fmt.Sprintf("%d 位成员已启用", members)).TextSize(12).TextColor(theme.Muted).MaxLines(1))
 	}
-	return col
+	return row
 }
 
 func (a *app) teamToolbar(cx *el.Context) el.Element {

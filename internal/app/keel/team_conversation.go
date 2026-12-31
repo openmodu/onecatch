@@ -272,9 +272,6 @@ func (a *app) teamConversation(cx *el.Context) el.Element {
 		if log.status == "ready" {
 			return root
 		}
-		if c.team.pending != nil {
-			return root.Child(c.pendingInstructionList(cx), a.teamFollowUp(cx, c.runID, nil))
-		}
 		return root.Child(a.teamFollowUp(cx, c.runID, log.waiting))
 	}
 	if c.errorText != "" {

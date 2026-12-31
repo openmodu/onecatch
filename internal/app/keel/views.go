@@ -255,7 +255,9 @@ func (a *app) Render(cx *el.Context) el.Element {
 	return root
 }
 
-func (a *app) header(cx *el.Context) el.Element { return a.headerForPlatform(cx, runtime.GOOS) }
+func (a *app) header(cx *el.Context) el.Element {
+	return a.headerForPlatform(cx, runtime.GOOS)
+}
 
 func (a *app) headerForPlatform(cx *el.Context, platform string) el.Element {
 	title := "新建任务"
@@ -291,10 +293,10 @@ func (a *app) headerForPlatform(cx *el.Context, platform string) el.Element {
 			)
 		}
 	}
-	teamDetail := a.teamHome() && a.team.detail != nil
+	teamCaption := a.teamHome() && platform == "darwin"
 	// AppKit starts a window move on mouse down, even on a simple click.
 	// Keep double-click zoom over the title, but only drag from empty space.
-	if teamDetail && platform == "darwin" {
+	if teamCaption {
 		left = macTitleArea(cx, left, false)
 	} else if usesDesktopHeader(platform) {
 		left = windowMoveArea(left)
@@ -303,7 +305,7 @@ func (a *app) headerForPlatform(cx *el.Context, platform string) el.Element {
 	}
 	if a.teamHome() {
 		left.W(el.Dp(0)).Child(a.teamHeader(cx, title))
-		if teamDetail && platform == "darwin" {
+		if teamCaption {
 			left.Gap(0).Child(windowMoveArea(el.Div().Grow().HFull()))
 		}
 	} else {
@@ -363,11 +365,14 @@ func (a *app) headerForPlatform(cx *el.Context, platform string) el.Element {
 		}
 		left.Pl(18)
 	}
+	if a.teamHome() && a.sidebarCollapsed(cx) && !usesDesktopHeader(platform) {
+		bar.Child(el.Div().NoShrink().W(el.Dp(6)))
+	}
 	if a.teamHome() && (a.team.detail != nil || a.team.view == "job") {
 		bar.Child(iconAction(cx, "team-conversation-back", "返回上一页", "chevron-left", a.backFromTeamJob, false))
 	}
 	bar.Child(left)
-	if teamDetail && platform == "darwin" {
+	if teamCaption {
 		// Reserve a handle even when a long title consumes the flexible space.
 		bar.Child(windowMoveArea(el.Div().W(el.Dp(24)).NoShrink().HFull()))
 	}
@@ -682,7 +687,7 @@ func (a *app) message(cx *el.Context, index int) el.Element {
 	// Keel's MessageScroller already pads each row by 20dp on both sides.
 	const inset = conversationGutter - 20
 	frame := el.Div().NoShrink().WFull().Px(inset)
-	if index == len(rows)-1 {
+	if index == len(rows)-1 && !a.teamSession() {
 		frame.Pb(a.conversationBottomInset())
 	}
 	return frame.Child(row)
@@ -716,7 +721,7 @@ func (a *app) messageEntry(cx *el.Context, e *entry, index int) el.Element {
 	if index == 0 {
 		content.Pt(19)
 	}
-	if index == len(rows)-1 {
+	if index == len(rows)-1 && !a.teamSession() {
 		content.Pb(20)
 	}
 	if e.stepLabel != "" {
@@ -961,11 +966,15 @@ func (a *app) conversationScroll(cx *el.Context) el.Element {
 	} else if a.historyLoading[a.runID] && (len(rows) == 0 || !a.conversation.renderedRows[rows[0].key]) {
 		area.Child(el.Div().Absolute().Top(8).Left(0).Right(0).Row().Justify(el.Center).Child(el.Text("正在加载更早的记录…").TextSize(12).TextColor(theme.Muted).Bg(theme.Surface).Rounded(8).Px(12).Py(6)))
 	}
-	if a.detail == nil || !a.scroller.IsScrolledUp(cx) {
+	if (a.detail == nil && !a.teamSession()) || !a.scroller.IsScrolledUp(cx) {
 		return area
 	}
 	jump := el.Div().ID("jump-latest").Role("button").Name("回到最新").Focusable(true).Size(el.Dp(36)).Rounded(18).Center().
 		Bg(theme.Surface).Border(1, seamColor).Shadow(theme.ElevationSm).CursorPointer().OnClick(a.scroller.ScrollToEnd).
 		Hover(func(s *el.Style) { s.Bg(theme.Subtle) }).FocusStyle(neutralFocus).Child(uiassets.Lucide(cx, "arrow-down", 20, theme.Text))
-	return area.Child(el.Div().Absolute().Left(0).Right(0).Bottom(a.conversationBottomInset()).Row().Justify(el.Center).Child(jump))
+	bottom := float32(12)
+	if !a.teamSession() {
+		bottom = a.conversationBottomInset()
+	}
+	return area.Child(el.Div().Absolute().Left(0).Right(0).Bottom(bottom).Row().Justify(el.Center).Child(jump))
 }

@@ -38,12 +38,13 @@ func teamBubbleContent(cx *el.Context, content el.ViewFunc) el.Element {
 	return cx.Themed(p, content)
 }
 
-func teamInputBar(id string) *el.DivEl {
-	return messageBox(id).Row().MaxW(el.Dp(860)).Items(el.Center).Gap(6).Px(8).Py(7).Rounded(23).Bg(theme.Surface)
-}
-func teamInputWrap(box el.Element, above ...el.Element) el.Element {
-	framed := el.Div().WFull().MaxW(el.Dp(860)).P(1).Rounded(24).Bg(cardBorderColor).Shadow(theme.ElevationSm).Child(box)
-	return el.Div().NoShrink().Items(el.Center).Px(24).Pt(6).Pb(14).Child(above...).Child(framed)
+// The queue and the editor share the same column, including when the task
+// overview narrows the available space. Unlike the workbench, this dock
+// participates in layout and never overlays the transcript.
+func teamInputWrap(box *el.DivEl, above ...el.Element) el.Element {
+	framed := cardRing(cardBorderColor, 16, box).Shadow(theme.ElevationSm)
+	column := el.Div().WFull().MaxW(el.Dp(conversationMaxWidth)).Child(above...).Child(framed)
+	return el.Div().NoShrink().Items(el.Center).Px(conversationGutter).Pt(6).Pb(14).Child(column)
 }
 
 // Keep team documents separate from workbench selection, links and image state.
@@ -478,17 +479,14 @@ func (a *app) teamFollowUp(cx *el.Context, runID string, waiting []teamrun.Turn)
 		}()
 	}
 	input := messageInput(cx, "team-follow/"+runID, "追加指令", "继续这项任务…", 1, 6, send, nil).Bind(&t.draft).WFull()
-	btn := sendButton(cx, "team-follow-send", "发送", send, t.sending, t.sending || strings.TrimSpace(t.draft) == "").Rounded(16)
-	wrap := el.Div().NoShrink()
-	if t.err != "" {
-		wrap.Child(el.Text(t.err).TextSize(12).TextColor(accessWarningColor()).Px(24))
-	}
-	box := teamInputBar("team-follow-composer").Pl(14).Child(messageEditor(cx, input).Grow().W(el.Dp(0)))
+	btn := sendButton(cx, "team-follow-send", "发送", send, t.sending, t.sending || strings.TrimSpace(t.draft) == "")
+	box := messageBox("team-follow-composer").Child(messageEditor(cx, input).WFull())
+	controls := el.Div().WFull().Row().Items(el.Center).Gap(8)
 	c := a.team.detail
 	showAccess := c != nil && c.runID == runID && a.team.log.sandbox != ""
 	if showAccess && a.team.log.sandboxFixed {
 		value := a.team.log.sandbox
-		box.Child(accessValue(cx, value, uiText(accessui.For(value).Label)+" · 已固定"))
+		controls.Child(accessValue(cx, value, uiText(accessui.For(value).Label)+" · 已固定"))
 	} else if showAccess {
 		if t.access == nil {
 			t.access = newAccessSelect().OnChange(func(value string) {
@@ -509,13 +507,19 @@ func (a *app) teamFollowUp(cx *el.Context, runID string, waiting []teamrun.Turn)
 		}
 		running := a.team.log.status == "running"
 		t.access.SetDisabled(a.team.busy || a.team.log.status == "cancelling" || running && a.team.log.sandbox == "full")
-		box.Child(el.Div().Row().NoShrink().W(el.Dp(148)).Child(t.access.Render(cx)))
+		controls.Child(el.Div().Row().NoShrink().W(el.Dp(148)).Child(t.access.Render(cx)))
 	}
-	box.Child(btn)
-	if len(waiting) == 0 {
-		return wrap.Child(teamInputWrap(box))
+	box.Child(controls.Child(el.Div().Grow(), btn))
+	var above []el.Element
+	if t.err != "" {
+		above = append(above, el.Text(t.err).TextSize(12).TextColor(accessWarningColor()).Pb(6))
 	}
-	return wrap.Child(teamInputWrap(box, a.teamPendingTray(cx, runID, waiting)))
+	if c := a.team.detail; c != nil && c.runID == runID && c.team.pending != nil {
+		above = append(above, c.pendingInstructionList(cx))
+	} else if len(waiting) > 0 {
+		above = append(above, a.teamPendingTray(cx, runID, waiting))
+	}
+	return teamInputWrap(box, above...)
 }
 
 func (a *app) teamPendingTray(cx *el.Context, runID string, waiting []teamrun.Turn) el.Element {
@@ -527,7 +531,7 @@ func (a *app) teamPendingTray(cx *el.Context, runID string, waiting []teamrun.Tu
 		id := fmt.Sprintf("team/%s/%d/%d", runID, turn.At.UnixNano(), i)
 		list.Child(a.pendingMessageRow(cx, id, turn.Instruction, turn.Attachments, nil))
 	}
-	return el.Div().WFull().MaxW(el.Dp(860)).Child(pendingMessageTray(cx, list, len(waiting)))
+	return pendingMessageTray(cx, list, len(waiting))
 }
 
 // Keep team history and the pending queue separate from the workbench.

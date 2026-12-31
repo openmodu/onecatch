@@ -282,7 +282,7 @@ func (a *app) sidebarSelect(id string) {
 }
 
 func (a *app) sidebarPanelHeader(cx *el.Context, peek bool) el.Element {
-	header := el.Div().Gap(8)
+	header := el.Div().Gap(14)
 	if !usesDesktopHeader(runtime.GOOS) {
 		header.Child(a.sidebarTitle(cx, peek, runtime.GOOS))
 	}
