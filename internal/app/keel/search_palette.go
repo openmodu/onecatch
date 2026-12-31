@@ -67,17 +67,32 @@ func (a *app) refreshSearchItems() {
 			task := task
 			_, location := taskLocation(task)
 			meta := categoryLabel(taskCategory(task)) + " · " + location
-			items = append(items, kit.CommandItem{Title: task.Title, Shortcut: meta, Group: "最近对话", Icon: kit.IconFile, Keywords: []string{task.Prompt, task.WorkspaceID, meta}, Action: func() { a.openTask(task) }})
+			items = append(items, kit.CommandItem{Title: task.Title, Shortcut: meta, Group: "最近对话", Icon: kit.IconFile, Keywords: []string{task.Prompt, task.WorkspaceID, meta}, Action: func() {
+				if a.teamHome() {
+					a.switchMode("workbench")
+				}
+				a.openTask(task)
+			}})
 		}
 	}
 	if a.ui.SearchCategory != "tasks" {
 		for _, workspace := range a.workspaces {
 			workspace := workspace
-			items = append(items, kit.CommandItem{Title: workspace.Name, Group: "项目", Icon: kit.IconFolder, Keywords: []string{workspace.Path}, Action: func() { a.newTask(workspace.ID) }})
+			items = append(items, kit.CommandItem{Title: workspace.Name, Group: "项目", Icon: kit.IconFolder, Keywords: []string{workspace.Path}, Action: func() {
+				if a.teamHome() {
+					a.switchMode("workbench")
+				}
+				a.newTask(workspace.ID)
+			}})
 		}
 	}
 	if a.ui.SearchCategory == "" {
-		items = append(items, kit.CommandItem{Title: "新建对话", Group: "操作", Icon: kit.IconPlus, Action: func() { a.newTask(a.workspaceID) }})
+		items = append(items, kit.CommandItem{Title: "新建对话", Group: "操作", Icon: kit.IconPlus, Action: func() {
+			if a.teamHome() {
+				a.switchMode("workbench")
+			}
+			a.newTask(a.workspaceID)
+		}})
 	}
 	a.ui.SearchPalette.SetItems(items...)
 }

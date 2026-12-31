@@ -118,12 +118,15 @@ func TestSidebarSearchAndProjectActions(t *testing.T) {
 		a := conversationFixture(t)
 		router, frame, click := alignmentRouter(el.Root(a), 1120, 800, scale)
 		nodes := router.AppendSemantics(nil)
-		for _, pair := range [][2]string{{"收起侧栏", "搜索任务"}, {"筛选任务状态", "新建项目"}} {
-			left, l := findSkillControl(nodes, pair[0])
-			right, r := findSkillControl(nodes, pair[1])
-			if !l || !r || right.Min.X-left.Max.X != 4*scale || left.Min.Y != right.Min.Y || left.Size() != right.Size() {
-				t.Fatalf("%v controls misaligned at %dx: %v %v", pair, scale, left, right)
-			}
+		search, okS := findSkillControl(nodes, "搜索任务")
+		toggle, okT := findSkillControl(nodes, "收起侧栏")
+		if !okS || !okT || search.Min.Y != toggle.Min.Y || search.Size() != toggle.Size() || toggle.Min.X <= search.Max.X {
+			t.Fatalf("sidebar header controls misaligned at %dx: search=%v toggle=%v", scale, search, toggle)
+		}
+		left, l := findSkillControl(nodes, "筛选任务状态")
+		right, r := findSkillControl(nodes, "新建项目")
+		if !l || !r || right.Min.X-left.Max.X != 4*scale || left.Min.Y != right.Min.Y || left.Size() != right.Size() {
+			t.Fatalf("project controls misaligned at %dx: %v %v", scale, left, right)
 		}
 		filter, _ := findSkillControl(nodes, "筛选任务状态")
 		click(filter)
@@ -148,7 +151,7 @@ func TestMacSearchBesideSidebarToggle(t *testing.T) {
 					if mode == "peek" {
 						inset = sidebarPeekInset
 					}
-					return el.Div().W(el.Dp(180)).P(theme.SpaceLg + inset).Child(a.sidebarTitle(cx, mode == "peek", "darwin"))
+					return el.Div().WFull().HFull().Child(el.Div().W(el.Dp(180)).P(theme.SpaceLg + inset).Child(a.sidebarTitle(cx, mode == "peek", "darwin")))
 				}))
 				router, _, click := alignmentRouter(root, 1000, 100, scale)
 				nodes := router.AppendSemantics(nil)
@@ -158,8 +161,22 @@ func TestMacSearchBesideSidebarToggle(t *testing.T) {
 				}
 				toggle, ok := findSkillControl(nodes, label)
 				search, found := findSkillControl(nodes, "搜索任务")
-				if !ok || !found || toggle.Min.X != 94*scale || search.Min.X-toggle.Max.X != 4*scale || search.Min.Y+search.Dy()/2 != 26*scale || search.Dx() != 26*scale {
-					t.Fatalf("toggle=%v search=%v", toggle, search)
+				if !ok || !found || search.Min.X != int(macSidebarToggleLeft)*scale || search.Min.Y+search.Dy()/2 != 26*scale || search.Dx() != 26*scale || toggle.Min.Y != search.Min.Y || toggle.Dx() != 26*scale {
+					t.Fatalf("search=%v toggle=%v", search, toggle)
+				}
+				if mode == "collapsed" {
+					if toggle.Min.X-search.Max.X != 4*scale {
+						t.Fatalf("collapsed search=%v toggle=%v want 4dp gap", search, toggle)
+					}
+				} else {
+					inset := 0
+					if mode == "peek" {
+						inset = int(sidebarPeekInset)
+					}
+					wantRight := (180 - int(theme.SpaceLg) - inset) * scale
+					if toggle.Max.X != wantRight {
+						t.Fatalf("%s toggle=%v want Max.X=%d", mode, toggle, wantRight)
+					}
 				}
 				click(search)
 				if a.ui.SearchPalette == nil || !a.ui.SearchPalette.Value() {

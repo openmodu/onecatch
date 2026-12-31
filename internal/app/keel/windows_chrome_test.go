@@ -58,25 +58,45 @@ func TestDesktopHeaderKeepsSidebarToggleBesideAppIcon(t *testing.T) {
 	}
 	a.applicationMenu = menu
 	for _, platform := range []string{"windows", "linux"} {
-		for _, collapsed := range []bool{false, true} {
-			a.ui.Preferences.Collapsed = collapsed
-			root := el.Root(el.ViewFunc(func(cx *el.Context) el.Element { return a.headerForPlatform(cx, platform) }))
-			router, _, _ := alignmentRouter(root, 1000, 44, 1)
-			nodes := router.AppendSemantics(nil)
-			appIcon, ok := alignmentButton(nodes, "OneCatch 应用菜单")
-			if !ok {
-				t.Fatal("app icon menu missing")
-			}
-			label := "收起侧栏"
-			if collapsed {
-				label = "展开侧栏"
-			}
-			toggle, ok := alignmentButton(nodes, label)
-			if !ok || toggle.Bounds.Min.X < appIcon.Bounds.Max.X || toggle.Bounds.Max.Y > 44 {
-				t.Fatalf("toggle not next to app icon: %v %v", appIcon.Bounds, toggle.Bounds)
+		for _, mode := range []string{"workspace", "team"} {
+			for _, collapsed := range []bool{false, true} {
+				a.ui.Preferences.Mode = mode
+				a.ui.Preferences.Collapsed = collapsed
+				root := el.Root(el.ViewFunc(func(cx *el.Context) el.Element { return a.headerForPlatform(cx, platform) }))
+				router, _, _ := alignmentRouter(root, 1000, 44, 1)
+				nodes := router.AppendSemantics(nil)
+				appIcon, ok := alignmentButton(nodes, "OneCatch 应用菜单")
+				if !ok {
+					t.Fatal("app icon menu missing")
+				}
+				label := "收起侧栏"
+				if collapsed {
+					label = "展开侧栏"
+				}
+				toggle, ok := alignmentButton(nodes, label)
+				if !ok || toggle.Bounds.Max.Y > 44 {
+					t.Fatalf("%s/%s collapsed=%v missing toggle: %v", platform, mode, collapsed, toggle.Bounds)
+				}
+				search, hasSearch := alignmentButton(nodes, "搜索任务")
+				if !hasSearch || search.Bounds.Min.X-appIcon.Bounds.Max.X != 4 {
+					t.Fatalf("%s/%s collapsed=%v search should sit 4px right of app icon: icon=%v search=%v", platform, mode, collapsed, appIcon.Bounds, search.Bounds)
+				}
+				if collapsed {
+					// When collapsed, search and toggle tuck snugly beside the app icon.
+					if toggle.Bounds.Min.X-search.Bounds.Max.X != 4 {
+						t.Fatalf("%s/%s collapsed toggle not tucked beside search: search=%v toggle=%v", platform, mode, search.Bounds, toggle.Bounds)
+					}
+				} else {
+					// When expanded, toggle aligns to the right edge of the sidebar header.
+					wantRight := int(a.ui.Preferences.SidebarWidth) - 18
+					if toggle.Bounds.Max.X != wantRight {
+						t.Fatalf("%s/%s expanded toggle not right-aligned: toggle=%v want Max.X=%d", platform, mode, toggle.Bounds, wantRight)
+					}
+				}
 			}
 		}
 	}
+	a.ui.Preferences.Mode = "workspace"
 	for _, platform := range []string{"windows", "linux"} {
 		if got := sidebarContentHeight(platform, 600); got != 556 {
 			t.Fatalf("%s sidebar footer exceeds content area: %v", platform, got)

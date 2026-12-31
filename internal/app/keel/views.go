@@ -340,27 +340,28 @@ func (a *app) headerForPlatform(cx *el.Context, platform string) el.Element {
 		if platform == "darwin" {
 			bar.Pl(macSidebarToggleLeft)
 		}
+		bar.Child(a.sidebarSearch(cx, platform, false))
 		bar.Child(iconAction(cx, "show-sidebar", "展开侧栏", "panel-left", a.toggleSidebar, false))
-		if a.ui.Preferences.Mode != "team" {
-			bar.Child(a.sidebarSearch(cx, platform, false))
-		}
 	}
 	if usesDesktopHeader(platform) {
 		bar.Px(0).Gap(0).NoShrink()
 		leading := el.Div().ID("windows-sidebar-header").Row().Items(el.Center).HFull().Px(18).Gap(4).NoShrink()
 		id, label := "hide-sidebar", "收起侧栏"
-		if a.sidebarCollapsed(cx) {
+		collapsed := a.sidebarCollapsed(cx)
+		if collapsed {
 			id, label = "show-sidebar", "展开侧栏"
+			leading.Pr(0)
 		} else {
 			leading.W(el.Dp(a.sidebarWidth(cx))).Bg(sidebarColor)
 		}
 		leading.Child(a.windowsApplicationMenu(cx))
-		leading.Child(iconAction(cx, id, label, "panel-left", a.toggleSidebar, false))
-		if a.ui.Preferences.Mode != "team" {
-			leading.Child(a.sidebarSearch(cx, platform, false))
+		leading.Child(a.sidebarSearch(cx, platform, false))
+		if !collapsed {
+			leading.Child(windowMoveArea(el.Div().Grow().HFull()))
 		}
+		leading.Child(iconAction(cx, id, label, "panel-left", a.toggleSidebar, false))
 		bar.Child(leading)
-		if !a.sidebarCollapsed(cx) {
+		if !collapsed {
 			bar.Child(el.Div().ID("windows-sidebar-header-seam").W(el.Dp(1)).HFull().Bg(seamColor).NoShrink())
 		}
 		left.Pl(18)

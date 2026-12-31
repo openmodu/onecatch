@@ -174,19 +174,29 @@ func TestSidebarToggleSharesNativeTrafficLightCenter(t *testing.T) {
 					}
 					return box
 				}
-				assertAligned := func(box image.Rectangle) {
+				assertCenter := func(box image.Rectangle, wantMinX, wantMaxX int) {
 					t.Helper()
-					if box.Min.Y+box.Dy()/2 != int(mainTitleBarHeight/2)*scale || box.Min.X != int(macSidebarToggleLeft)*scale {
-						t.Fatalf("toggle %v differs from native center %.0fdp and shared left %.0fdp", box, mainTitleBarHeight/2, macSidebarToggleLeft)
+					if box.Min.Y+box.Dy()/2 != int(mainTitleBarHeight/2)*scale {
+						t.Fatalf("toggle %v differs from native center %.0fdp", box, mainTitleBarHeight/2)
 					}
+					if wantMinX >= 0 && box.Min.X != wantMinX {
+						t.Fatalf("toggle %v want Min.X=%d", box, wantMinX)
+					}
+					if wantMaxX >= 0 && box.Max.X != wantMaxX {
+						t.Fatalf("toggle %v want Max.X=%d", box, wantMaxX)
+					}
+				}
+				sidebarW := int(a.ui.Preferences.SidebarWidth)
+				if sidebarW == 0 {
+					sidebarW = 240
 				}
 				if width >= 861 {
 					fixed := find("收起侧栏")
-					assertAligned(fixed)
+					assertCenter(fixed, -1, (sidebarW-int(theme.SpaceLg))*scale)
 					click(fixed)
 				}
 				collapsed := find("展开侧栏")
-				assertAligned(collapsed)
+				assertCenter(collapsed, int(macSidebarToggleLeft+30)*scale, -1)
 				// Open the overlay through state here; the hover lifecycle has its own
 				// real-pointer regression. Check geometry after layout settles.
 				a.ui.SidebarPeek = true
@@ -208,7 +218,7 @@ func TestSidebarToggleSharesNativeTrafficLightCenter(t *testing.T) {
 				if !ok {
 					t.Fatal("missing preview toggle")
 				}
-				assertAligned(box)
+				assertCenter(box, -1, (sidebarW+int(sidebarPeekInset)-int(theme.SpaceLg))*scale)
 			})
 		}
 	}

@@ -290,7 +290,7 @@ func (a *app) sidebarPanelHeader(cx *el.Context, peek bool) el.Element {
 }
 
 func (a *app) sidebarTitle(cx *el.Context, peek bool, platform string) el.Element {
-	title := el.Div().H(el.Dp(sidebarHeaderRowHeight))
+	title := el.Div().WFull().H(el.Dp(sidebarHeaderRowHeight))
 	toolbar := el.Div().Row().Items(el.Center).H(el.Dp(sidebarHeaderRowHeight)).WFull().Gap(4)
 	if platform == "darwin" {
 		inset := float32(0)
@@ -306,11 +306,9 @@ func (a *app) sidebarTitle(cx *el.Context, peek bool, platform string) el.Elemen
 	if peek {
 		id, label, icon = "peek-show-sidebar", "展开侧栏", "panel-left"
 	}
-	toolbar.Child(iconAction(cx, id, label, icon, a.toggleSidebar, false))
-	if a.ui.Preferences.Mode != "team" {
-		toolbar.Child(a.sidebarSearch(cx, platform, peek))
-	}
+	toolbar.Child(a.sidebarSearch(cx, platform, peek))
 	toolbar.Child(dragArea(cx, el.Div().Grow().HFull()))
+	toolbar.Child(iconAction(cx, id, label, icon, a.toggleSidebar, false))
 	return title.Child(toolbar)
 }
 
@@ -610,10 +608,11 @@ func (a *app) focusTaskSearch() {
 // The peek uses the same Sidebar instance, model and menus as the docked view.
 // It is temporary: only a click on the toggle changes the stored preference.
 func (a *app) sidebarPeek(cx *el.Context) el.Element {
-	left := float32(24)
+	left := float32(18)
 	if runtime.GOOS == "darwin" {
 		left = macSidebarToggleLeft
 	}
+	left += 30
 	probe := el.Div().ID("sidebar-peek-trigger").Absolute().Left(left).Top((mainTitleBarHeight - 28) / 2).Size(el.Dp(28))
 	position := el.Div().ID("sidebar-peek-position").Absolute().Left(sidebarPeekInset).Top(sidebarPeekInset - 1).Size(el.Dp(1))
 	trigger := el.Div().Absolute().Left(0).Top(0).Child(position)
