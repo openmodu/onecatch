@@ -193,18 +193,7 @@ func (a *app) teamConversationHeader(cx *el.Context, title string) el.Element {
 }
 
 func (a *app) teamJobMember(j team.Job) string {
-	for _, m := range a.team.snapshot.Members {
-		if j.MemberID != "" && m.ID == j.MemberID && m.Name != "" {
-			return m.Name
-		}
-	}
-	if j.Kind == "briefing" {
-		return "幕僚长"
-	}
-	if j.MemberID != "" {
-		return j.MemberID
-	}
-	return "协调员"
+	return j.MemberName(a.team.snapshot.Members)
 }
 
 func teamDesktopAlertBanner(cx *el.Context, iconName, text string) el.Element {

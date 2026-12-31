@@ -82,6 +82,10 @@ func TeamAvatar(cx *el.Context, name string, size float32) el.Element {
 		size = 32
 	}
 	radius := size / 2
+	if name == "未指定成员" {
+		return el.Div().Size(el.Dp(size)).NoShrink().Rounded(radius).Bg(theme.Subtle).Center().Child(
+			Lucide(cx, "users-round", size*.55, theme.Muted))
+	}
 	if id := resolveTeamAvatarID(name); id != "" {
 		if img := teamAvatarImages()[id]; img != nil {
 			k := teamAvatarKey{id: id, size: size}

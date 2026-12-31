@@ -963,7 +963,7 @@ func (a *client) renderTeamFeedItem(cx *el.Context, item domain.FeedItem, read b
 		}
 	}
 
-	sender := cmp.Or(strings.TrimSpace(item.From), "团队助手")
+	sender := cmp.Or(a.team.snapshot.State.FeedSender(item), "团队助手")
 	header := row().Gap(8).Child(
 		assets.TeamAvatar(cx, sender, 28),
 		el.Text(sender).Weight(font.SemiBold).TextSize(subSize).TextColor(ui.ink),
@@ -1301,7 +1301,7 @@ func (a *client) renderTeamBriefing(cx *el.Context, root *el.DivEl, wide bool, t
 					tagLabel = "阻塞"
 				}
 			}
-			sender := cmp.Or(item.From, b.Agent, "团队助手")
+			sender := cmp.Or(a.team.snapshot.State.FeedSender(item), b.Agent, "团队助手")
 			c := card().P(14).Gap(8).Child(
 				row().Gap(8).Child(
 					assets.TeamAvatar(cx, sender, 26),

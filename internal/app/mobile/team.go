@@ -1271,23 +1271,8 @@ func (a *client) teamMembers() []domain.Member {
 	return domain.DefaultMembers()
 }
 
-func (a *client) teamMemberNameByID(memberID, fallbackKind string) string {
-	memberID = strings.TrimSpace(memberID)
-	if memberID != "" {
-		for _, m := range a.teamMembers() {
-			if m.ID == memberID && strings.TrimSpace(m.Name) != "" {
-				return m.Name
-			}
-		}
-	}
-	if fallbackKind == "briefing" || fallbackKind == "menu" {
-		return "幕僚长"
-	}
-	return "协调员"
-}
-
 func (a *client) teamMemberForJob(j domain.Job) string {
-	return a.teamMemberNameByID(j.MemberID, j.Kind)
+	return j.MemberName(a.teamMembers())
 }
 
 func (a *client) teamMemberForDecision(d domain.Decision) string {
@@ -1313,7 +1298,7 @@ func (a *client) teamMemberBusy(memberID string) bool {
 		if j.Status != "running" && j.Status != "dispatching" {
 			continue
 		}
-		if j.MemberID == memberID || (j.MemberID == "" && memberID == "lead") {
+		if j.MemberID == memberID {
 			return true
 		}
 	}

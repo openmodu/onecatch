@@ -70,7 +70,7 @@ func (u *Usecase) recordOutcomeFeed(s *domain.State, j domain.Job, attention *do
 	u.appendFeed(s, domain.FeedItem{
 		ID:          stableID("feed", fmt.Sprintf("outcome:%s:%s:%d:%s", j.ID, j.RunID, j.Runs, j.Status)),
 		Kind:        "result",
-		From:        memberDisplayName(*s, j.MemberID),
+		From:        j.MemberName(s.Members),
 		Text:        text,
 		Channels:    j.Channels,
 		Brief:       brief,
@@ -78,15 +78,6 @@ func (u *Usecase) recordOutcomeFeed(s *domain.State, j domain.Job, attention *do
 		JobID:       j.ID,
 		TaskID:      j.TaskID,
 	})
-}
-
-func memberDisplayName(s domain.State, memberID string) string {
-	for _, m := range s.Members {
-		if m.ID == memberID && strings.TrimSpace(m.Name) != "" {
-			return m.Name
-		}
-	}
-	return "团队"
 }
 
 func truncateFeedText(text string, limit int) string {

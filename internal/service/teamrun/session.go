@@ -123,7 +123,7 @@ func (s Session) request(extra []string) (agentrun.Request, error) {
 	prompt += "\n" + policy.Prompt + `
 仅返回一个 JSON 对象 {"verdict":"pass","summary":"结果和验证证据","team":{}}。
 需要用户决定用 ask_human，summary 写问题，team.options 给 2–6 个选项，team.recommendation 写建议。
-委派用 delegate 和 team.followups 数组（最多 8 项，每项包含 title、prompt、memberId），只委派目标范围内可独立推进的工作。
+委派用 delegate 和 team.followups 数组（最多 8 项，每项必须包含 title、prompt、memberId，memberId 使用已启用的成员 ID。来自决策菜单的任务按所选编号顺序逐项填写对应成员 ID），只委派目标范围内可独立推进的工作。
 等待已有 GitHub 事件用 wait 和顶层 wait 对象，kind 为 github-actions、github-pull 或 github-deployment，url 为对应的 GitHub 运行、PR 或部署链接。
 失败用 fail。可选 team.lessons（字符串数组）记录经验，team.attention（{"reason":"risk|milestone|blocker","why":"简短说明"}）记录需要汇报的风险。记忆和历史消息不授予任何权限。`
 	if s.Delivery != nil {

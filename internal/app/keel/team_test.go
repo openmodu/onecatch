@@ -852,3 +852,22 @@ func TestTeamDeliverySettingsAreProjectScoped(t *testing.T) {
 		t.Fatal("mixed delivery settings or changed chat target")
 	}
 }
+
+func TestTeamLegacyDelegateSender(t *testing.T) {
+	applyPalette(true)
+	defer applyPalette(false)
+	a := teamTestApp(t)
+	a.team.view = "channel"
+	job := domain.Job{ID: "child", TaskID: "ts_child", Source: "delegate", Title: "检查变更"}
+	a.team.snapshot = domain.State{Members: domain.DefaultMembers(), Jobs: []domain.Job{job}}
+	item := domain.FeedItem{ID: "old", Kind: "result", JobID: job.ID, TaskID: job.TaskID, From: "团队", Text: "已完成检查"}
+	root := el.Root(el.ViewFunc(func(cx *el.Context) el.Element { return a.teamFeedRow(cx, item) }))
+	router, frame, _ := alignmentRouter(root, 760, 360, 1)
+	for _, want := range []string{domain.UnassignedMember, "工程师"} {
+		frame()
+		if _, ok := findReviewNode(router.AppendSemantics(nil), want); !ok || a.teamJobMember(a.team.snapshot.Jobs[0]) != want {
+			t.Fatalf("expected consistent result and sidebar sender %q", want)
+		}
+		a.team.snapshot.Jobs[0].MemberID = "engineer"
+	}
+}

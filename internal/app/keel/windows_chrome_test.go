@@ -152,7 +152,7 @@ func TestTeamMacCaptionSeparatesTextFromMoveHandle(t *testing.T) {
 	for _, scale := range []int{1, 2} {
 		root := el.Root(el.ViewFunc(func(cx *el.Context) el.Element { return a.headerForPlatform(cx, "darwin") }))
 		router, _, _ := alignmentRouter(root, 1040, int(mainTitleBarHeight), scale)
-		for _, label := range []string{"测试任务", "已完成", "协调员 · trae · gpt-5.4", "返回上一页", "任务概览", "团队操作", "展开侧栏"} {
+		for _, label := range []string{"测试任务", "已完成", "未指定成员 · trae · gpt-5.4", "返回上一页", "任务概览", "团队操作", "展开侧栏"} {
 			n, ok := alignmentNode(router.AppendSemantics(nil), label, false)
 			if !ok {
 				n, ok = alignmentButton(router.AppendSemantics(nil), label)

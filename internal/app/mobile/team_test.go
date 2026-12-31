@@ -506,6 +506,15 @@ func TestTeamChatFullAccess(t *testing.T) {
 	}
 }
 
+func TestTeamUnassignedDelegateDoesNotOccupyLead(t *testing.T) {
+	a := teamTestClient(t)
+	job := domain.Job{ID: "child", Source: "delegate", Status: "running"}
+	a.team.snapshot.State.Jobs = []domain.Job{job}
+	if a.teamMemberForJob(job) != domain.UnassignedMember || a.teamMemberBusy("lead") {
+		t.Fatal("unassigned delegation attributed to coordinator")
+	}
+}
+
 func TestTeamReviewHidesSandboxPicker(t *testing.T) {
 	a := teamTestClient(t)
 	a.mode, a.team.view = "team", "session"

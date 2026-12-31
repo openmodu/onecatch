@@ -1065,11 +1065,9 @@ func (a *app) teamFeedRow(cx *el.Context, item domain.FeedItem) el.Element {
 		)
 
 	case "result":
+		item.From = a.team.snapshot.FeedSender(item)
 		if a.team.view == "channel" || a.team.view == "job" {
 			sender := item.From
-			if sender == "" {
-				sender = "团队助手"
-			}
 			meta := el.Div().Row().Items(el.Center).Gap(8).Child(el.Text(sender).TextSize(13).Medium(), el.Text(ts).TextSize(11).TextColor(theme.Muted), a.teamCopy(cx, item.ID, item.Text))
 			body := el.Div().Grow().W(el.Dp(0)).Gap(7).Child(meta, a.teamBody(cx, item.ID, item.Text))
 			if a.team.view == "channel" && item.TaskID != "" {

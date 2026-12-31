@@ -413,7 +413,7 @@ func (u *Usecase) reconcileReports(s *domain.State, index int, reports []domain.
 				u.appendFeed(s, domain.FeedItem{
 					ID:          stableID("feed", "decision:"+id),
 					Kind:        "decision",
-					From:        memberDisplayName(*s, j.MemberID),
+					From:        j.MemberName(s.Members),
 					Text:        event.Question,
 					Channels:    j.Channels,
 					Brief:       &domain.BriefTag{Tag: "decide", Agent: j.MemberID},
@@ -446,6 +446,7 @@ func (u *Usecase) reconcileReports(s *domain.State, index int, reports []domain.
 		if j.Delivery != nil {
 			continue
 		}
+		menuMembers := selectedMenuMembers(s, parent, event)
 		for n, f := range event.Report.FollowUps {
 			if n >= 8 || parent.Depth >= 4 || len(s.Jobs) >= 2000 {
 				break
@@ -453,7 +454,15 @@ func (u *Usecase) reconcileReports(s *domain.State, index int, reports []domain.
 			if strings.TrimSpace(f.Title) == "" || strings.TrimSpace(f.Prompt) == "" || len(f.Prompt) > 100000 {
 				continue
 			}
-			child := domain.Job{ID: stableID("team", event.Key+fmt.Sprint(n)), Source: "delegate", Channels: activeChannelsOnly(*s, parent.Channels), Title: f.Title, Prompt: f.Prompt, WorkspaceID: parent.WorkspaceID, WorkflowID: "team_goal", MemberID: f.MemberID, Harness: parent.Harness, Sandbox: parent.Sandbox, ParentID: parent.ID, Depth: parent.Depth + 1, CreatedAt: u.now().UTC(), NextRun: u.now().UTC(), Status: "proposed", Enabled: true, ChildrenRound: parent.Runs}
+			memberID := strings.TrimSpace(f.MemberID)
+			if memberID == "" && menuMembers != nil {
+				memberID = menuMembers[n]
+			}
+			if memberID == "" {
+				// Do not run anonymous children under the delegating agent's profile.
+				memberID = "lead"
+			}
+			child := domain.Job{ID: stableID("team", event.Key+fmt.Sprint(n)), Source: "delegate", Channels: activeChannelsOnly(*s, parent.Channels), Title: f.Title, Prompt: f.Prompt, WorkspaceID: parent.WorkspaceID, WorkflowID: "team_goal", MemberID: memberID, Harness: memberHarness(*s, memberID), Sandbox: parent.Sandbox, ParentID: parent.ID, Depth: parent.Depth + 1, CreatedAt: u.now().UTC(), NextRun: u.now().UTC(), Status: "proposed", Enabled: true, ChildrenRound: parent.Runs}
 			// A read-only scan cannot grant itself write access. Only a prior
 			// owner opt-in for this project authorizes one bounded repair.
 			if parent.Source == "autonomous-scan" {
