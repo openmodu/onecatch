@@ -823,3 +823,32 @@ func TestTeamInlineToolApproval(t *testing.T) {
 		t.Fatal("stale permission is actionable")
 	}
 }
+
+func TestTeamDeliverySettingsAreProjectScoped(t *testing.T) {
+	applyPalette(false)
+	a := teamTestApp(t)
+	a.workspaces = []workspaces.Workspace{{ID: "a", Name: "Alpha"}, {ID: "b", Name: "Beta"}}
+	a.team.snapshot.DeliveryPolicies = map[string]domain.DeliveryPolicy{"a": {AutoPR: true}, "b": {Proactive: true}}
+	a.team.workspace.SetValue("b")
+	a.team.snapshot.DeliveryDefaults = domain.DeliveryPolicy{Proactive: true, AutoPR: true}
+	router, frame, _ := alignmentRouter(el.Root(el.ViewFunc(a.teamDeliverySettings)), 620, 600, 1)
+	m := &a.team.manage
+	if m.deliveryProject.Value() != deliveryScopeGlobal || !m.proactiveSw.Value() || !m.autoPRSw.Value() {
+		t.Fatal("expected global defaults regardless of the active chat project")
+	}
+	m.deliveryProject.SetValue("b")
+	frame()
+	if _, ok := alignmentButton(router.AppendSemantics(nil), "恢复跟随全局"); !ok || !m.proactiveSw.Value() || m.autoPRSw.Value() {
+		t.Fatal("expected project exception and reset action")
+	}
+	delete(a.team.snapshot.DeliveryPolicies, "b")
+	frame()
+	if _, ok := alignmentButton(router.AppendSemantics(nil), "恢复跟随全局"); ok || !m.autoPRSw.Value() {
+		t.Fatal("project did not resume following global settings")
+	}
+	m.deliveryProject.SetValue("a")
+	frame()
+	if m.proactiveSw.Value() || !m.autoPRSw.Value() || a.team.workspace.Value() != "b" {
+		t.Fatal("mixed delivery settings or changed chat target")
+	}
+}

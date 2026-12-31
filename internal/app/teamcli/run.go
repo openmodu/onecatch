@@ -23,6 +23,8 @@ import (
 const usage = `用法: onecatch team <命令> [--data-dir DIR] [选项]
   status                          查看调度状态和配置
   config                          查看或修改自主等级、并发、影子裁决和自动简报
+  config (--global | --project ID) [--proactive] [--auto-pr]   设置全局默认或项目例外
+  config --project ID --inherit-delivery   恢复跟随全局交付设置
   pause | resume                  暂停或恢复调度
   models --harness ID             查询服务器上的模型 ID
   member list                     列出成员、角色、Harness 和模型
@@ -129,6 +131,7 @@ func command(f *flag.FlagSet, cmd string) action {
 		}
 	case "goal add":
 		var j domain.Job
+		f.BoolVar(&j.Implementation, "implementation", false, "开发任务，自主模式完成后自动独立审查")
 		f.StringVar(&j.Title, "title", "", "目标名称")
 		f.StringVar(&j.Prompt, "prompt", "", "任务说明")
 		f.StringVar(&j.WorkspaceID, "project", "", "onecatch project list 中的项目 ID")
@@ -152,6 +155,11 @@ func policy(f *flag.FlagSet, cmd string) action {
 		p.MaxActive = f.Int("max-active", 0, "并发上限 1–16")
 		p.Judge = f.Bool("judge", false, "启用影子裁决")
 		p.AutoBriefing = f.Bool("auto-briefing", false, "启用自动简报")
+		f.BoolVar(&p.DeliveryGlobal, "global", false, "设置当前及今后本地项目的默认交付策略")
+		f.BoolVar(&p.InheritDelivery, "inherit-delivery", false, "移除项目例外，恢复跟随全局")
+		f.StringVar(&p.DeliveryProject, "project", "", "授权的本地项目 ID")
+		p.Proactive = f.Bool("proactive", false, "允许闲时巡检主动派发一个有工作区写权限的修复任务")
+		p.AutoPR = f.Bool("auto-pr", false, "允许独立工作树自动提交、推送、创建 GitHub PR 和跟踪 CI")
 	}
 	return func(ctx context.Context, s *desktop.Service) (any, error) {
 		switch cmd {
@@ -160,6 +168,11 @@ func policy(f *flag.FlagSet, cmd string) action {
 			p.MaxActive = supplied(f, "max-active", p.MaxActive)
 			p.Judge = supplied(f, "judge", p.Judge)
 			p.AutoBriefing = supplied(f, "auto-briefing", p.AutoBriefing)
+			p.Proactive = supplied(f, "proactive", p.Proactive)
+			p.AutoPR = supplied(f, "auto-pr", p.AutoPR)
+			if (p.Proactive != nil || p.AutoPR != nil) && p.DeliveryProject == "" && !p.DeliveryGlobal {
+				return nil, fmt.Errorf("请用 --global 设置全局默认或用 --project 指定授权项目")
+			}
 			if p != (teamuc.PolicyPatch{}) {
 				if err := s.UpdateTeamPolicy(ctx, p); err != nil {
 					return nil, err
@@ -174,7 +187,7 @@ func policy(f *flag.FlagSet, cmd string) action {
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"paused": st.Paused, "autonomy": st.Autonomy, "maxActive": st.MaxActive, "judgeEnabled": st.JudgeEnabled, "autoBriefing": st.AutoBriefing, "lastTickAt": st.LastTickAt, "memberCount": len(st.Members), "jobCount": len(st.Jobs)}, nil
+		return map[string]any{"paused": st.Paused, "autonomy": st.Autonomy, "maxActive": st.MaxActive, "judgeEnabled": st.JudgeEnabled, "autoBriefing": st.AutoBriefing, "deliveryDefaults": st.DeliveryDefaults, "deliveryPolicies": st.DeliveryPolicies, "lastTickAt": st.LastTickAt, "memberCount": len(st.Members), "jobCount": len(st.Jobs)}, nil
 	}
 }
 

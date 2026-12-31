@@ -181,3 +181,25 @@ func TestTeamConversationPendingQueue(t *testing.T) {
 		t.Fatal("queue refresh changed drafts")
 	}
 }
+
+func TestTeamConversationFixedSandbox(t *testing.T) {
+	applyPalette(false)
+	a := teamTestApp(t)
+	c := newConversation(a.ctx, a.backend)
+	t.Cleanup(c.cancel)
+	c.runID = "ts_review"
+	a.team.detail = c
+	a.team.log.sandbox = "read-only"
+	a.team.log.sandboxFixed = true
+	_, frame, _ := alignmentRouter(el.Root(el.ViewFunc(func(cx *el.Context) el.Element { return a.teamFollowUp(cx, c.runID, nil) })), 1100, 850, 1)
+	frame()
+	thread := a.team.threads[a.team.detail.runID]
+	if thread == nil || thread.access != nil {
+		t.Fatal("fixed review should show the access label without a picker")
+	}
+	a.team.log.sandboxFixed = false
+	frame()
+	if thread.access == nil {
+		t.Fatal("ordinary read-only session lost its permission picker")
+	}
+}

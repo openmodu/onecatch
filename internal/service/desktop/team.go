@@ -36,7 +36,7 @@ func (e teamExecutor) Run(ctx context.Context, req agentrun.Request, sink agentr
 		}
 	} else {
 		w, err := e.app.storedWorkspace(ctx, s.WorkspaceID)
-		if err != nil || w.RemoteFS != nil || w.Path != s.Path || !routineDirectoryExists(w.Path) {
+		if err != nil || w.RemoteFS != nil || (w.Hidden && s.Delivery != nil) || w.Path != s.Path || !routineDirectoryExists(w.Path) {
 			return agentrun.Result{}, errors.New("团队项目不可用或路径已变化")
 		}
 	}
@@ -48,6 +48,9 @@ func (e teamExecutor) Run(ctx context.Context, req agentrun.Request, sink agentr
 		return agentrun.Result{}, fmt.Errorf("Agent %q 已停用", s.Harness)
 	}
 	req.Sandbox = agentrun.Sandbox(access.ResolveStep(string(req.Sandbox), s.Sandbox, false))
+	if s.Delivery != nil {
+		return e.runDelivery(ctx, s, req, sink)
+	}
 	if s.ConfigurationTask == "" {
 		return e.app.runtimes.Run(ctx, req, sink)
 	}
@@ -85,7 +88,7 @@ func (e teamExecutor) Validate(ctx context.Context, j domain.Job) error {
 	if err != nil {
 		return err
 	}
-	if w.RemoteFS != nil || w.Path == "" {
+	if w.RemoteFS != nil || w.Path == "" || (w.Hidden && j.Delivery != nil) {
 		return errors.New("自主团队仅支持本地项目")
 	}
 	if j.RoutineTask != "" && !routineDirectoryExists(w.Path) {
@@ -109,6 +112,20 @@ func (e teamExecutor) prepare(ctx context.Context, j domain.Job, repair bool) (s
 		return "", err
 	}
 	return e.app.teamQueue.Prepare(j, w.Path, repair)
+}
+
+func (e teamExecutor) BriefingProjects(ctx context.Context) ([]string, error) {
+	workspaces, err := e.app.ListWorkspaces(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, w := range workspaces {
+		if !w.Hidden && w.RemoteFS == nil && w.Path != "" {
+			ids = append(ids, w.ID)
+		}
+	}
+	return ids, nil
 }
 
 func (e teamExecutor) Prepare(ctx context.Context, j domain.Job) (string, error) {
@@ -511,6 +528,12 @@ func (a *Service) SetTeamAutoBriefing(ctx context.Context, on bool) error {
 }
 
 func (a *Service) UpdateTeamPolicy(ctx context.Context, patch teamuc.PolicyPatch) error {
+	if patch.DeliveryProject != "" {
+		w, err := a.storedWorkspace(ctx, patch.DeliveryProject)
+		if err != nil || w.Hidden || w.RemoteFS != nil || w.Path == "" {
+			return errors.New("请选择可用的本地项目")
+		}
+	}
 	return a.team.UpdatePolicy(ctx, patch)
 }
 

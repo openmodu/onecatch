@@ -505,3 +505,18 @@ func TestTeamChatFullAccess(t *testing.T) {
 		t.Fatalf("access=%q picker=%v", a.team.chatSandbox, a.team.picker)
 	}
 }
+
+func TestTeamReviewHidesSandboxPicker(t *testing.T) {
+	a := teamTestClient(t)
+	a.mode, a.team.view = "team", "session"
+	job := &a.team.snapshot.State.Jobs[0]
+	job.TaskID = "ts_review"
+	a.team.session = teamSessionState{taskID: job.TaskID, jobID: job.ID, jobTitle: job.Title,
+		session: teamrun.Session{ID: job.TaskID, JobID: job.ID, Status: "running", Sandbox: "read-only", Delivery: &domain.Delivery{Stage: "review"}}}
+	w := windowtest.New(t, window.Options{Width: 390, Height: 820, Content: el.Root(a)})
+	w.Want("任务追加指令")
+	w.WantNot("会话权限")
+	w.Click("会话操作")
+	w.Want("刷新对话")
+	w.WantNot("会话权限")
+}

@@ -11,7 +11,41 @@ import (
 
 const MaxAutomaticWakes = 6
 
+// DeliveryPolicy is granted by the owner, never by a plan.
+type DeliveryPolicy struct {
+	Proactive bool `json:"proactive,omitempty"`
+	AutoPR    bool `json:"autoPR,omitempty"`
+}
+
+// DeliveryPolicyFor keeps explicit opt-outs, including all-false overrides.
+func (s State) DeliveryPolicyFor(id string) DeliveryPolicy {
+	if id == "" || id == RoutineWorkspace {
+		return DeliveryPolicy{}
+	}
+	if p, ok := s.DeliveryPolicies[id]; ok {
+		return p
+	}
+	return s.DeliveryDefaults
+}
+
+// Each step gets a separate session. All steps refer to the original goal
+// and the same checkout. Only the scheduler can set these fields.
+type Delivery struct {
+	ID         string
+	Stage      string
+	Round      int
+	AutoPR     bool
+	Proactive  bool
+	ReviewTask string
+}
+
+func (d *Delivery) FixedSandbox() bool {
+	return d != nil && (d.Stage != "develop" || d.AutoPR || d.Proactive)
+}
+
 type Job struct {
+	Implementation   bool      `json:"implementation,omitempty"`
+	Delivery         *Delivery `json:"delivery,omitempty"`
 	Kind             string    `json:"kind,omitempty"`   // "", "briefing"
 	Source           string    `json:"source,omitempty"` // owner@chat, owner, routine, briefing, delegate
 	Channels         []string  `json:"channels,omitempty"`
@@ -68,6 +102,8 @@ type ChannelPost struct {
 	At          time.Time `json:"at"`
 }
 type State struct {
+	DeliveryDefaults    DeliveryPolicy            `json:"deliveryDefaults,omitzero"`
+	DeliveryPolicies    map[string]DeliveryPolicy `json:"deliveryPolicies,omitempty"`
 	RetiredRoutineTasks map[string]bool           `json:"retiredRoutineTasks,omitempty"`
 	ReportWeek          string                    `json:"reportWeek,omitempty"`
 	AutoBriefing        bool                      `json:"autoBriefing,omitempty"`

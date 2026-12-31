@@ -120,6 +120,37 @@ func TestTeamGoal(t *testing.T) {
 	fields := bytes.Fields(out.Bytes())
 	id := string(fields[len(fields)-1])
 	run := cli(t, root)
+	run(nil, "config", "--auto-pr")
+	run(nil, "config", "--global", "--project", id, "--auto-pr")
+	run(nil, "config", "--inherit-delivery")
+	run(nil, "config", "--inherit-delivery", "--project", id, "--auto-pr")
+	run(nil, "config", "--project", "missing", "--proactive")
+	var state domain.State
+	run(&state, "config", "--project", id, "--proactive", "--auto-pr")
+	if p := state.DeliveryPolicies[id]; !p.Proactive || !p.AutoPR {
+		t.Fatal(p)
+	}
+	state = domain.State{}
+	run(&state, "config", "--project", id, "--auto-pr=false")
+	if p := state.DeliveryPolicies[id]; !p.Proactive || p.AutoPR {
+		t.Fatal(p)
+	}
+	run(&state, "config", "--global", "--auto-pr")
+	if !state.DeliveryDefaults.AutoPR || state.DeliveryPolicyFor(id).AutoPR {
+		t.Fatal("existing project exception lost")
+	}
+	state = domain.State{}
+	run(&state, "config", "--project", id, "--inherit-delivery")
+	if len(state.DeliveryPolicies) != 0 || !state.DeliveryPolicyFor(id).AutoPR {
+		t.Fatal("expected project to inherit global PR policy")
+	}
+	state = domain.State{}
+	run(&state, "config", "--project", id, "--auto-pr=false")
+	state = domain.State{}
+	run(&state, "status")
+	if p, ok := state.DeliveryPolicies[id]; !ok || p.AutoPR || !state.DeliveryPolicyFor("other").AutoPR {
+		t.Fatal("all-false exception must survive reload")
+	}
 	var j domain.Job
 	args := []string{"goal", "add", "--project", id, "--member", "engineer", "--title", "Review", "--prompt", "check"}
 	run(nil, append(args, "--sandbox", "unknown")...)

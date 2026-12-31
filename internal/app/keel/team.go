@@ -1309,6 +1309,15 @@ func (a *app) teamChatComposer(cx *el.Context) el.Element {
 	return teamInputWrap(box)
 }
 
+func (a *app) teamChatProjectAvailable(id string) bool {
+	for _, w := range a.workspaces {
+		if w.ID == id && !w.Hidden && w.RemoteFS == nil {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *app) teamComposerWorkspacePicker(cx *el.Context) el.Element {
 	if a.team.chatWorkspacePop == nil {
 		pop := kit.Popover(el.ViewFunc(func(cx *el.Context) el.Element {

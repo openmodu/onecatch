@@ -13,6 +13,7 @@ import (
 	"github.com/dyike/keel/ui/theme"
 	uiassets "github.com/openmodu/onecatch/internal/app/keel/assets"
 	domain "github.com/openmodu/onecatch/internal/domain/team"
+	teamuc "github.com/openmodu/onecatch/internal/usecase/team"
 )
 
 type teamManagement struct {
@@ -33,6 +34,8 @@ type teamManagement struct {
 	memberHarness         *kit.SelectView
 	memory                domain.Memory
 	memoryOpen            bool
+	deliveryProject       *kit.SelectView
+	proactiveSw, autoPRSw *filledToggle
 	policy                *kit.SelectView
 	maxActiveInput        *kit.NumberInputView
 	autoBriefingSw        *filledToggle
@@ -491,7 +494,7 @@ func (a *app) teamSettingsPolicyGroups() []kit.SettingGroup {
 				},
 				{
 					Label:       "闲时幕僚长巡检",
-					Description: "无活跃任务且间隔满 12 小时后只读扫描并给出候选菜单。",
+					Description: "空闲时每隔至少 12 小时只读巡检一个项目。自主模式会轮换本地项目，默认给出候选菜单。",
 					Keywords:    []string{"幕僚长", "巡检", "闲时", "简报"},
 					Control:     el.ViewFunc(a.teamPolicyAutoBriefingControl),
 				},
@@ -510,6 +513,10 @@ func (a *app) teamSettingsPolicyGroups() []kit.SettingGroup {
 			},
 		},
 		{
+			Title: "项目交付",
+			Items: []kit.SettingItem{{Label: "项目交付", Keywords: []string{"PR", "CI", "审查", "主动修复", "返修"}, Content: el.ViewFunc(a.teamDeliverySettings)}},
+		},
+		{
 			Title: "硬门控保护（Hard Gates）",
 			Items: []kit.SettingItem{{
 				Label:    "自定义永久硬门控",
@@ -526,6 +533,95 @@ func (a *app) teamSettingsPolicyGroups() []kit.SettingGroup {
 			}},
 		},
 	}
+}
+
+const deliveryScopeGlobal = "delivery/global"
+
+func (a *app) teamDeliverySettings(cx *el.Context) el.Element {
+	s := &a.team
+	m := &s.manage
+	projects := a.teamWorkspaceOptions(kit.SelectOption{Value: deliveryScopeGlobal, Label: "全局默认"})
+	exceptions := 0
+	for i := 1; i < len(projects); i++ {
+		if _, ok := s.snapshot.DeliveryPolicies[projects[i].Value]; ok {
+			projects[i].Label += " · 单独设置"
+			exceptions++
+		} else {
+			projects[i].Label += " · 跟随全局"
+		}
+	}
+	if m.deliveryProject == nil {
+		m.deliveryProject = teamSelect(deliveryScopeGlobal, projects...).Hint("适用范围")
+	}
+	m.deliveryProject.SetEntries(projects...)
+	m.deliveryProject.SetDisabled(s.busy)
+	id := m.deliveryProject.Value()
+	if id == deliveryScopeGlobal || !a.teamChatProjectAvailable(id) {
+		if id != deliveryScopeGlobal {
+			m.deliveryProject.SetValue(deliveryScopeGlobal)
+		}
+		id = ""
+	}
+	save := func(patch teamuc.PolicyPatch) {
+		patch.DeliveryProject, patch.DeliveryGlobal = id, id == ""
+		a.teamAction(func(ctx context.Context) error { return a.backend.service.UpdateTeamPolicy(ctx, patch) })
+	}
+	p := s.snapshot.DeliveryDefaults
+	hint := "适用于当前和新增的本地项目。"
+	if exceptions > 0 {
+		hint += fmt.Sprintf("已单独设置的 %d 个项目不受影响。", exceptions)
+	}
+	scope := el.Div().Row().Items(el.Center).WFull().Gap(12).Child(
+		el.Text("适用范围").TextSize(14).MaxLines(1),
+		el.Div().Grow().W(el.Dp(0)).Bg(theme.Subtle).Rounded(8).Child(m.deliveryProject.Render(cx)))
+	if id != "" {
+		p = s.snapshot.DeliveryPolicyFor(id)
+		hint = "当前跟随全局。修改后，这两项设置将由该项目单独管理。"
+		if _, ok := s.snapshot.DeliveryPolicies[id]; ok {
+			hint = "该项目已单独设置，不受全局调整影响。"
+			reset := teamActionBtn("恢复跟随全局", func() {
+				save(teamuc.PolicyPatch{InheritDelivery: true})
+			}, false)
+			reset.SetDisabled(s.busy)
+			scope.Child(reset.Render(cx))
+		}
+	}
+	root := el.Div().WFull().Gap(14).Child(
+		el.Text("自主模式下，开发完成后自动独立审查，发现问题最多返修 3 轮。").TextSize(13).TextColor(theme.Muted).LineHeight(1.5),
+		el.Div().WFull().Gap(6).Child(scope, el.Text(hint).TextSize(12).TextColor(theme.Muted).LineHeight(1.5)))
+	toggle := func(label, detail string, on bool, proactive bool) el.Element {
+		slot := &m.autoPRSw
+		if proactive {
+			slot = &m.proactiveSw
+		}
+		if *slot == nil {
+			*slot = newFilledToggle(label, on, false)
+		}
+		sw := *slot
+		sw.SetValue(on)
+		sw.hideLabel = true
+		sw.SetDisabled(s.busy)
+		sw.onChange = func(value bool) {
+			var patch teamuc.PolicyPatch
+			if proactive {
+				patch.Proactive = &value
+			} else {
+				patch.AutoPR = &value
+			}
+			save(patch)
+		}
+		text := el.Div().Grow().W(el.Dp(0)).Gap(4).Child(
+			el.Text(label).TextSize(14).Medium(),
+			el.Text(detail).TextSize(13).TextColor(theme.Muted).LineHeight(1.5))
+		return el.Div().WFull().Row().Gap(16).Items(el.Center).Child(text, sw.Render(cx))
+	}
+	root.Child(el.Div().WFull().H(el.Dp(1)).Bg(seamColor), toggle("巡检后主动修复", "需开启闲时巡检。每次最多派发一个低风险修复，允许工程师写入工作区。", p.Proactive, true),
+		el.Div().WFull().H(el.Dp(1)).Bg(seamColor),
+		toggle("自动创建 GitHub PR", "GitHub 项目在独立工作树开发，审查通过后提交、推送分支、创建 PR 并跟踪 CI。需登录 gh，不自动合并。其他平台跟随全局时仅在本地开发和审查。", p.AutoPR, false))
+	if s.snapshot.Autonomy != "autonomous" {
+		root.Child(el.Text("切换为自主等级后生效").TextSize(12).TextColor(theme.Muted))
+	}
+	return root
 }
 
 func (a *app) teamPolicyAutonomyControl(cx *el.Context) el.Element {

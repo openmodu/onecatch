@@ -36,6 +36,7 @@ type BrainRequest struct {
 }
 
 type BrainAction struct {
+	Implementation  bool          `json:"implementation,omitempty"`
 	Type            string        `json:"type"`
 	Title           string        `json:"title,omitempty"`
 	Prompt          string        `json:"prompt,omitempty"`

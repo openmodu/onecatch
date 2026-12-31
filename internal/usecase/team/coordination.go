@@ -34,9 +34,55 @@ func (u *Usecase) Configure(ctx context.Context, autonomy string, maxActive int)
 
 // PolicyPatch leaves omitted settings untouched, even when another process updates the team.
 type PolicyPatch struct {
-	Autonomy            *string
-	MaxActive           *int
-	Judge, AutoBriefing *bool
+	Autonomy                        *string
+	MaxActive                       *int
+	Judge, AutoBriefing             *bool
+	DeliveryProject                 string
+	DeliveryGlobal, InheritDelivery bool
+	Proactive, AutoPR               *bool
+}
+
+func (u *Usecase) updateDeliveryPolicy(s *domain.State, p PolicyPatch) error {
+	id := p.DeliveryProject
+	hasValues := p.Proactive != nil || p.AutoPR != nil
+	if !p.DeliveryGlobal && id == "" && !hasValues && !p.InheritDelivery {
+		return nil
+	}
+	if p.DeliveryGlobal == (id != "") || id == domain.RoutineWorkspace || id != strings.TrimSpace(id) {
+		return errors.New("请选择全局默认或一个本地项目")
+	}
+	if p.InheritDelivery {
+		if hasValues || p.DeliveryGlobal {
+			return errors.New("恢复跟随全局时只能指定项目")
+		}
+		delete(s.DeliveryPolicies, id)
+		u.audit(s, "delivery.inherit", id, "跟随全局")
+		return nil
+	}
+	if !hasValues {
+		return errors.New("请指定要更新的交付设置")
+	}
+	policy := s.DeliveryDefaults
+	if !p.DeliveryGlobal {
+		policy = s.DeliveryPolicyFor(id)
+	}
+	if p.Proactive != nil {
+		policy.Proactive = *p.Proactive
+	}
+	if p.AutoPR != nil {
+		policy.AutoPR = *p.AutoPR
+	}
+	if p.DeliveryGlobal {
+		s.DeliveryDefaults = policy
+		id = "team"
+	} else {
+		if s.DeliveryPolicies == nil {
+			s.DeliveryPolicies = make(map[string]domain.DeliveryPolicy)
+		}
+		s.DeliveryPolicies[id] = policy
+	}
+	u.audit(s, "delivery.policy", id, fmt.Sprintf("proactive=%v autoPR=%v", policy.Proactive, policy.AutoPR))
+	return nil
 }
 
 func (u *Usecase) UpdatePolicy(ctx context.Context, p PolicyPatch) error {
@@ -45,6 +91,9 @@ func (u *Usecase) UpdatePolicy(ctx context.Context, p PolicyPatch) error {
 		return errors.New("无效的自主等级或并发上限")
 	}
 	return u.change(ctx, func(s *domain.State) error {
+		if err := u.updateDeliveryPolicy(s, p); err != nil {
+			return err
+		}
 		if p.Autonomy != nil {
 			s.Autonomy = *p.Autonomy
 		}
@@ -394,6 +443,9 @@ func (u *Usecase) reconcileReports(s *domain.State, index int, reports []domain.
 			s.Memories = append(s.Memories, domain.Memory{ID: stableID("memory", event.Key+fmt.Sprint(n)), Category: domain.MemoryLessons, Text: lesson, WorkspaceID: parent.WorkspaceID, Source: parent.ID, UpdatedAt: u.now().UTC()})
 			u.audit(s, "memory.proposed", parent.ID, lesson)
 		}
+		if j.Delivery != nil {
+			continue
+		}
 		for n, f := range event.Report.FollowUps {
 			if n >= 8 || parent.Depth >= 4 || len(s.Jobs) >= 2000 {
 				break
@@ -402,10 +454,30 @@ func (u *Usecase) reconcileReports(s *domain.State, index int, reports []domain.
 				continue
 			}
 			child := domain.Job{ID: stableID("team", event.Key+fmt.Sprint(n)), Source: "delegate", Channels: activeChannelsOnly(*s, parent.Channels), Title: f.Title, Prompt: f.Prompt, WorkspaceID: parent.WorkspaceID, WorkflowID: "team_goal", MemberID: f.MemberID, Harness: parent.Harness, Sandbox: parent.Sandbox, ParentID: parent.ID, Depth: parent.Depth + 1, CreatedAt: u.now().UTC(), NextRun: u.now().UTC(), Status: "proposed", Enabled: true, ChildrenRound: parent.Runs}
+			// A read-only scan cannot grant itself write access. Only a prior
+			// owner opt-in for this project authorizes one bounded repair.
+			if parent.Source == "autonomous-scan" {
+				if n > 0 || event.Verdict != "delegate" || parent.WakeCount > 0 {
+					break
+				}
+				if s.AutoBriefing && s.Autonomy == "autonomous" && s.DeliveryPolicyFor(parent.WorkspaceID).Proactive && parent.Enabled && parent.Kind == "briefing" {
+					child.MemberID, child.Source, child.Sandbox = "engineer", "proactive", "workspace-write"
+					child.Implementation = true
+					child.Harness = memberHarness(*s, "engineer")
+					for _, old := range s.Jobs {
+						if old.WorkspaceID == child.WorkspaceID && old.Source == "proactive" && old.Title == child.Title && (domain.Busy(old.Status) || old.Status == "scheduled" || u.now().Sub(old.CreatedAt) < 24*time.Hour) {
+							child.Status = "rejected"
+							child.Enabled = false
+							child.Summary = "相同事项已在处理或 24 小时内已派发"
+							break
+						}
+					}
+				}
+			}
 			if domain.Validate(child) != nil {
 				continue
 			}
-			if s.Autonomy == "autonomous" || s.Autonomy == "assisted" && child.Sandbox == "read-only" {
+			if child.Enabled && (s.Autonomy == "autonomous" || s.Autonomy == "assisted" && child.Sandbox == "read-only") {
 				child.Status = "scheduled"
 			}
 			s.Jobs = append(s.Jobs, child)
@@ -422,6 +494,9 @@ func (u *Usecase) childrenReady(s domain.State, parent domain.Job) (bool, string
 			continue
 		}
 		found = true
+		if j.Delivery != nil && pendingChildren(s, j) {
+			return false, ""
+		}
 		if j.Status != "completed" && j.Status != "rejected" && j.Status != "cancelled" {
 			return false, ""
 		}
@@ -457,6 +532,9 @@ func (u *Usecase) EditGoal(ctx context.Context, input domain.Job) error {
 				if domain.Busy(observed.Status) {
 					return errors.New("关联任务仍在运行，请先结束运行")
 				}
+			}
+			if j.Delivery != nil && (j.Delivery.Stage != "develop" || pendingChildren(*s, *j)) {
+				return errors.New("交付阶段请从原始目标管理")
 			}
 			if err := validateMember(*s, input); err != nil {
 				return err

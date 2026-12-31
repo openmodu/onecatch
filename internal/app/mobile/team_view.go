@@ -1697,6 +1697,10 @@ func (a *client) renderTeamJobFollowUpBar(cx *el.Context, job domain.Job, wide b
 	if a.team.view == "session" && a.team.session.taskID == job.TaskID && a.team.session.session.Status != "" {
 		status = a.team.session.session.Status
 	}
+	var onAccess func()
+	if !a.teamJobSandboxFixed(job) {
+		onAccess = func() { a.openTeamJobSandboxPicker(job) }
+	}
 	send := func() { a.sendTeamJobFollowUp(job) }
 	if status == "cancelling" {
 		// Keep the draft editable while the old turn releases its lease.
@@ -1721,7 +1725,7 @@ func (a *client) renderTeamJobFollowUpBar(cx *el.Context, job domain.Job, wide b
 		leftLabel:   "添加图片",
 		leftActive:  len(pendingImgs) > 0,
 		onLeft:      func() { a.pickTeamJobImages(job.ID) },
-		onAccess:    func() { a.openTeamJobSandboxPicker(job) },
+		onAccess:    onAccess,
 		onSend:      send,
 		onStop:      func() { a.teamJobAction(job.ID, "cancel", "已提交取消请求") },
 	})
@@ -2208,7 +2212,8 @@ func (a *client) renderTeamOverlay(cx *el.Context) el.Element {
 		sess := s.session
 		job, hasJob := a.findTeamJob(cmp.Or(s.jobID, a.team.jobID))
 		statusRaw := cmp.Or(sess.Status, job.Status)
-		accessOpen := a.team.picker == teamPickerSessionSandbox
+		canChangeAccess := hasJob && !a.teamJobSandboxFixed(job)
+		accessOpen := canChangeAccess && a.team.picker == teamPickerSessionSandbox
 		items := []pullDownMenuItem{}
 		if hasJob {
 			items = append(items, pullDownMenuItem{
@@ -2220,6 +2225,8 @@ func (a *client) renderTeamOverlay(cx *el.Context) el.Element {
 					a.openTeamView("job")
 				},
 			})
+		}
+		if canChangeAccess {
 			sb := a.effectiveTeamJobSandbox(job)
 			accessIcon, accessFg, _ := sandboxVisual(sb)
 			items = append(items, pullDownMenuItem{
@@ -2276,7 +2283,7 @@ func (a *client) renderTeamOverlay(cx *el.Context) el.Element {
 		}
 
 		var sub *cascadingSubmenu
-		if accessOpen && hasJob {
+		if accessOpen {
 			target := a.team.sandboxTargetJob
 			if target.ID == "" {
 				target = job

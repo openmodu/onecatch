@@ -334,6 +334,7 @@ type teamLog struct {
 	offset, seq                          int64
 	title, status, summary, err          string
 	workspaceID, harness, model, sandbox string
+	sandboxFixed                         bool
 	reading, refreshPending              bool
 	canRetryDsh, dshWaiting              bool
 	waiting                              []teamrun.Turn
@@ -376,6 +377,9 @@ func (a *app) pollTeamConversation() {
 				changed = true
 			}
 			changed = changed || l.err != "" || session.Status != l.status || l.summary != session.Summary || l.workspaceID != session.WorkspaceID || l.harness != session.Harness || l.model != session.Model || l.sandbox != session.Sandbox || l.attempt != session.Attempt
+			fixed := teamrun.SandboxFixed(session.Policy, session.Delivery)
+			changed = changed || l.sandboxFixed != fixed
+			l.sandboxFixed = fixed
 			changed = c.team.pending.sync(session) || changed
 			canRetry, waitingDsh := session.CanRetryDsh(), session.Status == "queued" && session.DshResume != nil
 			changed = changed || l.canRetryDsh != canRetry || l.dshWaiting != waitingDsh

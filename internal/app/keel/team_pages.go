@@ -13,6 +13,7 @@ import (
 	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/markdown"
 	"github.com/dyike/keel/ui/theme"
+	accessui "github.com/openmodu/onecatch/internal/app/access"
 	uiassets "github.com/openmodu/onecatch/internal/app/keel/assets"
 	domain "github.com/openmodu/onecatch/internal/domain/team"
 	desktopservice "github.com/openmodu/onecatch/internal/service/desktop"
@@ -483,7 +484,12 @@ func (a *app) teamFollowUp(cx *el.Context, runID string, waiting []teamrun.Turn)
 		wrap.Child(el.Text(t.err).TextSize(12).TextColor(accessWarningColor()).Px(24))
 	}
 	box := teamInputBar("team-follow-composer").Pl(14).Child(messageEditor(cx, input).Grow().W(el.Dp(0)))
-	if c := a.team.detail; c != nil && c.runID == runID && a.team.log.sandbox != "" {
+	c := a.team.detail
+	showAccess := c != nil && c.runID == runID && a.team.log.sandbox != ""
+	if showAccess && a.team.log.sandboxFixed {
+		value := a.team.log.sandbox
+		box.Child(accessValue(cx, value, uiText(accessui.For(value).Label)+" · 已固定"))
+	} else if showAccess {
 		if t.access == nil {
 			t.access = newAccessSelect().OnChange(func(value string) {
 				jobID := a.team.log.jobID

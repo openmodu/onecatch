@@ -89,6 +89,8 @@ type FollowUp struct {
 	MemberID string `json:"memberId,omitempty"`
 }
 type Report struct {
+	Review         string        `json:"review,omitempty"`
+	Changed        bool          `json:"changed,omitempty"`
 	Reason         string        `json:"reason,omitempty"`
 	FollowUps      []FollowUp    `json:"followups,omitempty"`
 	Lessons        []string      `json:"lessons,omitempty"`

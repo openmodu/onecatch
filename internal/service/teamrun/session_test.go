@@ -1,6 +1,8 @@
 package teamrun
 
 import (
+	domain "github.com/openmodu/onecatch/internal/domain/team"
+	"strings"
 	"testing"
 
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
@@ -110,5 +112,46 @@ func TestSessionFinishPreservesTolerantAttentionAndLessons(t *testing.T) {
 	}
 	if rep.Attention == nil || rep.Attention.Reason != "risk" || rep.Attention.Why != "风险 A；风险 B" {
 		t.Fatalf("attention=%#v", rep.Attention)
+	}
+}
+
+func TestDeliveryRequiresExplicitReview(t *testing.T) {
+	for _, tc := range []struct{ msg, want string }{
+		{`{"verdict":"pass","summary":"ok"}`, "failed"},
+		{`{"verdict":"pass","summary":"ok","team":{"review":"approved","followups":[{"title":"skip","prompt":"do something else"}]}}`, "failed"},
+		{`{"verdict":"pass","summary":"问题","team":{"review":"changes_requested"}}`, "completed"},
+		{`{"verdict":"pass","summary":"已检查","team":{"review":"approved"}}`, "completed"},
+	} {
+		s := Session{Policy: "team_goal", Delivery: &domain.Delivery{Stage: "review"}}
+		s.finish(agentrun.Result{Succeeded: true, FinalMessage: tc.msg}, nil)
+		if s.Status != tc.want {
+			t.Fatalf("%s: status %s", tc.msg, s.Status)
+		}
+	}
+	s := Session{Policy: "team_chief_of_staff", ProactiveScan: true, Pending: []Turn{{Instruction: "scan"}}, Sandbox: "read-only"}
+	req, err := s.request(nil)
+	if err != nil || !strings.Contains(req.Prompt, "直接委派一项修复") || strings.Contains(req.Prompt, "仅在确认后委派") || req.Sandbox != agentrun.SandboxReadOnly {
+		t.Fatal("conflicting scan instructions or access")
+	}
+}
+
+func TestTeamSandboxFixed(t *testing.T) {
+	for _, tc := range []struct {
+		policy   string
+		delivery *domain.Delivery
+		fixed    bool
+	}{
+		{"team_goal", nil, false},
+		{"team_chief_of_staff", nil, true},
+		{"team_judge", nil, true},
+		{"team_goal", &domain.Delivery{Stage: "develop"}, false},
+		{"team_goal", &domain.Delivery{Stage: "develop", AutoPR: true}, true},
+		{"team_goal", &domain.Delivery{Stage: "develop", Proactive: true}, true},
+		{"team_goal", &domain.Delivery{Stage: "review"}, true},
+		{"team_goal", &domain.Delivery{Stage: "fix"}, true},
+	} {
+		if SandboxFixed(tc.policy, tc.delivery) != tc.fixed {
+			t.Errorf("policy %s delivery %+v: expected fixed=%v", tc.policy, tc.delivery, tc.fixed)
+		}
 	}
 }

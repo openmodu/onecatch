@@ -132,10 +132,10 @@ func (q *Queue) Prepare(j team.Job, path string, repair bool) (string, error) {
 		prefix = projectSessionPrefix
 	}
 	now := time.Now().UTC()
-	s := Session{ID: prefix + rand.Text(), JobID: j.ID, Title: j.Title, Goal: j.Prompt, WorkspaceID: j.WorkspaceID, Path: path, Policy: j.WorkflowID, Harness: j.Harness, Model: j.Model, Sandbox: j.Sandbox, Context: j.Context, Status: "ready", Created: now, Updated: now, Pending: []Turn{{Instruction: j.Prompt, At: now}}, Repair: repair}
+	s := Session{ProactiveScan: j.Source == "autonomous-scan", Delivery: j.Delivery, ID: prefix + rand.Text(), JobID: j.ID, Title: j.Title, Goal: j.Prompt, WorkspaceID: j.WorkspaceID, Path: path, Policy: j.WorkflowID, Harness: j.Harness, Model: j.Model, Sandbox: j.Sandbox, Context: j.Context, Status: "ready", Created: now, Updated: now, Pending: []Turn{{Instruction: j.Prompt, At: now}}, Repair: repair}
 	// Keep separate dispatch logs while resuming the native Agent thread.
 	// The next model can use that thread within the same runtime and permissions.
-	if !repair && IsSession(j.PreviousTaskID) {
+	if !repair && j.Delivery == nil && IsSession(j.PreviousTaskID) {
 		prev, err := q.Read(j.PreviousTaskID)
 		sameRule := j.RoutineTask != "" && j.Source != "" && (prev.RoutineSource == j.Source || prev.RoutineSource == "" && j.WorkspaceID == team.RoutineWorkspace)
 		if err == nil && !prev.Repair && prev.Status == "completed" && len(prev.Pending) == 0 &&
@@ -215,6 +215,9 @@ func (q *Queue) enqueue(ctx context.Context, id, instruction string, attachments
 		}
 		if s.DshResume != nil && s.Status == "paused" {
 			return errors.New("上一条消息未发送，请先恢复 DSH 会话或取消任务")
+		}
+		if s.Delivery != nil && (s.Delivery.Stage == "publish" || s.Delivery.Stage == "checks") && (instruction != "" || len(attachments) > 0) {
+			return errors.New("系统交付步骤不接受追加消息，请打开开发任务")
 		}
 		if instruction == "" && len(attachments) == 0 {
 			if s.Status != "ready" {
@@ -318,6 +321,9 @@ func (q *Queue) SetSandbox(ctx context.Context, id, sandbox string) error {
 		policy, err := Lookup(s.Policy)
 		if err != nil {
 			return err
+		}
+		if s.Delivery.FixedSandbox() {
+			return errors.New("交付步骤的权限已固定")
 		}
 		if policy.ReadOnly && sandbox != "read-only" {
 			return errors.New("该执行策略仅允许只读访问")

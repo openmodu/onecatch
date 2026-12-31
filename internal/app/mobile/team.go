@@ -1028,6 +1028,15 @@ func (a *client) effectiveTeamJobSandbox(job domain.Job) string {
 	return cmp.Or(strings.TrimSpace(job.Sandbox), "workspace-write")
 }
 
+func (a *client) teamJobSandboxFixed(job domain.Job) bool {
+	policy, delivery := job.WorkflowID, job.Delivery
+	if a.team.view == "session" && a.team.session.taskID == job.TaskID {
+		s := &a.team.session.session
+		policy, delivery = cmp.Or(s.Policy, policy), cmp.Or(s.Delivery, delivery)
+	}
+	return teamrun.SandboxFixed(policy, delivery)
+}
+
 func (a *client) openTeamJobSandboxPicker(job domain.Job) {
 	status := job.Status
 	if a.team.view == "session" && a.team.session.taskID == job.TaskID && a.team.session.session.Status != "" {

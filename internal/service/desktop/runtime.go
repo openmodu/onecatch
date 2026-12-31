@@ -250,6 +250,10 @@ func (r *RuntimeRegistry) SupportsInteractivePermissions(runtime agentrun.Runtim
 }
 
 func (r *RuntimeRegistry) Run(ctx context.Context, request agentrun.Request, sink agentrun.Sink) (agentrun.Result, error) {
+	return r.run(ctx, request, sink, true)
+}
+
+func (r *RuntimeRegistry) run(ctx context.Context, request agentrun.Request, sink agentrun.Sink, interactivePermissions bool) (agentrun.Result, error) {
 	r.mu.RLock()
 	engine := r.engine
 	runtimeSettings := r.settings[string(request.Runtime)]
@@ -291,7 +295,7 @@ func (r *RuntimeRegistry) Run(ctx context.Context, request agentrun.Request, sin
 	if request.InterruptGrace <= 0 {
 		request.InterruptGrace = interruptGrace
 	}
-	if engine.SupportsInteractivePermissions(request.Runtime, request.Sandbox) && request.RunID != "" && request.PermissionHandler == nil {
+	if interactivePermissions && engine.SupportsInteractivePermissions(request.Runtime, request.Sandbox) && request.RunID != "" && request.PermissionHandler == nil {
 		runID, stepRunID, grant := request.RunID, request.StepRunID, request.FullAccessGranted
 		request.PermissionHandler = func(ctx context.Context, permission agentrun.PermissionRequest) (agentrun.PermissionDecision, error) {
 			return r.awaitPermissionWithGrant(ctx, runID, stepRunID, permission, grant)

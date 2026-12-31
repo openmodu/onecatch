@@ -56,6 +56,9 @@ func (u *Usecase) recordOutcomeFeed(s *domain.State, j domain.Job, attention *do
 		summary = strings.TrimSpace(j.Error)
 	}
 	prefix := "已完成：" + j.Title
+	if j.Delivery != nil {
+		prefix = "交付进展：" + j.Title
+	}
 	if j.Status == "failed" {
 		prefix = "需要关注（失败）：" + j.Title
 	}
@@ -274,7 +277,8 @@ func buildBrainPrompt(s domain.State, req domain.BrainRequest) string {
 	b.WriteString("\n只返回一个 JSON 对象，不要包含额外解释：\n")
 	b.WriteString("{\"reply\":\"给老板的简洁中文回复\",\"actions\":[...]}\n")
 	b.WriteString("支持的 action type：\n")
-	b.WriteString("- create_goal: {\"type\":\"create_goal\",\"title\":\"简短标题\",\"prompt\":\"清晰可执行的目标和验收标准\",\"workspaceId\":\"项目ID\",\"workflowId\":\"team_lead或team_goal\",\"memberId\":\"成员ID如lead/engineer/reviewer/researcher\",\"sandbox\":\"沿用当前默认权限（full、workspace-write 或 read-only），省略此字段即可继承\",\"channels\":[\"已有频道slug或对象\"]}\n")
+	b.WriteString("代码实现、修复和重构使用 engineer 并设置 implementation=true，提示词保留用户的范围和验收要求。纯问答、调查、只读检查和单独 Review 不设置此字段。不得自行扩大权限或承诺已发布。\n")
+	b.WriteString("- create_goal: {\"type\":\"create_goal\",\"title\":\"简短标题\",\"prompt\":\"清晰可执行的目标和验收标准\",\"workspaceId\":\"项目ID\",\"workflowId\":\"team_lead或team_goal\",\"implementation\":false,\"memberId\":\"成员ID如lead/engineer/reviewer/researcher\",\"sandbox\":\"沿用当前默认权限（full、workspace-write 或 read-only），省略此字段即可继承\",\"channels\":[\"已有频道slug或对象\"]}\n")
 	b.WriteString("- request_briefing: {\"type\":\"request_briefing\",\"workspaceId\":\"项目ID\"}\n")
 	b.WriteString("- manage_channel: {\"type\":\"manage_channel\",\"channelSlug\":\"留空新建\",\"channelName\":\"主题名\",\"channelGoal\":\"一句话主题目标\",\"archived\":false}\n")
 	b.WriteString("- update_goal: {\"type\":\"update_goal\",\"jobId\":\"目标ID\",\"title\":\"...\",\"prompt\":\"...\",\"sandbox\":\"...\"}\n")
@@ -424,6 +428,9 @@ func (u *Usecase) executeBrainActions(ctx context.Context, s domain.State, req d
 			// The planner can narrow access, never grant more than the owner selected.
 			sandbox = access.Limit(sandbox, defaultSandbox)
 			memberID := strings.TrimSpace(act.MemberID)
+			if memberID == "" && act.Implementation {
+				memberID = "engineer"
+			}
 			if memberID == "" {
 				memberID = defaultLeadMember(s)
 			}
@@ -455,15 +462,16 @@ func (u *Usecase) executeBrainActions(ctx context.Context, s domain.State, req d
 				prompt = "老板原始请求：" + req.Text + "\n在团队目录检查 config.toml 和 settings.json，按老板要求维护 [[routine]]，保留其他规则。需要决定时先提问。不要执行计划中的工作。\n" + prompt
 			}
 			created, err := u.Add(ctx, domain.Job{
-				Source:      "owner@chat",
-				Channels:    channelSlugs,
-				Title:       title,
-				Prompt:      prompt,
-				WorkspaceID: wsID,
-				WorkflowID:  wfID,
-				MemberID:    memberID,
-				Harness:     harness,
-				Sandbox:     sandbox,
+				Source:         "owner@chat",
+				Implementation: act.Implementation,
+				Channels:       channelSlugs,
+				Title:          title,
+				Prompt:         prompt,
+				WorkspaceID:    wsID,
+				WorkflowID:     wfID,
+				MemberID:       memberID,
+				Harness:        harness,
+				Sandbox:        sandbox,
 			})
 			if err != nil {
 				failures = append(failures, "创建目标失败："+err.Error())

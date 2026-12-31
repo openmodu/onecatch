@@ -81,7 +81,7 @@ func (u *Usecase) Add(ctx context.Context, j domain.Job) (domain.Job, error) {
 			source = "owner"
 		}
 	}
-	j = domain.Job{ID: "team_" + hex.EncodeToString(b[:]), Kind: j.Kind, Source: source, Channels: j.Channels, Title: j.Title, Prompt: j.Prompt, WorkspaceID: j.WorkspaceID, WorkflowID: j.WorkflowID, Harness: j.Harness, MemberID: j.MemberID, Sandbox: j.Sandbox, IntervalMinutes: j.IntervalMinutes, Calendar: j.Calendar, Enabled: true, NextRun: u.now().UTC(), CreatedAt: u.now().UTC(), Status: "scheduled"}
+	j = domain.Job{Implementation: j.Implementation, ID: "team_" + hex.EncodeToString(b[:]), Kind: j.Kind, Source: source, Channels: j.Channels, Title: j.Title, Prompt: j.Prompt, WorkspaceID: j.WorkspaceID, WorkflowID: j.WorkflowID, Harness: j.Harness, MemberID: j.MemberID, Sandbox: j.Sandbox, IntervalMinutes: j.IntervalMinutes, Calendar: j.Calendar, Enabled: true, NextRun: u.now().UTC(), CreatedAt: u.now().UTC(), Status: "scheduled"}
 	if j.Calendar != "" {
 		j.NextRun = j.NextScheduledTime(j.CreatedAt)
 	}
@@ -198,12 +198,19 @@ func (u *Usecase) action(ctx context.Context, id, action, taskID string, attempt
 				j.WakeCount = 0
 				j.NextCheck = time.Time{}
 			case "run":
+				if j.Delivery != nil && j.Delivery.Stage != "develop" {
+					return errors.New("请从原始开发目标重新发起交付")
+				}
 				if j.Status == "proposed" || j.Status == "rejected" {
 					return errors.New("未批准的提案不能执行")
 				}
 				if domain.Busy(j.Status) || j.Status == "failed" {
 					return errors.New("当前任务尚未结束，请先处理已有运行")
 				}
+				if j.Delivery != nil && pendingChildren(*s, *j) {
+					return errors.New("该目标仍有交付步骤未结束")
+				}
+				j.Delivery = nil
 				j.Enabled = true
 				j.NextRun = u.now().UTC()
 				j.Status = "scheduled"
@@ -323,12 +330,25 @@ func (u *Usecase) Tick(ctx context.Context) error {
 							break
 						}
 					}
-					u.recordOutcomeFeed(&s, *j, latestAttention)
+					countBefore := len(s.Jobs)
+					if o.Status == "completed" {
+						u.advanceDelivery(&s, i, o)
+						j = &s.Jobs[i]
+					}
+					if j.Status != "scheduled" {
+						// Keep the agent's original summary in the session. Only the
+						// owner-facing feed describes the scheduled hand-off.
+						result := *j
+						if len(s.Jobs) > countBefore {
+							result.Summary = "下一步：" + s.Jobs[countBefore].Title + "\n" + result.Summary
+						}
+						u.recordOutcomeFeed(&s, result, latestAttention)
+					}
 				}
 				dirty = true
 			}
 		}
-		if s.AutoRepair && !s.Paused && j.Enabled && j.Status == "failed" && j.RepairAttempt == "" {
+		if j.Delivery == nil && s.AutoRepair && !s.Paused && j.Enabled && j.Status == "failed" && j.RepairAttempt == "" {
 			if err := u.repair(ctx, &s, i); err != nil {
 				j.Error = err.Error()
 				dirty = true
@@ -411,8 +431,18 @@ func (u *Usecase) Tick(ctx context.Context) error {
 			continue
 		}
 		if err := validateMember(s, *j); err != nil {
+			if j.Delivery != nil {
+				u.deliveryNotice(&s, *j, err.Error())
+			}
 			j.Status = "attention"
 			j.Error = err.Error()
+			dirty = true
+			continue
+		}
+		u.startDelivery(ctx, s, j)
+		if !DeliveryAllowed(s, *j) {
+			j.Status, j.Error = "attention", "交付授权或原始目标已变更，请检查项目设置"
+			u.deliveryNotice(&s, *j, j.Error)
 			dirty = true
 			continue
 		}
