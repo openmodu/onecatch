@@ -1,7 +1,9 @@
 package mobile
 
 import (
+	"bytes"
 	"image"
+	"image/png"
 	"testing"
 	"time"
 
@@ -14,6 +16,8 @@ import (
 	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/window"
 	"github.com/dyike/keel/ui/window/windowtest"
+	"github.com/openmodu/onecatch/internal/app/tasklabels"
+	"github.com/openmodu/onecatch/internal/domain/workspaces"
 	"github.com/openmodu/onecatch/internal/service/mobile"
 	"github.com/openmodu/onecatch/internal/service/worker"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
@@ -390,8 +394,8 @@ func TestTabletHostSwitcherPopover(t *testing.T) {
 	mac := worker.Info{ID: "mac", Name: "MacBook Pro", BaseURL: "https://192.168.1.10:9232"}
 	office := worker.Info{ID: "office", Name: "办公室电脑", BaseURL: "https://192.168.1.11:9232"}
 	a := &client{
-		page:   conversation,
-		device: mac,
+		page:    conversation,
+		device:  mac,
 		devices: []worker.Info{mac, office},
 		deviceStatuses: map[string]deviceStatus{
 			"mac":    {label: "在线", latency: 12},
@@ -452,5 +456,114 @@ func TestTabletHostSwitcherPopover(t *testing.T) {
 	w.Click("添加新电脑")
 	if a.hostMenuOpen || a.page != pairing {
 		t.Fatalf("phone add computer did not navigate to pairing: open=%v page=%v", a.hostMenuOpen, a.page)
+	}
+}
+
+func TestTabletModalPreservesBubbleInkAndBlocksBackground(t *testing.T) {
+	prevDark := ui.dark
+	applyTheme(false)
+	defer applyTheme(prevDark)
+
+	mac := worker.Info{ID: "mac", Name: "MacBook Pro", BaseURL: "https://192.168.1.10:9232"}
+	office := worker.Info{ID: "office", Name: "workmuch", BaseURL: "https://192.168.1.11:9232"}
+	a := &client{
+		page:    conversation,
+		device:  office,
+		devices: []worker.Info{mac, office},
+		host: mobile.HostSnapshot{
+			Projects: []worker.WorkspaceMapping{{ID: "p1", Name: "onecatch"}},
+			Runs: []mobile.RunView{
+				{ID: "r1", ConversationID: "c1", WorkspaceID: "p1", Title: "Current session", Status: "running", Runtime: "agy", Prompt: "Hello bubble ink"},
+				{ID: "r2", ConversationID: "c2", WorkspaceID: "p1", Title: "Other session", Status: "succeeded", Runtime: "codex"},
+			},
+		},
+		run: mobile.RunView{ID: "r1", ConversationID: "c1", WorkspaceID: "p1", Title: "Current session", Status: "running", Runtime: "agy", Prompt: "Hello bubble ink"},
+	}
+	a.scroll = kit.MessageScroller(nil, 92, a.row)
+	a.setMessages()
+
+	// Portrait iPad with overlay drawer + host switcher popover open:
+	// the user bubble sits behind the scrim and must keep crisp light ink
+	// rather than being darkened to theme.Muted by Disabled().
+	w := windowtest.New(t, window.Options{Width: 744, Height: 1080, Content: &mobileRoot{a, el.Root(a)}})
+	bubbleBox := w.Find("Hello bubble ink")
+
+	w.Click("展开会话列表")
+	w.Want("Other session")
+	w.Click("切换电脑")
+	if !a.hostMenuOpen {
+		t.Fatal("expected host switcher popover open")
+	}
+	w.Want("MacBook Pro")
+	w.Want("添加新电脑")
+	// Both conversation stage and portrait overlay drawer must be inert while
+	// the modal popover is open so taps cannot leak through.
+	w.WantNot("Other session")
+	w.WantNot("Hello bubble ink")
+
+	img, err := png.Decode(bytes.NewReader(w.Screenshot()))
+	if err != nil {
+		t.Fatalf("decode screenshot: %v", err)
+	}
+	b := img.Bounds()
+	minX := max(b.Min.X, bubbleBox.X)
+	maxX := min(b.Max.X, bubbleBox.X+bubbleBox.Width)
+	minY := max(b.Min.Y, bubbleBox.Y)
+	maxY := min(b.Max.Y, bubbleBox.Y+bubbleBox.Height)
+	brightInk := 0
+	var maxLum uint32
+	for y := minY; y < maxY; y++ {
+		for x := minX; x < maxX; x++ {
+			r, g, bl, _ := img.At(x, y).RGBA()
+			lum := (r>>8)*299 + (g>>8)*587 + (bl>>8)*114
+			lum /= 1000
+			if lum > maxLum {
+				maxLum = lum
+			}
+			// White text (#ffffff) under drawer scrim (A=64) + popover scrim (A=12)
+			// stays around ~180 luminance; Disabled() muted text (#606066) drops to ~68.
+			if lum >= 140 {
+				brightInk++
+			}
+		}
+	}
+	if brightInk == 0 {
+		t.Fatalf("user bubble ink darkened under modal overlay: box=%+v maxLum=%d brightPixels=%d", bubbleBox, maxLum, brightInk)
+	}
+}
+
+func TestTabletSidebarShowsConsistentRuntimeSubtitle(t *testing.T) {
+	cases := []struct {
+		name string
+		run  mobile.RunView
+		want string
+	}{
+		{
+			name: "feature title keeps runtime name",
+			run:  mobile.RunView{Title: "这个附件需要支持视频", Category: "feature", Runtime: "agy"},
+			want: "Antigravity",
+		},
+		{
+			name: "bugfix worktree keeps runtime name and worktree",
+			run:  mobile.RunView{Title: "修复一下复制粘贴", Category: "bugfix", Runtime: "agy", Worktree: &workspaces.Worktree{Branch: "fix/copy"}},
+			want: "Antigravity · Worktree",
+		},
+		{
+			name: "other category shows runtime name",
+			run:  mobile.RunView{Title: "检查代码状态", Category: "other", Runtime: "codex"},
+			want: "Codex",
+		},
+		{
+			name: "empty runtime falls back to category",
+			run:  mobile.RunView{Title: "修复登录", Category: "bugfix"},
+			want: "修复",
+		},
+	}
+	for _, tc := range cases {
+		_, loc := sessionLocation(tc.run)
+		got := tabletSessionSubtitle(tc.run, tasklabels.Label(sessionCategory(tc.run)), loc)
+		if got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }

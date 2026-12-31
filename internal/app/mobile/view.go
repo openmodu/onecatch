@@ -229,7 +229,8 @@ func (a *client) Render(cx *el.Context) el.Element {
 		case usage:
 			a.renderUsage(cx, page)
 		}
-		stage := el.Div().Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(safe.Left).Right(safe.Right).Child(page)
+		stage := el.Div().Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(safe.Left).Right(safe.Right).
+			Inert(a.hasSheetOrPreview()).Child(page)
 		root.Child(stage)
 	}
 	if a.composePicker != composePickerNone {
@@ -991,6 +992,14 @@ func sessionCategory(r mobile.RunView) string {
 	return tasklabels.Resolve(tasks.Task{Category: r.Category, Title: r.Title, Prompt: r.Prompt, Worktree: r.Worktree})
 }
 
+func tabletSessionSubtitle(r mobile.RunView, category, location string) string {
+	subtitle := cmp.Or(agentName(string(r.Runtime)), category)
+	if r.Worktree != nil && (!r.Worktree.Main || r.Worktree.Unavailable) {
+		subtitle += " · " + location
+	}
+	return subtitle
+}
+
 func (a *client) inboxRow(cx *el.Context, r mobile.RunView, now time.Time) el.Element {
 	icon, location := sessionLocation(r)
 	locationColor := ui.muted
@@ -1045,13 +1054,7 @@ func (a *client) inboxRow(cx *el.Context, r mobile.RunView, now time.Time) el.El
 	if wide {
 		// Keep the state and agent aligned with the two text baselines. A
 		// standard project directory is already identified by its section.
-		subtitle := category
-		if categoryID == "other" {
-			subtitle = agentName(string(r.Runtime))
-		}
-		if r.Worktree != nil && (!r.Worktree.Main || r.Worktree.Unavailable) {
-			subtitle += " · " + location
-		}
+		subtitle := tabletSessionSubtitle(r, category, location)
 		meta := row().Gap(6).Child(
 			el.Text(subtitle).TextSize(captionSize).TextColor(locationColor).MaxLines(1).Grow().W(el.Dp(0)),
 		)

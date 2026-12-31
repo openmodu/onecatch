@@ -173,7 +173,8 @@ func (a *client) renderWorkspace(cx *el.Context, root *el.DivEl) {
 
 	// Narrow phone stack (unchanged slide navigation for inbox <-> conversation).
 	if !wide {
-		stage := el.Div().Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(safe.Left).Right(safe.Right).Bg(ui.canvas)
+		stage := el.Div().Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(safe.Left).Right(safe.Right).Bg(ui.canvas).
+			Inert(a.hasSheetOrPreview())
 		if a.inTeamMode() {
 			a.renderTeamPhone(cx, stage)
 			root.Child(stage)
@@ -188,7 +189,7 @@ func (a *client) renderWorkspace(cx *el.Context, root *el.DivEl) {
 		}
 		if a.page != inbox {
 			detail := el.Div().ID("conversation-page").Absolute().Left(0).Right(0).Top(0).Bottom(0).Bg(ui.canvas).
-				Translate(width*(1-position), 0).Disabled(a.detailSlide.back)
+				Translate(width*(1-position), 0).Inert(a.detailSlide.back)
 			a.renderConversation(cx, detail)
 			stage.Child(detail)
 		}
@@ -210,8 +211,10 @@ func (a *client) renderWorkspace(cx *el.Context, root *el.DivEl) {
 	}
 
 	// A tap on a non-interactive sheet label must never activate a row behind it.
+	// Use Inert (not Disabled) so modal backdrops block input without overriding
+	// descendant text colors such as white ink on dark user message bubbles.
 	stage := el.Div().Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(safe.Left).Right(safe.Right).
-		Disabled(a.hasSheetOrPreview())
+		Inert(a.hasSheetOrPreview())
 	if !overlay && dockedSide > 0 {
 		if a.inTeamMode() {
 			a.teamSidebarLayer(cx, stage)
@@ -258,7 +261,7 @@ func (a *client) renderWorkspace(cx *el.Context, root *el.DivEl) {
 		}
 		scrim.A = uint8(float32(scrim.A) * progress)
 		panelWidth := safe.Left + side
-		layer := el.Div().Absolute().Top(0).Bottom(0).Left(0).Right(0).Bg(scrim)
+		layer := el.Div().Absolute().Top(0).Bottom(0).Left(0).Right(0).Bg(scrim).Inert(a.hasSheetOrPreview())
 		dismiss := el.Div().Absolute().Top(0).Bottom(0).Left(panelWidth * progress).Right(0).
 			Name("关闭会话列表").OnClick(func() { a.overlayDrawerOpen = false })
 		panel := el.Div().Absolute().Top(0).Bottom(0).Left(0).W(el.Dp(panelWidth)).
@@ -271,12 +274,14 @@ func (a *client) renderWorkspace(cx *el.Context, root *el.DivEl) {
 		layer.Child(dismiss, panel)
 		root.Child(layer)
 	}
-	hitWidth := safe.Left + 18
-	if a.overlayDrawerOpen {
-		hitWidth = safe.Left + side
+	if !a.hasSheetOrPreview() {
+		hitWidth := safe.Left + 18
+		if a.overlayDrawerOpen {
+			hitWidth = safe.Left + side
+		}
+		root.Child(el.Div().ID("sidebar-pan").Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(0).
+			W(el.Dp(hitWidth)).Decorate(a.sidebarPan(side + safe.Left)))
 	}
-	root.Child(el.Div().ID("sidebar-pan").Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(0).
-		W(el.Dp(hitWidth)).Decorate(a.sidebarPan(side + safe.Left)))
 }
 
 func (a *client) renderOverlaySidebarContent(cx *el.Context) el.Element {

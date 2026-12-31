@@ -71,7 +71,7 @@ func (a *client) inboxLayer(cx *el.Context, root *el.DivEl, position float32) {
 	width, _ := a.usableSize(cx)
 	wide := a.usesWorkspaceShell(width)
 	layer := el.Div().ID("inbox-page").Absolute().Left(0).Right(0).Top(0).Bottom(0).Bg(ui.canvas).
-		Translate(-width*.18*position, 0).Disabled(a.page != inbox && !wide)
+		Translate(-width*.18*position, 0).Inert(a.page != inbox && !wide)
 	if wide {
 		layer.Right(width - sidebarWidth(width)).Bg(ui.subtle)
 	}
