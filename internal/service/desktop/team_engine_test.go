@@ -20,6 +20,27 @@ import (
 	"github.com/openmodu/onecatch/pkg/localfile"
 )
 
+func TestHubDelayedReadyPreservesStop(t *testing.T) {
+	e := teamengine.New(t.TempDir())
+	if err := localfile.WriteTextAtomic(filepath.Join(e.Home, "connection.json"), "{}"); err != nil {
+		t.Fatal(err)
+	}
+	var first, restarted engineProcess
+	for _, step := range []struct {
+		proc     *engineProcess
+		on, want bool
+	}{
+		{&first, false, false},
+		{&first, true, false}, // Late success from the old startup probe.
+		{&restarted, true, true},
+		{&first, true, true},
+	} {
+		if err := step.proc.setAutoStart(e, step.on); err != nil || e.AutoStart() != step.want {
+			t.Fatalf("auto-start after %v = %v, want %v: %v", step.on, e.AutoStart(), step.want, err)
+		}
+	}
+}
+
 // Opt-in offline test. Read only a local, pinned archive, give the child
 // no model CLIs, cloud credentials, history, or scheduled model work.
 func TestHubLocalServerIntegration(t *testing.T) {

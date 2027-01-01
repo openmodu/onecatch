@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/openmodu/onecatch/internal/service/teamengine"
@@ -16,6 +17,24 @@ type engineProcess struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 	err    error
+
+	preferenceMu sync.Mutex
+	stopped      bool
+}
+
+// The first successful startup probe can return after a manual stop. Serialize
+// the preference writes and let a stop win for this process's entire lifetime.
+func (p *engineProcess) setAutoStart(engine teamengine.Engine, on bool) error {
+	p.preferenceMu.Lock()
+	defer p.preferenceMu.Unlock()
+	if p.stopped {
+		return nil
+	}
+	if err := engine.SetAutoStart(on); err != nil {
+		return err
+	}
+	p.stopped = !on
+	return nil
 }
 
 // Own only the child we started. A separately launched CLI process remains
@@ -33,7 +52,7 @@ func (a *Service) StopTeamEngine(ctx context.Context) error {
 	if p == nil {
 		return nil
 	}
-	if err := teamengine.New(a.DataRoot()).SetAutoStart(false); err != nil {
+	if err := p.setAutoStart(teamengine.New(a.DataRoot()), false); err != nil {
 		return err
 	}
 	p.cancel()
@@ -135,7 +154,7 @@ func (a *Service) StartTeamEngine(ctx context.Context) error {
 			return fmt.Errorf("团队服务启动失败，请检查端口和 Bun 环境 %w", startup.Err())
 		case <-time.After(250 * time.Millisecond):
 			if _, err := c.View(startup, "status"); err == nil {
-				return engine.SetAutoStart(true)
+				return p.setAutoStart(engine, true)
 			}
 		}
 	}
