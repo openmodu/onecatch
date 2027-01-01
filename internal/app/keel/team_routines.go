@@ -110,7 +110,7 @@ func (a *app) routineListContent(cx *el.Context) el.Element {
 		root.Child(banner)
 	}
 
-	root.Child(el.Div().Row().Items(el.Center).Gap(10).Child(el.Text("团队例行任务").Grow().TextSize(13), teamActionBtn("打开本机网页", a.openTeamWeb, false).Render(cx)))
+	root.Child(el.Text("团队例行任务").TextSize(13))
 	next := map[string]*routineControls{}
 	for i, r := range s.routineList {
 		if i > 0 {

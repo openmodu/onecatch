@@ -520,6 +520,46 @@ func TestTeamChannelReplyTarget(t *testing.T) {
 	}
 }
 
+func TestHubPersonalAssistantMenu(t *testing.T) {
+	for _, width := range []int{390, 1194} {
+		a := teamTestClient(t)
+		a.mode, a.team.view = "team", "channel"
+		a.team.snapshot.State.Assistant = []string{"agy", "pi"}
+		a.team.chatDraft = "请整理行程"
+		w := windowtest.New(t, window.Options{Width: width, Height: 820, Content: el.Root(a)})
+		w.Click("团队操作")
+		w.Click("个人助手 · AGY")
+		w.Want("个人助手与成员")
+		if a.team.view != "console" || a.team.chatDraft != "请整理行程" {
+			t.Fatal("missing assistant page or draft")
+		}
+		a.team.console.Close()
+	}
+}
+
+func TestHubLoopMenu(t *testing.T) {
+	for _, width := range []int{390, 1194} {
+		a := teamTestClient(t)
+		a.mode, a.team.view = "team", "channel"
+		a.team.snapshot.State.Jobs = []domain.Job{{ID: "T-0001", TaskID: "T-0001", Title: "Loop · 周报", Status: "paused", Loop: &domain.GoalLoop{Round: 2, Max: 5, Paused: true, Last: "补齐数据来源"}}}
+		a.team.chatDraft = "保留原草稿"
+		w := windowtest.New(t, window.Options{Width: width, Height: 820, Content: el.Root(a)})
+		w.Click("团队操作")
+		w.Click("目标 Loop")
+		w.Want("新建目标 Loop")
+		w.Want("已暂停 · 2/5 轮\n补齐数据来源")
+		w.Want("恢复")
+		w.Click("停止循环")
+		w.Click("返回")
+		w.Click("新建目标 Loop")
+		w.Want("开始执行")
+		if a.team.chatDraft != "保留原草稿" {
+			t.Fatal("loop editor replaced chat draft")
+		}
+		a.team.console.Close()
+	}
+}
+
 func TestHubPhoneConsoleAndTaskControls(t *testing.T) {
 	a := teamTestClient(t)
 	a.mode = "team"
@@ -529,7 +569,7 @@ func TestHubPhoneConsoleAndTaskControls(t *testing.T) {
 	w := windowtest.New(t, window.Options{Width: 390, Height: 820, Content: el.Root(a)})
 	w.Click("团队操作")
 	w.Click("团队管理")
-	w.Want("主机与账号")
+	w.Want("团队主机")
 	w.Want("规则与记忆")
 	if dir := os.Getenv("ONECATCH_KEEL_PREVIEWS"); dir != "" {
 		if err := window.Screenshot(el.Root(a), 390, 820, filepath.Join(dir, "console-phone.png")); err != nil {

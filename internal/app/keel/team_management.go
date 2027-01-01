@@ -7,14 +7,14 @@ import (
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/theme"
+	"github.com/openmodu/onecatch/internal/app/teamui"
 	domain "github.com/openmodu/onecatch/internal/domain/team"
 	"github.com/openmodu/onecatch/internal/service/teamengine"
 )
 
 type teamManagement struct {
-	webTokenCopy copyActions
-	policy       *kit.SelectView
-	answers      map[string]string
+	policy  *kit.SelectView
+	answers map[string]string
 }
 
 func (a *app) teamSettingsErrorBanner() el.Element {
@@ -34,8 +34,8 @@ func (a *app) teamSettingsMembersGroups() []kit.SettingGroup {
 	return []kit.SettingGroup{{
 		Title: "成员",
 		Items: []kit.SettingItem{{
-			Label:    "团队成员",
-			Keywords: []string{"成员", "角色", "协调员", "幕僚长", "工程师", "审查员", "研究员", "Harness", "模型"},
+			Label:    "个人助手与成员",
+			Keywords: []string{"个人助手", "Agent", "AGY", "成员", "角色", "协调员", "幕僚长", "工程师", "审查员", "研究员", "Harness", "模型"},
 			Content:  el.ViewFunc(a.teamSettingsMembersContent),
 		}},
 	}}
@@ -47,14 +47,12 @@ func (a *app) teamSettingsMembersContent(cx *el.Context) el.Element {
 	if !a.team.snapshot.Connected {
 		return a.teamServiceSettings(cx)
 	}
+	root.Child(teamActionBtn("个人助手 · "+teamui.ToolOrderLabel(a.team.snapshot.Assistant, ""), func() { a.openTeamConsole("members") }, false).Render(cx))
 	for _, m := range a.team.snapshot.Members {
-		tools := strings.Join(m.CLIs, " → ")
-		if tools == "" {
-			tools = m.Harness
-		}
+		tools := teamui.ToolOrderLabel(m.CLIs, m.Harness)
 		root.Child(el.Div().Gap(4).Child(el.Text(m.Name+" · "+m.ID+" · "+tools+" · "+m.Autonomy).TextSize(14).Medium(), el.Text(m.Profile).TextSize(12).TextColor(theme.Muted)))
 	}
-	return root.Child(teamActionBtn("管理成员和执行顺序", func() { a.openTeamConsole("members") }, false).Render(cx))
+	return root
 }
 
 func (a *app) teamSettingsPolicyGroups() []kit.SettingGroup {
@@ -120,19 +118,10 @@ func (a *app) teamPolicyChannelsContent(cx *el.Context) el.Element {
 	return root
 }
 
-func (a *app) openTeamWeb() {
-	c, err := teamengine.New(a.backend.service.DataRoot()).Connection()
-	if err != nil {
-		a.fail(err)
-		return
-	}
-	a.openConversationLink(c.URL())
-}
-
 func (a *app) teamServiceSettings(cx *el.Context) el.Element {
 	root := el.Div().WFull().Gap(9)
 	root.Child(el.Text("团队服务处理主会话、任务和审批。首次启动会从 GitHub 下载 v1.3.6 的源码，需要 Bun、Git 和 tar。").TextSize(13).LineHeight(1.45))
-	root.Child(el.Text("任务遵循团队的仓库与权限设置，可能消耗模型额度。网页仅监听本机，已配对的手机也能交办任务。旧版任务只读，不会自动重跑。").TextSize(12).TextColor(theme.Muted).LineHeight(1.45))
+	root.Child(el.Text("任务遵循团队的仓库与权限设置，可能消耗模型额度。已配对且有团队权限的手机和平板也能交办任务。旧版任务只读，不会自动重跑。").TextSize(12).TextColor(theme.Muted).LineHeight(1.45))
 	if a.backend == nil || a.backend.service == nil {
 		return root
 	}
@@ -150,15 +139,7 @@ func (a *app) teamServiceSettings(cx *el.Context) el.Element {
 		row.Child(teamActionBtn("安装并启动团队服务", func() { a.teamAction(service.StartTeamEngine) }, true).Loading(a.team.busy).Render(cx))
 	}
 	if a.team.snapshot.Connected {
-		row.Child(teamActionBtn("团队管理", func() { a.openTeamConsole("home") }, true).Render(cx), teamActionBtn("打开本机网页", a.openTeamWeb, false).Render(cx))
-		row.Child(a.team.manage.webTokenCopy.render(cx, "team-web-token", "复制网页登录令牌", func() string {
-			c, err := teamengine.New(service.DataRoot()).Connection()
-			if err != nil {
-				a.fail(err)
-				return ""
-			}
-			return c.Token
-		}, true))
+		row.Child(teamActionBtn("团队管理", func() { a.openTeamConsole("home") }, true).Render(cx))
 	}
 	return root.Child(row)
 }

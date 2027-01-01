@@ -64,6 +64,7 @@ func (c Connection) SaveSettings(ctx context.Context, patch map[string]any) erro
 }
 
 type task struct {
+	Loop                                                      *domain.GoalLoop
 	ID, Title, Agent, Host, State, Needs, CLI, Model, Summary string
 	Attempt                                                   string
 	Created, Updated                                          string
@@ -79,7 +80,13 @@ func (v task) job() domain.Job {
 		status = v.State
 	}
 	attempt, _ := strconv.Atoi(v.Attempt)
-	return domain.Job{ID: v.ID, TaskID: v.ID, RunID: v.ID, Title: v.Title, Prompt: v.Request, MemberID: v.Agent, Host: v.Host, Requires: v.Needs, Harness: v.CLI, Model: v.Model, Summary: v.Summary, Status: status, CreatedAt: timestamp(v.Created), LastActivityAt: timestamp(v.Updated), Runs: attempt, Source: domain.HubEngine, Enabled: true}
+	if v.Loop != nil {
+		attempt = v.Loop.Round
+		if v.Loop.Paused && (v.State == "inbox" || v.State == "nohost" || v.State == "parked") {
+			status = "paused"
+		}
+	}
+	return domain.Job{ID: v.ID, TaskID: v.ID, RunID: v.ID, Title: v.Title, Prompt: v.Request, MemberID: v.Agent, Host: v.Host, Requires: v.Needs, Harness: v.CLI, Model: v.Model, Summary: v.Summary, Status: status, CreatedAt: timestamp(v.Created), LastActivityAt: timestamp(v.Updated), Runs: attempt, Loop: v.Loop, Source: domain.HubEngine, Enabled: true}
 }
 
 // The hub owns every task and channel. Never persist this view in team.json.
@@ -149,13 +156,14 @@ func (e Engine) Project(ctx context.Context, s *domain.State) error {
 	}
 	s.Notify, s.Commands = cfg.Current.Notify, cfg.Current.Commands
 	s.Autonomy = cfg.Effective.Autonomy
+	s.Assistant = cfg.Effective.Assistant
 	s.JudgeEnabled = cfg.Current.Judge.Enabled == nil || *cfg.Current.Judge.Enabled
 	if n := cfg.Effective.MaxParallel; n != nil {
 		s.MaxActive = *n
 		s.Paused = *n == 0
 	}
 	for _, agent := range cfg.Effective.Agents {
-		m := domain.Member{CLIs: agent.CLIs, Autonomy: agent.Autonomy, ID: agent.ID, Name: agent.Title, Profile: agent.About, Enabled: true}
+		m := domain.Member{FollowsPersonal: agent.FollowsPersonal, CLIs: agent.CLIs, Autonomy: agent.Autonomy, ID: agent.ID, Name: agent.Title, Profile: agent.About, Enabled: true}
 		if m.Name == "" {
 			m.Name = m.ID
 		}

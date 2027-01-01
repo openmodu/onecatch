@@ -89,8 +89,8 @@ func New(root string) Engine {
 }
 
 // Use the runtime's supported hub CLI alias in the initial team policies.
-// Only bootstrap copies are adapted. Never rewrite the pinned sources,
-// their license, or existing user policies and workspaces.
+// Only bootstrap copies are adapted. Leave the source templates, license,
+// existing user policies and workspaces intact.
 func (e Engine) bootstrapTemplates(target string) error {
 	name, err := readPackageName(e.code())
 	if err != nil {

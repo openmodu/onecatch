@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 
 	"github.com/openmodu/onecatch/internal/app/headless"
 	domain "github.com/openmodu/onecatch/internal/domain/team"
@@ -23,25 +24,31 @@ const usage = `用法  onecatch team <命令> [--data-dir DIR] [选项]
   send [--reply-to ID] [--channel 主题] 消息 [图片 ...]   发送给团队服务
   config [--autonomy onboarding|assisted|autonomous] [--max-active N] [--judge=false]
   pause | resume              暂停或恢复领取新任务
-  member list | member set --id ID --harness codex|claude
+  assistant [--harness ID [--backup ID] | --auto]   查看或选择个人助手
+  member list | member set --id ID (--harness ID [--backup ID] | --follow)
   routine list | routine set --name NAME [--every 2h] [--enabled=false]
-  goal list | goal add --title 标题 [--prompt 内容] [--project ID] [--member ID] [--host ID]
+  loop [--max 5] [--agent agy] [--repo owner/name] [--every 10m] 目标 [--until 验收条件]
+  loop list | loop status|pause|resume|stop T-0001
+  goal list | goal add --title 标题 [--prompt 内容] [--project ID] [--member ID] [--harness ID] [--host ID]
   run -- <服务命令> [参数 ...]   在同一数据目录使用团队服务 CLI`
 
 type action func(context.Context, *desktop.Service) (any, error)
 
 func Run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
-		fmt.Fprintln(stderr, usage)
+		fmt.Fprintln(stderr, usage+"\n执行工具  "+strings.Join(domain.ToolIDs(), ", "))
 		return flag.ErrHelp
 	}
 	cmd, args := args[0], args[1:]
-	if slices.Contains([]string{"setup", "start", "status", "info", "send", "feed", "tasks", "channels", "prs", "merge", "run", "settings"}, cmd) {
+	if cmd == "goal" && len(args) > 0 && args[0] == "loop" {
+		cmd, args = "loop", args[1:]
+	}
+	if slices.Contains([]string{"setup", "start", "status", "info", "send", "feed", "tasks", "channels", "prs", "merge", "run", "settings", "assistant", "loop"}, cmd) {
 		return runEngine(ctx, append([]string{cmd}, args...), out, stderr)
 	}
 	if cmd == "member" || cmd == "routine" || cmd == "goal" {
 		if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
-			fmt.Fprintln(stderr, usage)
+			fmt.Fprintln(stderr, usage+"\n执行工具  "+strings.Join(domain.ToolIDs(), ", "))
 			return flag.ErrHelp
 		}
 		cmd += " " + args[0]
@@ -128,7 +135,10 @@ func command(f *flag.FlagSet, cmd string) action {
 		}
 	case "member set":
 		id := f.String("id", "", "团队成员")
-		cli := f.String("harness", "", "codex 或 claude")
+		choices := strings.Join(domain.ToolIDs(), ", ")
+		cli := f.String("harness", "", "首选工具 "+choices)
+		backup := f.String("backup", "", "可选备用工具 "+choices)
+		follow := f.Bool("follow", false, "跟随个人助手")
 		return func(ctx context.Context, s *desktop.Service) (any, error) {
 			st, err := snapshot(ctx, s)
 			if err != nil {
@@ -137,7 +147,18 @@ func command(f *flag.FlagSet, cmd string) action {
 			for _, m := range st.Members {
 				if m.ID == *id {
 					previous := m
-					m.Harness = *cli
+					order, err := toolOrder(*cli, *backup, *follow)
+					if err != nil {
+						return nil, err
+					}
+					m.FollowsPersonal = *follow
+					if *follow {
+						order = st.Assistant
+					}
+					m.Harness, m.CLIs = "", order
+					if len(order) > 0 {
+						m.Harness = order[0]
+					}
 					return m, s.SaveTeamMemberIf(ctx, m, previous)
 				}
 			}
@@ -185,4 +206,21 @@ func snapshot(ctx context.Context, s *desktop.Service) (domain.State, error) {
 		}
 	}
 	return st, err
+}
+
+func toolOrder(primary, backup string, inherit bool) ([]string, error) {
+	if inherit {
+		if primary != "" || backup != "" {
+			return nil, fmt.Errorf("自动选择或跟随助手时，不能同时指定首选和备用 Agent")
+		}
+		return []string{}, nil
+	}
+	order := []string{primary}
+	if backup != "" {
+		order = append(order, backup)
+	}
+	if !domain.ValidTools(order) {
+		return nil, fmt.Errorf("请选择不同的首选和备用 Agent，可选 %s", strings.Join(domain.ToolIDs(), ", "))
+	}
+	return order, nil
 }

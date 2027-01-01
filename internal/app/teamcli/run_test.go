@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/openmodu/onecatch/internal/service/teamengine"
@@ -32,6 +33,19 @@ func cli(t *testing.T, root string) func(any, ...string) {
 		}
 		if err = json.Unmarshal(out.Bytes(), dst); err != nil {
 			t.Fatalf("%v: %v: %s", args, err, out.String())
+		}
+	}
+}
+
+func TestTeamLoopArgs(t *testing.T) {
+	for _, tc := range []struct{ in, want []string }{
+		{[]string{"status", "T-0001", "--data-dir", "/tmp/a b"}, []string{"--data-dir", "/tmp/a b", "--", "status", "T-0001"}},
+		{[]string{"--data-dir=/tmp/test", "--max", "2", "目标", "--until", "验收条件"}, []string{"--data-dir=/tmp/test", "--", "--max", "2", "目标", "--until", "验收条件"}},
+		{[]string{"--data-dir"}, []string{"--data-dir"}},
+		{[]string{"--", "解释", "--data-dir"}, []string{"--", "解释", "--data-dir"}},
+	} {
+		if got := loopArgs(tc.in); !slices.Equal(got, tc.want) {
+			t.Fatalf("loopArgs(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }
@@ -64,7 +78,37 @@ func TestTeamPolicyAndMembers(t *testing.T) {
 	if len(members) != 1 || members[0].Harness != "codex" {
 		t.Fatal(members)
 	}
+	run(&member, "member", "set", "--id", "lead", "--harness", "dsh", "--backup", "trae")
+	run(&members, "member", "list")
+	if len(members) != 1 || members[0].Harness != "dsh" || !slices.Equal(members[0].CLIs, []string{"dsh", "trae"}) {
+		t.Fatal(members)
+	}
+	run(nil, "member", "set", "--id", "lead", "--harness", "dsh", "--backup", "dsh")
 	run(nil, "member", "set", "--id", "lead", "--harness", "unsupported")
+	var assistant struct {
+		Auto   bool
+		Agents []string
+	}
+	run(&assistant, "assistant", "--harness", "agy", "--backup", "grok")
+	if assistant.Auto || !slices.Equal(assistant.Agents, []string{"agy", "grok"}) {
+		t.Fatal(assistant)
+	}
+	run(&members, "member", "list")
+	if members[0].Harness != "dsh" || members[0].FollowsPersonal {
+		t.Fatal(members)
+	}
+	run(&member, "member", "set", "--id", "lead", "--follow")
+	run(&members, "member", "list")
+	if !members[0].FollowsPersonal || !slices.Equal(members[0].CLIs, assistant.Agents) {
+		t.Fatal(members)
+	}
+	run(nil, "member", "set", "--id", "lead", "--follow", "--harness", "pi")
+	run(&assistant, "assistant", "--auto")
+	if !assistant.Auto {
+		t.Fatal(assistant)
+	}
+	run(nil, "assistant", "--auto", "--harness", "agy")
+	run(nil, "assistant", "--backup", "codex")
 	run(nil, "config", "--autonomy", "bad")
 	run(nil, "config", "--max-active", "-1")
 	run(nil, "config", "--project", "local", "--proactive")

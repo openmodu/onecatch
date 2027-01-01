@@ -3,6 +3,7 @@ package teamui
 import (
 	"cmp"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -11,7 +12,6 @@ import (
 )
 
 var levels = []choice{{"onboarding", "谨慎 · 先确认提案"}, {"assisted", "辅助 · 自动执行只读任务"}, {"autonomous", "自主 · 自动执行提案"}}
-var tools = []choice{{"claude", "Claude"}, {"codex", "Codex"}, {"codex,claude", "Codex → Claude"}, {"claude,codex", "Claude → Codex"}}
 
 func names(values ...string) []choice {
 	var opts []choice
@@ -23,9 +23,15 @@ func names(values ...string) []choice {
 func (s *Console) options(list *el.DivEl, o *domain.Options) {
 	switch s.page {
 	case "members":
+		list.Child(card("个人助手", "负责主会话、主题对话、任务规划和自动裁决。成员可以跟随助手，也可以单独指定工具。").Child(
+			s.toolField(o.Personal, setting("personal.clis", ""))))
 		for _, a := range o.Agents {
+			order := a.CLIs
+			if a.FollowsPersonal {
+				order = nil
+			}
 			list.Child(card(cmp.Or(a.Title, a.ID)+" · "+a.ID, a.About).Child(
-				s.field("执行工具", strings.Join(a.CLIs, ","), a.ID+" · 左侧工具优先，失败时尝试下一项", setting("agent.clis", a.ID), tools...),
+				s.toolField(order, setting("agent.clis", a.ID)),
 				s.field("自主等级", a.Autonomy, a.ID, setting("agent.autonomy", a.ID), levels...)))
 		}
 	case "policy":
@@ -69,7 +75,7 @@ func (s *Console) options(list *el.DivEl, o *domain.Options) {
 			}
 			box.Child(link("本机系统通知", description, s.client.ToggleNotice))
 		}
-		for _, k := range []choice{{"decision", "决策"}, {"menu", "菜单"}, {"proposals", "待批任务"}, {"login", "登录"}, {"result", "执行结果"}} {
+		for _, k := range []choice{{"decision", "决策"}, {"menu", "菜单"}, {"proposals", "待批任务"}, {"result", "执行结果"}} {
 			on, ok := n.Kinds[k.value]
 			box.Child(s.toggle(k.label, k.value, "notify", !ok || on))
 		}
@@ -81,6 +87,7 @@ func (s *Console) options(list *el.DivEl, o *domain.Options) {
 			s.field("时区", n.TZ, "使用 IANA 时区名称，如 Asia/Shanghai", setting("tz", "")))
 		list.Child(box)
 	case "commands":
+		list.Child(link("/loop  目标循环", "写入目标、设置验收条件，查看或控制正在执行的循环", func() { s.section("loops") }))
 		list.Child(link("新建快捷指令", "", func() {
 			s.formFor("新建快捷指令", "填写命令名，空格后填写完整指令。", setting("command", ""), true)
 		}))
@@ -139,29 +146,17 @@ func (s *Console) machine(list *el.DivEl, h domain.Machine) {
 		state = "主机 · " + state
 	}
 	box := card(h.Host, strings.TrimSpace(state+"  "+h.OS+" "+h.Arch+" "+h.Rev))
-	box.Child(note(strings.Join(h.Caps, " · ")), note(h.Update.State+" "+h.Update.Detail),
+	var caps []string
+	for _, c := range h.Caps {
+		if !strings.HasPrefix(c, "cli:") || !slices.Contains(h.CLIs, strings.TrimPrefix(c, "cli:")) {
+			caps = append(caps, c)
+		}
+	}
+	box.Child(note(strings.Join(caps, " · ")), note(h.Update.State+" "+h.Update.Detail),
 		s.field("任务优先级", strconv.Itoa(h.Priority), h.Host+" · -99 至 99，数值高的机器优先接任务", setting("priority", h.Host)),
 		s.field("主机标签", strings.Join(h.Tags, ", "), h.Host+" · 多个标签用逗号分隔", setting("tags", h.Host)))
-	for _, cli := range []string{"claude", "codex"} {
-		mode := "auto"
-		opts := []choice{{"auto", "自动选择"}, {"oauth", "OAuth"}, {"api", "API"}}
-		for _, acc := range h.Accounts {
-			if acc.CLI != cli {
-				continue
-			}
-			if acc.Mode != "" {
-				mode = acc.Mode
-			}
-			desc := strings.TrimSpace(acc.CLI + " · " + cmp.Or(acc.Label, acc.Name) + " · " + acc.State + " " + acc.Model + " " + acc.Auth)
-			if acc.Active {
-				desc += " · 当前使用"
-			}
-			box.Child(note(desc))
-			if acc.Name != "" {
-				opts = append(opts, choice{acc.Name, cmp.Or(acc.Label, acc.Name)})
-			}
-		}
-		box.Child(s.field(cli+" 登录方式", mode, h.Host+" · 下次运行生效", Request{Op: "fleet.auth", Action: cli, ID: h.Host}, opts...))
+	if len(h.CLIs) > 0 {
+		box.Child(note("已安装工具 · " + strings.Join(toolNames(h.CLIs), "、")))
 	}
 	for _, t := range h.Running {
 		box.Child(link("执行中 · "+t.ID, t.Title, func() { s.client.Task(t.ID) }))
@@ -179,7 +174,7 @@ func (s *Console) integration(list *el.DivEl, v domain.Integration, title string
 		s.toggle("启用 "+title, "", key+".enabled", r.Enabled),
 		s.field("每日上限", strconv.Itoa(r.DailyLimit), "0 – 100", setting(key+".daily_limit", "")),
 		s.field("签名", r.Signature, "最长 120 个字符", setting(key+".signature", "")),
-		s.field("执行工具", strings.Join(r.CLI, ","), "", setting(key+".cli", ""), append([]choice{{"", "跟随负责人"}}, tools...)...))
+		s.toolField(r.CLI, setting(key+".cli", "")))
 	if key == "slack" {
 		box.Child(s.field("允许的频道", strings.Join(r.Channels, ", "), "多个频道 ID 用逗号分隔", setting("slack.channels", "")),
 			link("检查 Slack 连接", "", func() { s.load(Request{Op: "slack.check"}, true, false) }))

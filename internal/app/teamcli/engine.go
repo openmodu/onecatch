@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strings"
 	"time"
 
+	domain "github.com/openmodu/onecatch/internal/domain/team"
 	"github.com/openmodu/onecatch/internal/repo/localstore"
 	"github.com/openmodu/onecatch/internal/service/teamengine"
 )
@@ -16,9 +18,11 @@ import (
 const engineUsage = `用法  onecatch team <命令> [--data-dir DIR]
   setup [--source 源码目录] [--port 18787]   从固定版本初始化团队服务
   start             前台运行，桌面和配对手机共用此服务
-  info              显示本机网页与配置位置
+  info              显示本机接口地址与配置位置
   feed | status | tasks | prs | channels    查询正在运行的团队服务
   send [--reply-to ID] [--channel 主题] 消息 [图片路径 ...]
+  loop [--max 5] [--agent agy] [--repo owner/name] [--every 10m] 目标 [--until 验收条件]
+  loop list | loop status|pause|resume|stop T-0001
   merge --repo OWNER/REPO --number N --head 完整SHA [--method squash|merge|rebase]  提交用户合并请求
   run -- <服务子命令> [参数 ...]    使用同一数据目录运行 pr、cloud、guest 等命令
 
@@ -29,14 +33,22 @@ func runEngine(ctx context.Context, args []string, out, stderr io.Writer) error 
 		fmt.Fprintln(stderr, engineUsage)
 		return flag.ErrHelp
 	}
-	op := args[0]
+	op, params := args[0], args[1:]
 	f := flag.NewFlagSet("team "+op, flag.ContinueOnError)
 	f.SetOutput(stderr)
 	root := f.String("data-dir", "", "OneCatch 数据目录")
-	var source, reply, ch string
+	var source, reply, ch, primary, backup string
+	var auto bool
 	var port int
 	var merge teamengine.MergeRequest
 	switch op {
+	case "loop":
+		params = loopArgs(params)
+		f.Usage = func() { fmt.Fprintln(stderr, engineUsage) }
+	case "assistant":
+		f.StringVar(&primary, "harness", "", "首选 Agent "+strings.Join(domain.ToolIDs(), ", "))
+		f.StringVar(&backup, "backup", "", "备用 Agent")
+		f.BoolVar(&auto, "auto", false, "恢复自动选择")
 	case "merge":
 		f.StringVar(&merge.Repo, "repo", "", "GitHub 仓库 OWNER/REPO")
 		f.IntVar(&merge.Number, "number", 0, "PR 编号")
@@ -50,10 +62,10 @@ func runEngine(ctx context.Context, args []string, out, stderr io.Writer) error 
 		f.StringVar(&reply, "reply-to", "", "原任务或决定编号")
 		f.StringVar(&ch, "channel", "", "主题")
 	}
-	if err := f.Parse(args[1:]); err != nil {
+	if err := f.Parse(params); err != nil {
 		return err
 	}
-	if op != "send" && op != "run" && f.NArg() != 0 {
+	if op != "send" && op != "run" && op != "loop" && f.NArg() != 0 {
 		return fmt.Errorf("多余参数 %q", f.Args())
 	}
 	paths, err := localstore.ResolvePaths(*root)
@@ -72,6 +84,32 @@ func runEngine(ctx context.Context, args []string, out, stderr io.Writer) error 
 		return err
 	}
 	switch op {
+	case "loop":
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		result, err := c.Loop(ctx, strings.Join(f.Args(), " "))
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(result)
+	case "assistant":
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if auto || primary != "" || backup != "" {
+			order, err := toolOrder(primary, backup, auto)
+			if err != nil {
+				return err
+			}
+			q := domain.ConsoleRequest{Op: "set", Action: "personal.clis", Value: strings.Join(order, ",")}
+			if _, err := c.Console(ctx, q, true); err != nil {
+				return err
+			}
+		}
+		cfg, err := c.Settings(ctx)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(map[string]any{"auto": len(cfg.Effective.Personal) == 0, "agents": cfg.Effective.Assistant})
 	case "merge":
 		ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 		defer cancel()
@@ -106,4 +144,30 @@ func runEngine(ctx context.Context, args []string, out, stderr io.Writer) error 
 		}
 		return json.NewEncoder(out).Encode(data)
 	}
+}
+
+// The service parses the same goal and control arguments as /loop in chat.
+// Keep local options out of the prompt, even after a subcommand or task ID.
+func loopArgs(args []string) []string {
+	var local, words []string
+	for len(args) > 0 {
+		arg := args[0]
+		args = args[1:]
+		switch {
+		case arg == "--":
+			words = append(words, args...)
+			args = nil
+		case arg == "--data-dir" || arg == "-data-dir":
+			if len(args) == 0 {
+				return []string{"--data-dir"} // flag reports the missing argument.
+			}
+			local = append(local, arg, args[0])
+			args = args[1:]
+		case strings.HasPrefix(arg, "--data-dir=") || strings.HasPrefix(arg, "-data-dir="), arg == "--help", arg == "-h":
+			local = append(local, arg)
+		default:
+			words = append(words, arg)
+		}
+	}
+	return append(append(local, "--"), words...)
 }

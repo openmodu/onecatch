@@ -62,11 +62,12 @@ const Title = "团队管理"
 
 var pages = []struct{ key, label, hint string }{
 	{"prs", "Pull Requests", "查看检查、审查与合并队列"},
+	{"loops", "目标 Loop", "设置验收条件，查看轮次、暂停或停止"},
 	{"history", "任务历史", "按成员、任务编号、标题和状态查找"},
 	{"library", "规则与记忆", "团队规则、成员档案、决策和报告"},
 	{"channels", "主题频道", "编辑名称、目标和归档状态"},
-	{"members", "团队成员", "执行工具、回退顺序和自主等级"},
-	{"fleet", "主机与账号", "机器状态、优先级、标签和登录方式"},
+	{"members", "个人助手与成员", "选择对话 Agent，设置成员工具和自主等级"},
+	{"fleet", "团队主机", "已安装工具、运行状态、优先级和标签"},
 	{"routines", "例行任务", "启用状态与运行时间"},
 	{"policy", "运行设置", "自主等级、并发数、裁决与附件保留"},
 	{"notify", "通知", "提醒类型、免打扰时段和时区"},
@@ -75,7 +76,7 @@ var pages = []struct{ key, label, hint string }{
 	{"slack", "Slack", "连接检查、频道和回复规则"},
 	{"discord", "Discord", "社区频道、关键词和回复规则"},
 	{"mcp", "MCP 服务", "工具服务器与启用状态"},
-	{"keys", "团队密钥", "管理账号和工具使用的环境变量"},
+	{"keys", "团队密钥", "管理执行工具和集成使用的环境变量"},
 }
 
 func (s *Console) Close() {
@@ -106,7 +107,7 @@ func (s *Console) section(page string) {
 	if page == "prs" {
 		op = "prs"
 	}
-	if page == "library" || page == "history" {
+	if page == "library" || page == "history" || page == "loops" {
 		op = ""
 	}
 	s.push(page, Request{Op: op})
@@ -179,7 +180,9 @@ func (s *Console) load(q Request, write, background bool) {
 			if saved == "" {
 				saved = "操作已提交"
 			}
-			out, err = call(ctx, here)
+			if here.Op != "" {
+				out, err = call(ctx, here)
+			}
 		}
 		core.UpdateIf(func() bool {
 			if s.active != ctx {
@@ -241,19 +244,21 @@ func (s *Console) formFor(title, detail string, q Request, text bool, options ..
 	s.form = &edit{title: title, detail: detail, request: q, text: text, focus: text, choices: options}
 	s.err, s.message = "", ""
 }
+func choiceLabel(value string, options []choice) string {
+	for _, o := range options {
+		if o.value == value {
+			return o.label
+		}
+	}
+	if value == "" {
+		return "未设置"
+	}
+	return value
+}
 func (s *Console) field(label, value, detail string, r Request, options ...choice) el.Element {
 	r.Previous = value
 	r.Value = value
-	display := value
-	for _, o := range options {
-		if o.value == display {
-			display = o.label
-			break
-		}
-	}
-	if display == "" {
-		display = "未设置"
-	}
+	display := choiceLabel(value, options)
 	return link(label, display, func() { s.formFor(label, detail, r, len(options) == 0, options...) })
 }
 func setting(action, id string) Request { return Request{Op: "set", Action: action, ID: id} }
@@ -278,6 +283,9 @@ func (s *Console) editView(cx *el.Context) *el.DivEl {
 		}
 		box.Child(editor(cx, id, f.title, &f.request.Value))
 	}
+	if f.request.Op == "set" && (f.request.Action == "personal.clis" || f.request.Action == "agent.clis" || f.request.Action == "slack.cli" || f.request.Action == "discord.cli") {
+		s.toolPicker(box, f)
+	}
 	for _, v := range f.choices {
 		selected := v.value == f.request.Value
 		row := el.Div().WFull().Row().Gap(10).Items(el.Center).MinH(el.Dp(44)).Px(12).Rounded(8).Name(v.label).OnClick(func() {
@@ -291,6 +299,9 @@ func (s *Console) editView(cx *el.Context) *el.DivEl {
 		box.Child(row.Child(el.Text(v.label).TextColor(theme.Text).TextSize(14)))
 	}
 	label := "确认"
+	if f.request.Op == "loop.start" {
+		label = "开始执行"
+	}
 	if f.request.Op == "key.name" {
 		label = "下一步"
 	}
@@ -374,7 +385,7 @@ func (s *Console) Render(cx *el.Context, top float32) el.Element {
 	}
 	switch s.page {
 	case "home":
-		icons := map[string]string{"history": "list-tree", "prs": "git-fork", "library": "book-open", "channels": "blocks", "members": "users-round", "fleet": "monitor", "routines": "clock", "policy": "sliders-horizontal", "notify": "message-square", "commands": "terminal", "github": "git-branch", "slack": "message-square", "discord": "users-round", "mcp": "wrench", "keys": "lock"}
+		icons := map[string]string{"loops": "refresh-cw", "history": "list-tree", "prs": "git-fork", "library": "book-open", "channels": "blocks", "members": "users-round", "fleet": "monitor", "routines": "clock", "policy": "sliders-horizontal", "notify": "message-square", "commands": "terminal", "github": "git-branch", "slack": "message-square", "discord": "users-round", "mcp": "wrench", "keys": "lock"}
 		var group *el.DivEl
 		for _, p := range pages {
 			if p.key == "keys" && (!s.client.Local || s.client.Password == nil) {
@@ -437,6 +448,8 @@ func (s *Console) Render(cx *el.Context, top float32) el.Element {
 		}
 	case "history":
 		s.tasks(cx, list)
+	case "loops":
+		s.loops(list)
 	case "prs":
 		s.pulls(cx, list)
 	case "pr":

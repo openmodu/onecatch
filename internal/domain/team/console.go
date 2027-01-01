@@ -41,6 +41,10 @@ type TeamFile struct {
 }
 
 type Options struct {
+	// Personal is the saved preference. Assistant is the resolved order,
+	// including automatic selection when no preference is set.
+	Personal    []string
+	Assistant   []string
 	Autonomy    string
 	MaxParallel *int `json:"max_parallel"`
 	MediaDays   int  `json:"media_days"`
@@ -102,6 +106,7 @@ type Guild struct {
 type AgentOptions struct {
 	ID, Title, About, Autonomy string
 	CLIs                       []string
+	FollowsPersonal            bool
 }
 type Routine struct {
 	Name, Desc, Every, Agent string
@@ -112,12 +117,8 @@ type Machine struct {
 	Priority                  int
 	Primary                   bool
 	Tags, Caps, CLIs          []string
-	Accounts                  []struct {
-		CLI, Name, Label, State, Auth, Mode, Model string
-		Active                                     bool
-	}
-	Running, Recent []struct{ ID, Title, State string }
-	Update          struct{ State, Detail string }
+	Running, Recent           []struct{ ID, Title, State string }
+	Update                    struct{ State, Detail string }
 }
 type Pulls struct {
 	Items                                []PullRequest

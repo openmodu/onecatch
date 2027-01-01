@@ -815,12 +815,20 @@ func checkTeamTopicKeyboard(t *testing.T, a *client) {
 }
 
 func TestHubConsoleKeyboardResize(t *testing.T) {
-	a := consoleSearchClient(t)
-	router, frame := focusTouchInput(t, "team-console", "搜索内容", a)
+	testHubEditorResize(t, consoleSearchClient(t), "搜索内容")
+}
+
+func TestHubLoopKeyboardResize(t *testing.T) {
+	testHubEditorResize(t, loopConsoleClient(t), "新建目标 Loop")
+}
+
+func testHubEditorResize(t *testing.T, a *client, label string) {
+	t.Helper()
+	router, frame := focusTouchInput(t, "team-console", label, a)
 	var y float32
 	for i, h := range []int{812, 580, 420, 340, 340, 480, 812} {
 		st := frame(h)
-		pos, ok := findSemanticTextboxCenter(router, "搜索内容")
+		pos, ok := findSemanticTextboxCenter(router, label)
 		if i == 0 {
 			y = pos.Y
 		}

@@ -87,7 +87,7 @@ func TestTeamHomeControlsFitNarrowWindow(t *testing.T) {
 		}
 		click(more.Bounds)
 		frame()
-		for _, name := range []string{"新建目标", "暂停调度"} {
+		for _, name := range []string{"新建目标", "目标 Loop", "暂停调度"} {
 			n, ok := alignmentButton(router.AppendSemantics(nil), name)
 			if !ok || n.Bounds.Min.X < 0 || n.Bounds.Max.X > width {
 				t.Fatalf("width %d: %s offscreen %v", width, name, n.Bounds)
@@ -551,8 +551,8 @@ func TestTeamRoutineControls(t *testing.T) {
 	if _, ok := alignmentButton(router.AppendSemantics(nil), "添加例行任务"); ok {
 		t.Fatal("old routine editor visible")
 	}
-	if _, ok := alignmentButton(router.AppendSemantics(nil), "打开本机网页"); !ok {
-		t.Fatal("missing Team Hub routine settings")
+	if _, ok := findReviewNodeContaining(router.AppendSemantics(nil), "网页"); ok {
+		t.Fatal("routine controls should stay in the native client")
 	}
 	c := a.team.routines["focus-check"]
 	if c == nil || c.enabled.Value() || c.every.Value() != "weekly MON 09:30" || len(c.every.Entries()) != len(routineIntervals(""))+1 {
@@ -757,12 +757,13 @@ func TestHubMainChannelShowsDecision(t *testing.T) {
 	a.team.view = "channel"
 	a.team.pendingExpanded = true
 	a.team.snapshot = domain.State{Version: 1, Engine: "hub", Connected: true,
+		Assistant: []string{"agy", "pi"},
 		Decisions: []domain.Decision{{ID: "hub-D-0001", Kind: "hub", Question: "自主团队 · D-0001 · 是否继续？", Options: []string{"A", "B"}}},
 		Feed:      []domain.FeedItem{{ID: "hub/q", Kind: "decision", DecisionID: "hub-D-0001", At: time.Now()}},
 	}
 	router, _, _ := alignmentRouter(el.Root(a), 1100, 850, 1)
 	nodes := router.AppendSemantics(nil)
-	for _, label := range []string{"A", "服务设置", "打开本机网页"} {
+	for _, label := range []string{"A", "服务设置", "团队操作", "个人助手 · AGY"} {
 		if _, ok := alignmentButton(nodes, label); !ok {
 			t.Fatalf("missing %s", label)
 		}
@@ -770,6 +771,25 @@ func TestHubMainChannelShowsDecision(t *testing.T) {
 	for _, label := range []string{"进入团队服务", "# 团队服务", "归档主题"} {
 		if _, ok := alignmentButton(nodes, label); ok {
 			t.Fatalf("stale action %s", label)
+		}
+	}
+	if _, ok := findReviewNodeContaining(nodes, "网页"); ok {
+		t.Fatal("unexpected browser action in toolbar")
+	}
+}
+
+func TestHubServiceSettingsStayNative(t *testing.T) {
+	applyPalette(false)
+	a := teamTestApp(t)
+	a.team.snapshot.Connected = true
+	router, _, _ := alignmentRouter(el.Root(el.ViewFunc(a.teamServiceSettings)), 680, 500, 1)
+	nodes := router.AppendSemantics(nil)
+	if _, ok := alignmentButton(nodes, "团队管理"); !ok {
+		t.Fatal("missing native settings")
+	}
+	for _, label := range []string{"网页", "令牌"} {
+		if _, ok := findReviewNodeContaining(nodes, label); ok {
+			t.Fatal("unexpected service settings action", label)
 		}
 	}
 }
@@ -800,8 +820,8 @@ func TestHubDesktopConsoleAndTaskControls(t *testing.T) {
 		}
 	}
 	w := windowtest.New(t, window.Options{Width: 1090, Height: 780, Content: el.Root(a)})
-	w.Want("主机与账号")
-	w.Want("团队成员")
+	w.Want("团队主机")
+	w.Want("个人助手与成员")
 	w.Click("返回主会话")
 	if a.team.view != "channel" || a.team.chatDraft != "保留原草稿" {
 		t.Fatal("lost main conversation")

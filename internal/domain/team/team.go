@@ -27,7 +27,21 @@ type TaskStep struct {
 	Text string `json:"text"`
 }
 
+// GoalLoop is part of the task snapshot so paired clients can show the
+// same round and last review even when they reconnect between rounds.
+type GoalLoop struct {
+	Round  int    `json:"round"`
+	Max    int    `json:"max"`
+	Paused bool   `json:"paused,omitempty"`
+	Last   string `json:"last,omitempty"`
+	Every  string `json:"every,omitempty"`
+	WakeAt string `json:"wakeAt,omitempty"`
+	Agent  string `json:"agent,omitempty"`
+	Repo   string `json:"repo,omitempty"`
+}
+
 type Job struct {
+	Loop            *GoalLoop  `json:"loop,omitempty"`
 	Activity        *Activity  `json:"activity,omitempty"`
 	Steps           []TaskStep `json:"steps,omitempty"`
 	Images          []string   `json:"images,omitempty"`
@@ -82,6 +96,7 @@ type State struct {
 	JudgeEnabled bool                `json:"judgeEnabled"`
 	Autonomy     string              `json:"autonomy,omitempty"`
 	MaxActive    int                 `json:"maxActive,omitempty"`
+	Assistant    []string            `json:"assistant,omitempty"`
 	Members      []Member            `json:"members,omitempty"`
 	Decisions    []Decision          `json:"decisions,omitempty"`
 

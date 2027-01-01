@@ -38,6 +38,21 @@ func (c Connection) Console(ctx context.Context, r domain.ConsoleRequest, local 
 		return out, errControl
 	}
 	switch r.Op {
+	case "loop.start":
+		goal := strings.TrimSpace(r.Value)
+		if goal == "" {
+			return out, errors.New("请填写目标和验收条件")
+		}
+		result, err := c.Loop(ctx, "start "+goal)
+		out.Message = result.Text
+		return out, err
+	case "loop":
+		if !domain.IsHubTask(r.ID) || !slices.Contains([]string{"pause", "resume", "stop"}, r.Action) {
+			return out, errControl
+		}
+		result, err := c.Loop(ctx, r.Action+" "+r.ID)
+		out.Message = result.Text
+		return out, err
 	case "keys", "key.put", "key.remove":
 		if !local {
 			return out, errControl
@@ -145,18 +160,10 @@ func (c Connection) Console(ctx context.Context, r domain.ConsoleRequest, local 
 		return c.pull(ctx, r)
 	case "settings":
 		return c.consoleSettings(ctx, local)
-	case "fleet.update", "slack.check", "fleet.auth":
-		body := map[string]any{}
+	case "fleet.update", "slack.check":
 		endpoint := "slack/check"
 		if r.Op == "fleet.update" {
 			endpoint = "fleet/update"
-		}
-		if r.Op == "fleet.auth" {
-			if !hostID.MatchString(r.ID) || !slices.Contains([]string{"codex", "claude"}, r.Action) || !modeID.MatchString(r.Value) {
-				return out, errControl
-			}
-			endpoint = "fleet/auth"
-			body = map[string]any{"host": r.ID, "cli": r.Action, "mode": r.Value}
 		}
 		var reply struct {
 			OK     bool
@@ -165,7 +172,7 @@ func (c Connection) Console(ctx context.Context, r domain.ConsoleRequest, local 
 				Items []struct{ ID, Status, Detail, Code string }
 			}
 		}
-		if err = c.post(ctx, endpoint, body, &reply); err != nil {
+		if err = c.post(ctx, endpoint, fields{}, &reply); err != nil {
 			return out, err
 		}
 		if !reply.OK || r.Op == "fleet.update" && reply.Result != "ok" {
@@ -327,7 +334,6 @@ func (c Connection) pull(ctx context.Context, r domain.ConsoleRequest) (out doma
 
 var (
 	hostID = regexp.MustCompile(`^[\w.-]{1,64}$`)
-	modeID = regexp.MustCompile(`^[\w.-]{1,40}$`)
 	levels = []string{"assisted", "onboarding", "autonomous"}
 )
 
@@ -343,6 +349,24 @@ func words(s string) []string {
 
 type fields = map[string]any
 
+func toolChange(r domain.ConsoleRequest, previous []string) ([]string, error) {
+	old := strings.Join(previous, ",")
+	if old == "" {
+		old = "auto"
+	}
+	if r.Previous != "" && old != r.Previous {
+		return nil, errChanged
+	}
+	if r.Value == "" {
+		return []string{}, nil
+	}
+	order := strings.Split(r.Value, ",")
+	if !domain.ValidTools(order) {
+		return nil, errControl
+	}
+	return order, nil
+}
+
 func (cfg Settings) patch(r domain.ConsoleRequest, local bool) (fields, error) {
 	v, id := strings.TrimSpace(r.Value), r.ID
 	n, nerr := strconv.Atoi(v)
@@ -355,6 +379,12 @@ func (cfg Settings) patch(r domain.ConsoleRequest, local bool) (fields, error) {
 	}
 	e := cfg.Effective
 	switch r.Action {
+	case "personal.clis":
+		order, err := toolChange(r, e.Personal)
+		if err != nil {
+			return nil, err
+		}
+		return fields{"clis": fields{"personal": order}}, nil
 	case "agent.clis", "agent.autonomy":
 		idx := slices.IndexFunc(e.Agents, func(a domain.AgentOptions) bool { return a.ID == id })
 		if idx < 0 {
@@ -366,10 +396,15 @@ func (cfg Settings) patch(r domain.ConsoleRequest, local bool) (fields, error) {
 			}
 			return fields{"autonomy": fields{"agents": fields{id: v}}}, nil
 		}
-		if !slices.Contains([]string{"codex", "claude", "codex,claude", "claude,codex"}, v) {
-			return nil, errControl
+		prev := e.Agents[idx].CLIs
+		if e.Agents[idx].FollowsPersonal {
+			prev = nil
 		}
-		return fields{"clis": fields{"agents": fields{id: strings.Split(v, ",")}}}, nil
+		order, err := toolChange(r, prev)
+		if err != nil {
+			return nil, err
+		}
+		return fields{"clis": fields{"agents": fields{id: order}}}, nil
 	case "autonomy":
 		if !slices.Contains(levels, v) {
 			return nil, errControl
@@ -436,7 +471,7 @@ func (cfg Settings) patch(r domain.ConsoleRequest, local bool) (fields, error) {
 		}
 		return fields{"github": fields{"default_merge_method": v}}, nil
 	case "notify":
-		if !slices.Contains([]string{"decision", "menu", "proposals", "login", "result"}, id) {
+		if !slices.Contains([]string{"decision", "menu", "proposals", "result"}, id) {
 			return nil, errControl
 		}
 		return fields{"notify_prefs": fields{"kinds": fields{id: on}}}, nil
@@ -484,6 +519,9 @@ func (cfg Settings) patch(r domain.ConsoleRequest, local bool) (fields, error) {
 			list[idx].Text = v
 		} else {
 			name, text, ok := strings.Cut(v, " ")
+			if strings.EqualFold(name, "loop") {
+				return nil, errors.New("/loop 是内置的目标循环命令，请使用其他名称")
+			}
 			if !ok || name == "" || id != "" || strings.ContainsAny(name, "/\\\n") || strings.TrimSpace(text) == "" || slices.ContainsFunc(list, func(c domain.Shortcut) bool { return c.Name == name }) {
 				return nil, errors.New("请输入未使用的命令名，空格后填写指令")
 			}
@@ -510,7 +548,7 @@ func (cfg Settings) patch(r domain.ConsoleRequest, local bool) (fields, error) {
 		}
 		val = n
 	case "cli":
-		if !slices.Contains([]string{"", "claude", "codex", "claude,codex", "codex,claude"}, v) {
+		if v != "" && !domain.ValidTools(strings.Split(v, ",")) {
 			return nil, errControl
 		}
 		val = words(v)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	domain "github.com/openmodu/onecatch/internal/domain/team"
 	"github.com/openmodu/onecatch/internal/service/teamengine"
@@ -131,27 +132,21 @@ func (a *Service) PatchTeamRoutine(ctx context.Context, name, every string, on *
 }
 
 func (a *Service) SaveTeamMemberIf(ctx context.Context, m, previous domain.Member) error {
-	if m.ID == "" || previous.ID != m.ID || m.Model != previous.Model || m.Name != previous.Name || m.Profile != previous.Profile || m.Enabled != previous.Enabled || !slices.Contains([]string{"codex", "claude"}, m.Harness) {
+	if m.ID == "" || previous.ID != m.ID || m.Model != previous.Model || m.Name != previous.Name || m.Profile != previous.Profile || m.Enabled != previous.Enabled {
 		return errManagedByHub
 	}
-	c, err := teamengine.New(a.DataRoot()).Connection()
-	if err != nil {
-		return err
+	q := domain.ConsoleRequest{Op: "set", Action: "agent.clis", ID: m.ID, Previous: strings.Join(previous.CLIs, ",")}
+	if previous.FollowsPersonal || q.Previous == "" {
+		q.Previous = "auto"
 	}
-	cfg, err := c.Settings(ctx)
-	if err != nil {
-		return err
-	}
-	for _, agent := range cfg.Effective.Agents {
-		if agent.ID != m.ID {
-			continue
+	if !m.FollowsPersonal {
+		if !domain.ValidTools(m.CLIs) || m.CLIs[0] != m.Harness {
+			return errManagedByHub
 		}
-		if len(agent.CLIs) == 0 || agent.CLIs[0] != previous.Harness {
-			return errors.New("成员设置已更新，请刷新")
-		}
-		return c.SaveSettings(ctx, map[string]any{"clis": map[string]any{"agents": map[string][]string{m.ID: {m.Harness}}}})
+		q.Value = strings.Join(m.CLIs, ",")
 	}
-	return errManagedByHub
+	_, err := a.TeamConsole(ctx, q)
+	return err
 }
 
 var errManagedByHub = errors.New("请在团队服务中管理此项设置")

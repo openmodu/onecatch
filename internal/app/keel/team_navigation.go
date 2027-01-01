@@ -11,6 +11,7 @@ import (
 	"github.com/dyike/keel/ui/kit"
 	"github.com/dyike/keel/ui/theme"
 	uiassets "github.com/openmodu/onecatch/internal/app/keel/assets"
+	"github.com/openmodu/onecatch/internal/app/teamui"
 	domain "github.com/openmodu/onecatch/internal/domain/team"
 )
 
@@ -215,7 +216,9 @@ func (a *app) teamHeader(cx *el.Context, title string) el.Element {
 	status, fg := s.connectionStatus()
 	row.Child(el.Div().Row().NoShrink().Items(el.Center).Gap(5).Child(
 		teamDot(fg), el.Text(status).TextSize(12).Medium().TextColor(theme.Muted).MaxLines(1)))
-	if a.teamContentWidth(cx) >= 540 && len(s.snapshot.Members) > 0 {
+	if a.teamContentWidth(cx) >= 540 && len(s.snapshot.Assistant) > 0 {
+		row.Child(button(teamui.AssistantLabel(s.snapshot.Assistant), func() { a.openTeamConsole("members") }, kit.ButtonGhost).Compact(true).Size(28).Render(cx))
+	} else if a.teamContentWidth(cx) >= 540 && len(s.snapshot.Members) > 0 {
 		members := 0
 		for _, m := range s.snapshot.Members {
 			if m.Enabled {
@@ -251,9 +254,6 @@ func (a *app) teamToolbar(cx *el.Context) el.Element {
 	if s.detail == nil && s.view != "channel" && s.view != "" && s.view != "job" {
 		row.Child(button("返回主会话", func() { a.selectTeamPage("channel") }, kit.ButtonGhost).Compact(true).Size(28).Render(cx))
 	}
-	if s.snapshot.Connected && s.detail == nil && a.teamContentWidth(cx) >= 520 {
-		row.Child(button("打开本机网页", a.openTeamWeb, kit.ButtonGhost).Compact(true).Size(28).Render(cx))
-	}
 	row.Child(button("服务设置", func() { a.openSettingsSection("team-policy") }, kit.ButtonGhost).Compact(true).Size(28).Render(cx))
 	if !s.snapshot.Connected || s.detail != nil {
 		return row
@@ -269,9 +269,10 @@ func (a *app) teamToolbar(cx *el.Context) el.Element {
 				a.syncTeamPickers()
 				s.form = true
 			})
+			action("loops", "目标 Loop", "refresh-cw", func() { a.openTeamConsole("loops") })
 			action("routine", "例行任务", "play", func() { a.selectTeamPage("routine") })
+			action("assistant", "个人助手", "user", func() { a.openTeamConsole("members") })
 			action("console", "团队管理", "settings", func() { a.selectTeamPage("console") })
-			action("web", "打开本机网页", "globe", a.openTeamWeb)
 			if s.detail == nil && s.view == "channel" {
 				action("latest", "跳到最新", "arrow-down", func() { s.scrollVersion++ })
 			}

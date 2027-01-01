@@ -472,6 +472,8 @@ func TestAllMobileInputsLongPressAndCaretScrub(t *testing.T) {
 		return a
 	}
 	cases := []tc{
+		{name: "loop-phone", label: "新建目标 Loop", w: 390, h: 812, setup: func() *client { return loopConsoleClient(t) }},
+		{name: "loop-tablet", label: "新建目标 Loop", w: 1200, h: 800, setup: func() *client { return loopConsoleClient(t) }},
 		{name: "hub-console-phone", label: "搜索内容", w: 390, h: 812, setup: func() *client { return consoleSearchClient(t) }},
 		{name: "hub-console-tablet", label: "搜索内容", w: 1200, h: 800, setup: func() *client { return consoleSearchClient(t) }},
 		{name: "hub-main", label: "团队指令", w: 390, h: 812, setup: hubChannel},
@@ -711,6 +713,16 @@ func hubTopicClient(t *testing.T) *client {
 	a := topicChatClient(t)
 	a.team.snapshot.State.Engine = "hub"
 	a.team.snapshot.State.Connected = true
+	return a
+}
+
+func loopConsoleClient(t *testing.T) *client {
+	a := teamTestClient(t)
+	a.mode = "team"
+	a.team.snapshot.State.Engine = "hub"
+	a.team.snapshot.State.Connected = true
+	a.openTeamConsole("loops")
+	a.team.console.NewLoop()
 	return a
 }
 

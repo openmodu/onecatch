@@ -27,8 +27,9 @@ func Start(t *testing.T, root string) <-chan Message {
 	messages := make(chan Message, 10)
 	var mu sync.Mutex
 	limit := 2
-	level, cli, every := "onboarding", "claude", "weekly MON 09:30"
+	level, order, every := "onboarding", []string{"claude"}, "weekly MON 09:30"
 	enabled, judge := false, false
+	var personal []string
 	var feed []teamengine.Event
 	token := strings.Repeat("test", 8)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -51,7 +52,10 @@ func Start(t *testing.T, root string) <-chan Message {
 						Limit *int `json:"max_parallel"`
 					}
 					Autonomy struct{ Level string }
-					CLIs     struct{ Agents map[string][]string }
+					CLIs     struct {
+						Agents   map[string][]string
+						Personal []string
+					}
 					Routines map[string]struct {
 						Enabled *bool
 						Every   string
@@ -70,8 +74,11 @@ func Start(t *testing.T, root string) <-chan Message {
 				if patch.Judge.Enabled != nil {
 					judge = *patch.Judge.Enabled
 				}
-				if clis := patch.CLIs.Agents["lead"]; len(clis) > 0 {
-					cli = clis[0]
+				if patch.CLIs.Personal != nil {
+					personal = patch.CLIs.Personal
+				}
+				if clis, ok := patch.CLIs.Agents["lead"]; ok {
+					order = clis
 				}
 				if v, ok := patch.Routines["focus-check"]; ok {
 					if v.Enabled != nil {
@@ -82,9 +89,17 @@ func Start(t *testing.T, root string) <-chan Message {
 					}
 				}
 			}
+			assistant := personal
+			if len(assistant) == 0 {
+				assistant = []string{"agy", "claude"}
+			}
+			member := order
+			if len(member) == 0 {
+				member = assistant
+			}
 			write(map[string]any{"current": map[string]any{"judge": map[string]bool{"enabled": judge}}, "effective": map[string]any{
-				"autonomy": level, "max_parallel": limit,
-				"agents":   []any{map[string]any{"id": "lead", "title": "Lead", "clis": []string{cli}}},
+				"personal": personal, "assistant": assistant, "autonomy": level, "max_parallel": limit,
+				"agents":   []any{map[string]any{"id": "lead", "title": "Lead", "clis": member, "followsPersonal": len(order) == 0}},
 				"routines": []any{map[string]any{"name": "focus-check", "enabled": enabled, "every": every, "agent": "lead"}},
 			}})
 		case "/api/status":

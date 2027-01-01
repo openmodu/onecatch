@@ -13,6 +13,7 @@ import (
 
 	domainharnesses "github.com/openmodu/onecatch/internal/domain/harnesses"
 	domainsettings "github.com/openmodu/onecatch/internal/domain/settings"
+	settingsrepo "github.com/openmodu/onecatch/internal/repo/settings"
 	"github.com/openmodu/onecatch/internal/usecase/agentrun"
 	"github.com/openmodu/onecatch/pkg/localfile"
 )
@@ -810,27 +811,7 @@ func newRuntimeEngine(config RuntimeConfig) *agentrun.Engine {
 }
 
 func (r *RuntimeRegistry) moduSDKPaths(settings domainsettings.RuntimeSettings) (string, string) {
-	if settings.Integration == "cli" || settings.ConfigSource != "onecatch" {
-		return "", ""
-	}
-	configPath := expandHomePath(settings.ConfigPath)
-	if configPath == "" {
-		configPath = filepath.Join(r.dataRoot, "harnesses", "modu", "config.toml")
-	}
-	return configPath, filepath.Dir(configPath)
-}
-
-func expandHomePath(path string) string {
-	path = strings.TrimSpace(path)
-	if path == "~" || strings.HasPrefix(path, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			path = filepath.Join(home, strings.TrimPrefix(path, "~/"))
-		}
-	}
-	if path == "" {
-		return ""
-	}
-	return filepath.Clean(path)
+	return settingsrepo.ModuSDKPaths(r.dataRoot, settings)
 }
 
 func allowedEnvironment(allowlist []string) []string {

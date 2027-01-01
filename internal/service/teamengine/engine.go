@@ -43,7 +43,7 @@ func (e Engine) lock(ctx context.Context) (func() error, error) {
 // hooks, or self-updater. Keep LICENSE with the installed sources.
 func (e Engine) installCode(ctx context.Context, source string) error {
 	if _, err := os.Stat(filepath.Join(e.code(), "backend", "src", "cli.ts")); err == nil {
-		return nil
+		return prepareExport(e.code())
 	}
 	tmp, err := os.MkdirTemp(e.Home, "setup-")
 	if err != nil {
@@ -82,6 +82,9 @@ func (e Engine) installCode(ctx context.Context, source string) error {
 	}
 	if out, err := exec.CommandContext(ctx, "tar", "-xf", archive, "-C", target).CombinedOutput(); err != nil {
 		return fmt.Errorf("展开团队服务源码失败 %w %s", err, out)
+	}
+	if err = prepareExport(target); err != nil {
+		return err
 	}
 	return os.Rename(target, e.code())
 }
@@ -186,7 +189,15 @@ func (e Engine) Run(ctx context.Context, args []string, out, stderr io.Writer) e
 			return err
 		}
 		defer release()
+		if err := prepareExport(e.code()); err != nil {
+			return err
+		}
 		args = []string{"start", "--foreground"}
+	} else if needsConversion(e.code()) || needsTools(e.code()) {
+		// CLI tasks and deployments can run before the first server start.
+		if err := e.Setup(ctx, "", c.Port); err != nil {
+			return err
+		}
 	}
 	bun, err := exec.LookPath("bun")
 	if err != nil {
@@ -210,13 +221,21 @@ func (e Engine) Run(ctx context.Context, args []string, out, stderr io.Writer) e
 	if strings.HasSuffix(filepath.Base(e.Home), "-engine") {
 		conf = filepath.Join(e.Home, name+".toml")
 	}
-	// The upstream CLI looks up its home, telemetry and web bundle using
-	// package-scoped environment variables. Resolve those even when offline.
+	// The service uses package-scoped variables for its home and telemetry.
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	runtimes, err := e.agentEnvironment(ctx, self)
+	if err != nil {
+		return err
+	}
 	prefix := strings.ToUpper(name)
-	cmd.Env = append(os.Environ(),
+	cmd.Env = append(os.Environ(), runtimes...)
+	cmd.Env = append(cmd.Env,
+		"ONECATCH_TEAM_BIN="+self,
 		prefix+"_HOME="+e.Home,
 		prefix+"_TELEMETRY=0",
-		prefix+"_CLIENT_BASE_URL="+releaseSource+name+"/releases/download/"+releaseTag,
 		"HUB_DATA="+e.data(), "HUB_CONF="+conf, "HUB_HOST="+c.Host, "HUB_SYNC_FAKE=", "HUB_NO_MEDIC=1")
 	if _, err := os.Stat(conf); os.IsNotExist(err) && args[0] != "cloud" && args[0] != "init" {
 		cmd.Env = append(cmd.Env, "HUB_SYNC=local")

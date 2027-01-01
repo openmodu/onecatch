@@ -569,7 +569,9 @@ func (a *client) teamDetailSubtitle(view string) (dot color.NRGBA, status, meta 
 			}
 		}
 		suffix := "· 自主团队协作频道"
-		if enabled > 0 {
+		if order := a.team.snapshot.State.Assistant; len(order) > 0 {
+			suffix = "· " + teamui.AssistantLabel(order)
+		} else if enabled > 0 {
 			suffix = fmt.Sprintf("· %d 位成员在线协作", enabled)
 		}
 		if a.team.snapshot.State.Paused {
@@ -1974,6 +1976,8 @@ func (a *client) renderTeamOverlay(cx *el.Context) el.Element {
 			pauseLabel = "恢复团队调度"
 		}
 		items := []pullDownMenuItem{
+			{label: teamui.AssistantLabel(a.team.snapshot.State.Assistant), icon: "user", onClick: func() { closeSheet(); a.openTeamConsole("members") }},
+			{label: "目标 Loop", icon: "refresh-cw", onClick: func() { closeSheet(); a.openTeamConsole("loops") }},
 			{label: "团队管理", icon: "settings", onClick: func() { closeSheet(); a.openTeamConsole("home") }},
 			{label: "Pull Requests", icon: "git-fork", onClick: func() { closeSheet(); a.openTeamConsole("prs") }},
 			{label: "规则与记忆", icon: "book-open", onClick: func() { closeSheet(); a.openTeamConsole("library") }},

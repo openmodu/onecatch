@@ -3,15 +3,16 @@ package team
 import "time"
 
 type Member struct {
-	CLIs      []string `json:"clis,omitempty"`
-	Autonomy  string   `json:"autonomy,omitempty"`
-	JudgeMode string   `json:"judgeMode,omitempty"`
-	ID        string   `json:"id"`
-	Name      string   `json:"name"`
-	Harness   string   `json:"harness"`
-	Model     string   `json:"model,omitempty"`
-	Profile   string   `json:"profile"`
-	Enabled   bool     `json:"enabled"`
+	FollowsPersonal bool     `json:"followsPersonal,omitempty"`
+	CLIs            []string `json:"clis,omitempty"`
+	Autonomy        string   `json:"autonomy,omitempty"`
+	JudgeMode       string   `json:"judgeMode,omitempty"`
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Harness         string   `json:"harness"`
+	Model           string   `json:"model,omitempty"`
+	Profile         string   `json:"profile"`
+	Enabled         bool     `json:"enabled"`
 }
 
 type Decision struct {

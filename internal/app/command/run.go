@@ -54,7 +54,7 @@ func Run() bool {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-	case "serve", "team", "team-daemon", "team-doctor":
+	case "serve", "team", "team-daemon", "team-doctor", "team-agent":
 		attachConsole()
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -64,6 +64,8 @@ func Run() bool {
 			err = phonehost.Run(ctx, os.Args[2:], os.Stdout, os.Stderr)
 		case "team":
 			err = teamcli.Run(ctx, os.Args[2:], os.Stdout, os.Stderr)
+		case "team-agent":
+			err = teamcli.RunAgent(ctx, os.Args[2:], os.Stdin, os.Stdout, os.Stderr)
 		case "team-doctor":
 			err = teamdaemon.Doctor(ctx, os.Args[2:], os.Stdout, os.Stderr)
 		case "team-daemon":

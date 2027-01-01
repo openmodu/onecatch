@@ -28,6 +28,39 @@ func testConsole(t *testing.T, fn http.HandlerFunc) Connection {
 	return Connection{Port: server.Listener.Addr().(*net.TCPAddr).Port, Token: "console-test"}
 }
 
+func TestHubLoopCommands(t *testing.T) {
+	c := testConsole(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Args string }
+		if r.Method != "POST" || r.URL.Path != "/api/loop" || json.NewDecoder(r.Body).Decode(&req) != nil {
+			t.Error("invalid loop request")
+			w.WriteHeader(400)
+			return
+		}
+		switch req.Args {
+		case "start --max 2 goal --until verified", "pause T-A0001":
+			fmt.Fprint(w, `{"id":"T-A0001","text":"saved"}`)
+		case "resume T-A0001":
+			fmt.Fprint(w, `{"error":true,"text":"already running"}`)
+		default:
+			t.Errorf("unexpected loop request %q", req.Args)
+			w.WriteHeader(400)
+		}
+	})
+	for _, r := range []domain.ConsoleRequest{{Op: "loop.start", Value: "--max 2 goal --until verified"}, {Op: "loop", Action: "pause", ID: "T-A0001"}} {
+		if out, err := c.Console(t.Context(), r, false); err != nil || out.Message != "saved" {
+			t.Fatalf("%+v: %+v %v", r, out, err)
+		}
+	}
+	for _, r := range []domain.ConsoleRequest{{Op: "loop.start", Value: " "}, {Op: "loop", Action: "start", ID: "T-0001"}, {Op: "loop", Action: "stop", ID: "T-0001 extra"}, {Op: "loop", Action: "resume", ID: "T-A0001"}} {
+		if _, err := c.Console(t.Context(), r, false); err == nil {
+			t.Fatalf("accepted %+v", r)
+		}
+	}
+	if _, err := (Settings{}).patch(domain.ConsoleRequest{Op: "set", Action: "command", Value: "LOOP other"}, true); err == nil {
+		t.Fatal("shadowed built-in command")
+	}
+}
+
 func TestHubConsolePullActions(t *testing.T) {
 	head := strings.Repeat("a", 40)
 	item := fmt.Sprintf(`{"repo":"test/client","number":3,"title":"draft","baseRef":"main","headSha":%q,"allowedMethods":["squash"],"ledger":{"verdict":"changes_requested","headSha":"aabb","date":"2026-01-01","round":2,"taskId":"T-0003"},"ci":{"state":"failed","checks":[{"name":"test","status":"failed"}]}}`, head)
@@ -168,5 +201,33 @@ func TestHubChannelDigest(t *testing.T) {
 	out, err := c.Console(t.Context(), domain.ConsoleRequest{Op: "channel.feed", ID: "build&docs"}, false)
 	if err != nil || len(out.Feed) != 2 || out.Feed[0].TaskID != "T-0001" || out.Feed[1].Text != "newer" {
 		t.Fatalf("%+v %v", out.Feed, err)
+	}
+}
+
+func TestTeamToolSettings(t *testing.T) {
+	var cfg Settings
+	cfg.Effective.Agents = []domain.AgentOptions{{ID: "lead", CLIs: []string{"codex", "claude"}}}
+	for _, action := range []string{"personal.clis", "agent.clis", "slack.cli", "discord.cli"} {
+		q := domain.ConsoleRequest{Op: "set", Action: action, ID: "lead"}
+		for _, v := range []string{"dsh", "dsh,pi", "agy,modu", "trae,grok", "codex,claude", "claude,codex", ""} {
+			q.Value = v
+			_, err := cfg.patch(q, false)
+			if err != nil {
+				t.Errorf("%s %q: %v", action, v, err)
+			}
+		}
+		for _, v := range []string{"dsh,dsh", "pi,", "dsh,pi,trae", "unknown", "/tmp/dsh", "pi -p", "modu_code", "traecli"} {
+			q.Value = v
+			if _, err := cfg.patch(q, false); !errors.Is(err, errControl) {
+				t.Errorf("%s accepted %q", action, v)
+			}
+		}
+	}
+	q := domain.ConsoleRequest{Op: "set", Action: "agent.clis", ID: "lead", Previous: "codex", Value: "dsh,pi"}
+	if _, err := cfg.patch(q, false); !errors.Is(err, errChanged) {
+		t.Fatal("did not detect changed backup", err)
+	}
+	if _, err := (Connection{}).Console(t.Context(), domain.ConsoleRequest{Op: "fleet.auth", Action: "claude", ID: "host", Value: "auto"}, true); !errors.Is(err, errControl) {
+		t.Fatal("unexpected account controls", err)
 	}
 }

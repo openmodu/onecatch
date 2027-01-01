@@ -12,6 +12,50 @@ import (
 	domain "github.com/openmodu/onecatch/internal/domain/team"
 )
 
+func TestHubMemberToolOrder(t *testing.T) {
+	calls := make(chan Request, 1)
+	var s Console
+	s.Open(Client{Call: func(ctx context.Context, q Request) (Result, error) {
+		calls <- q
+		<-ctx.Done()
+		return Result{}, ctx.Err()
+	}}, "home")
+	t.Cleanup(s.Close)
+	s.location = location{page: "members"}
+	order := []string{"codex", "claude"}
+	s.data.Options = &domain.Options{Agents: []domain.AgentOptions{{ID: "lead", CLIs: order}}}
+	w := windowtest.New(t, window.Options{Width: 360, Height: 740, Content: el.Root(el.ViewFunc(func(cx *el.Context) el.Element {
+		return el.Div().WFull().HFull().Child(s.Render(cx, 12))
+	}))})
+	if ToolOrderLabel(order, "claude") != "首选 Codex，备用 Claude" || ToolOrderLabel(nil, "codex") != "仅用 Codex" {
+		t.Fatal("member summary must show the primary and backup tools")
+	}
+	w.Click("执行工具")
+	for _, label := range []string{"Claude", "Codex", "DSH", "Modu Code", "Pi", "Grok Build", "TRAE", "AGY"} {
+		w.Want("首选 " + label)
+		w.Want("备用 " + label)
+	}
+	w.Click("首选 Claude")
+	if s.form.request.Value != "claude,codex" {
+		t.Fatal("selecting the fallback as primary should swap them")
+	}
+	w.Click("备用 Codex")
+	if s.form.request.Value != "claude" {
+		t.Fatal("tapping a selected backup should clear it")
+	}
+	w.Click("首选 AGY")
+	w.Click("备用 DSH")
+	w.Click("保存")
+	select {
+	case q := <-calls:
+		if q.Action != "agent.clis" || q.ID != "lead" || q.Previous != "codex,claude" || q.Value != "agy,dsh" {
+			t.Fatalf("wrong tool order %+v", q)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("tool order was not saved")
+	}
+}
+
 func TestHubPullRequiresConfirmation(t *testing.T) {
 	calls := make(chan Request, 2)
 	p := &domain.PullRequest{Title: "Update clients", Repo: "team/test", Number: 17, HeadRef: "client", BaseRef: "main", HeadSha: strings.Repeat("b", 40), AllowedMethods: []string{"squash"}, Ledger: &domain.Review{Verdict: "changes_requested", TaskID: "T-0002"}}
@@ -82,5 +126,60 @@ func TestHubTaskHistorySearchFilterAndSort(t *testing.T) {
 	s.query = "test"
 	if got := s.historyRows(jobs); len(got) != 1 || got[0].TaskID != "T-0001" {
 		t.Fatal("filter and search should compose")
+	}
+}
+
+func TestTeamIntegrationInheritAndOverride(t *testing.T) {
+	for _, page := range []string{"slack", "discord"} {
+		t.Run(page, func(t *testing.T) {
+			s := Console{location: location{page: page}}
+			s.data.Options = &domain.Options{}
+			w := windowtest.New(t, window.Options{Width: 390, Height: 844, Content: el.Root(el.ViewFunc(func(cx *el.Context) el.Element {
+				return el.Div().WFull().HFull().Child(s.Render(cx, 10))
+			}))})
+			w.Click("执行工具")
+			w.Click("首选 Grok Build")
+			w.Click("备用 DSH")
+			if s.form.request.Action != page+".cli" || s.form.request.Value != "grok,dsh" {
+				t.Fatalf("unexpected selection: %+v", s.form.request)
+			}
+			w.Click("跟随负责人")
+			if s.form.request.Value != "" {
+				t.Fatal("did not clear override")
+			}
+		})
+	}
+}
+
+func TestTeamPersonalAgentSelection(t *testing.T) {
+	for _, width := range []int{360, 820, 1140} {
+		s := Console{location: location{page: "members"}}
+		s.data.Options = &domain.Options{
+			Assistant: []string{"agy", "claude"},
+			Agents:    []domain.AgentOptions{{ID: "lead", CLIs: []string{"dsh"}}},
+		}
+		w := windowtest.New(t, window.Options{Width: width, Height: 740, Content: el.Root(el.ViewFunc(func(cx *el.Context) el.Element {
+			return el.Div().WFull().HFull().Child(s.Render(cx, 12))
+		}))})
+		w.Click("选择 Agent")
+		for _, id := range domain.ToolIDs() {
+			w.Want("首选 " + toolName(id))
+			w.Want("备用 " + toolName(id))
+		}
+		w.Click("首选 AGY")
+		w.Click("备用 Pi")
+		if q := s.form.request; q.Action != "personal.clis" || q.Previous != "auto" || q.Value != "agy,pi" || q.ID != "" {
+			t.Fatalf("wrong assistant request %+v", q)
+		}
+		w.Click("自动选择 · 优先 AGY")
+		if s.form.request.Value != "" {
+			t.Fatal("could not restore automatic selection")
+		}
+		w.Click("返回")
+		w.Click("执行工具")
+		w.Click("跟随个人助手")
+		if q := s.form.request; q.Action != "agent.clis" || q.Previous != "dsh" || q.Value != "" || q.ID != "lead" {
+			t.Fatalf("wrong member reset %+v", q)
+		}
 	}
 }

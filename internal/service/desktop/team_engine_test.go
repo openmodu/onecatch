@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -62,7 +63,8 @@ func TestHubLocalServerIntegration(t *testing.T) {
 	port := l.Addr().(*net.TCPAddr).Port
 	l.Close()
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("NODE_ENV", "test")
+	// Test the actual startup path. Test mode in older packages skipped the download.
+	t.Setenv("NODE_ENV", "production")
 	engine := teamengine.New(a.DataRoot())
 	if err = engine.Setup(ctx, source, port); err != nil {
 		t.Fatal(err)
@@ -99,6 +101,23 @@ func TestHubLocalServerIntegration(t *testing.T) {
 	c, err := engine.Connection()
 	if err != nil {
 		t.Fatal(err)
+	}
+	for path, want := range map[string]int{
+		"/": 404, "/index.html": 404, "/manifest.webmanifest": 404, "/sw.js": 404,
+		"/api/status": 401, "/media/test.png": 401,
+	} {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.URL()+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want || strings.Contains(resp.Header.Get("Content-Type"), "html") {
+			t.Fatalf("unexpected response to %s: %s %s", path, resp.Status, resp.Header.Get("Content-Type"))
+		}
 	}
 	if _, err = c.View(ctx, "prs"); err != nil {
 		t.Fatal(err)
@@ -457,7 +476,8 @@ func testHubPairedClient(t *testing.T, ctx context.Context, a *Service, ref stri
 		}
 	}
 	for _, q := range []domain.ConsoleRequest{
-		{Op: "set", Action: "agent.clis", ID: "lead", Value: "codex,claude"},
+		{Op: "set", Action: "agent.clis", ID: "lead", Value: "dsh,pi"},
+		{Op: "set", Action: "personal.clis", Previous: "auto", Value: "agy,trae"},
 		{Op: "set", Action: "agent.autonomy", ID: "lead", Value: "assisted"},
 		{Op: "set", Action: "routine.every", ID: config.Routines[0].Name, Value: "3h"},
 		{Op: "set", Action: "notify", ID: "decision", Value: "false"},
@@ -467,15 +487,62 @@ func testHubPairedClient(t *testing.T, ctx context.Context, a *Service, ref stri
 		call(q)
 	}
 	updated := call(domain.ConsoleRequest{Op: "settings"}).Options
+	if strings.Join(updated.Personal, ",") != "agy,trae" || strings.Join(updated.Assistant, ",") != "agy,trae" {
+		t.Fatalf("paired device lost assistant preferences: %v %v", updated.Personal, updated.Assistant)
+	}
+	if _, err := phone.TeamConsole(ctx, cfg, domain.ConsoleRequest{Op: "set", Action: "personal.clis", Previous: "auto", Value: "grok"}); err == nil {
+		t.Fatal("stale device silently changed the personal assistant")
+	}
+	snap, err = phone.TeamSnapshot(ctx, cfg)
+	if err != nil || strings.Join(snap.State.Assistant, ",") != "agy,trae" {
+		t.Fatalf("paired assistant snapshot: %v %v", snap.State.Assistant, err)
+	}
 	ok := false
 	for _, a := range updated.Agents {
 		if a.ID == "lead" {
-			ok = strings.Join(a.CLIs, ",") == "codex,claude" && a.Autonomy == "assisted"
+			ok = !a.FollowsPersonal && strings.Join(a.CLIs, ",") == "dsh,pi" && a.Autonomy == "assisted"
+		} else if !a.FollowsPersonal || strings.Join(a.CLIs, ",") != "agy,trae" {
+			t.Fatalf("unconfigured member %s did not follow the assistant: %v", a.ID, a.CLIs)
 		}
 	}
 	enabled, present := updated.Notifications.Kinds["decision"]
 	if !ok || updated.MediaDays != 14 || updated.Routines[0].Every != "3h" || !present || enabled || updated.Notifications.Quiet == nil {
 		t.Fatalf("upstream settings not persisted, agent=%v media=%d schedule=%s notify=%+v", ok, updated.MediaDays, updated.Routines[0].Every, updated.Notifications)
+	}
+	call(domain.ConsoleRequest{Op: "set", Action: "agent.clis", ID: "lead", Previous: "dsh,pi"})
+	for _, member := range call(domain.ConsoleRequest{Op: "settings"}).Options.Agents {
+		if !member.FollowsPersonal || strings.Join(member.CLIs, ",") != "agy,trae" {
+			t.Fatalf("failed to clear override for %s", member.ID)
+		}
+	}
+	// A phone command, console action and desktop snapshot see the same
+	// task. Keep the host paused throughout so no real tool can launch.
+	if err := a.PauseTeam(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := phone.TeamChat(ctx, cfg, worker.TeamChatInput{Text: "/loop --max 3 核对数据 --until 来源完整"}); err != nil {
+		t.Fatal(err)
+	}
+	snap, err = phone.TeamSnapshot(ctx, cfg)
+	if err != nil || len(snap.State.Jobs) != 1 {
+		t.Fatalf("paired loop: %v %+v", err, snap.State.Jobs)
+	}
+	job := snap.State.Jobs[0]
+	if job.Loop == nil || job.Loop.Round != 0 || job.Loop.Max != 3 {
+		t.Fatalf("missing loop state %+v", job)
+	}
+	call(domain.ConsoleRequest{Op: "loop", Action: "pause", ID: job.ID})
+	local, err := a.TeamSnapshot(ctx)
+	if err != nil || len(local.Jobs) != 1 || local.Jobs[0].Status != "paused" || local.Jobs[0].Loop == nil || !local.Jobs[0].Loop.Paused {
+		t.Fatalf("desktop loop: %v %+v", err, local.Jobs)
+	}
+	if _, err := a.TeamConsole(ctx, domain.ConsoleRequest{Op: "loop", Action: "resume", ID: job.ID}); err != nil {
+		t.Fatal(err)
+	}
+	call(domain.ConsoleRequest{Op: "loop", Action: "stop", ID: job.ID})
+	snap, err = phone.TeamSnapshot(ctx, cfg)
+	if err != nil || len(snap.State.Jobs) != 1 || snap.State.Jobs[0].Status != "cancelled" {
+		t.Fatalf("paired stop: %v %+v", err, snap.State.Jobs)
 	}
 	stop()
 	select {

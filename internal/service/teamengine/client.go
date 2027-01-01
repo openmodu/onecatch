@@ -86,7 +86,25 @@ func (c Connection) View(ctx context.Context, path string) (json.RawMessage, err
 	return result, err
 }
 
+type LoopResult struct {
+	ID    string `json:"id,omitempty"`
+	Text  string `json:"text"`
+	Error bool   `json:"error,omitempty"`
+}
+
+func (c Connection) Loop(ctx context.Context, args string) (LoopResult, error) {
+	var result LoopResult
+	if err := c.post(ctx, "loop", map[string]string{"args": args}, &result); err != nil {
+		return result, err
+	}
+	if result.Error {
+		return result, errors.New(result.Text)
+	}
+	return result, nil
+}
+
 type Event struct {
+	Loop        *LoopResult      `json:"loop,omitempty"`
 	Priority    string           `json:"priority,omitempty"`
 	Brief       *domain.BriefTag `json:"brief,omitempty"`
 	Channel     string           `json:"channel,omitempty"`
