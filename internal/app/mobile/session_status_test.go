@@ -192,7 +192,7 @@ func TestConversationGlassHeaderUniformHeightAndSplitActions(t *testing.T) {
 
 	// iPad: sidebar toggle, title pill, token chip, and ellipsis all align at 44dp.
 	pad := windowtest.New(t, window.Options{Width: 1200, Height: 800, Content: el.Root(a)})
-	for _, label := range []string{"收起会话列表", "会话详情", "查看会话状态", "会话操作"} {
+	for _, label := range []string{"展开会话列表", "会话详情", "查看会话状态", "会话操作"} {
 		b := pad.Find(label)
 		if b.Height != 44 {
 			t.Fatalf("iPad %s height = %d, want 44", label, b.Height)

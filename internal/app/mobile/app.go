@@ -134,7 +134,6 @@ type client struct {
 	inboxOffset             float32
 	detailSlide             detailSlide
 	replyGrowth             replyGrowth
-	hideSidebar             bool
 	overlayDrawerOpen       bool
 	hostMenuOpen            bool
 	drawer                  sidebarMotion
@@ -356,7 +355,7 @@ func (m *mobileRoot) Layout(gtx core.C) core.D {
 					switch k.Name {
 					case key.NameReturn, key.NameEnter:
 						inboxComposer := a.page == inbox && a.usesWorkspaceShell(usableW) && len(a.host.Projects) > 0
-						canSend := !a.inTeamMode() && !a.busy && !a.stale && a.hasDraft() &&
+						canSend := !a.overlayDrawerOpen && !a.inTeamMode() && !a.busy && !a.stale && a.hasDraft() &&
 							(a.page == conversation || a.page == compose || inboxComposer)
 						if canSend {
 							a.send()
@@ -367,7 +366,7 @@ func (m *mobileRoot) Layout(gtx core.C) core.D {
 						}
 					case "\\":
 						if a.usesWorkspaceShell(usableW) {
-							a.toggleSidebar(usableW)
+							a.overlayDrawerOpen = !a.overlayDrawerOpen
 						}
 					}
 				})
@@ -443,9 +442,6 @@ func (a *client) navigate(p screen) {
 	}
 	if a.page == conversation && p != conversation {
 		a.saveReplyDraft()
-	}
-	if p == pairing && a.device.ID == "" {
-		a.hideSidebar = false
 	}
 	a.overlayDrawerOpen = false
 	a.hostMenuOpen = false

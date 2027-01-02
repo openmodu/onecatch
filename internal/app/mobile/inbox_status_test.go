@@ -56,7 +56,7 @@ func TestInboxStatusPlacement(t *testing.T) {
 		{320, false},
 		{390, false},
 		{744, true},
-		{1024, false},
+		{1024, true},
 	} {
 		a := inboxStatusFixture()
 		a.overlayDrawerOpen = tc.drawer

@@ -167,9 +167,12 @@ func TestTabletTeamSwitchWithColdSymbols(t *testing.T) {
 	w.Click("展开会话列表")
 	w.Click("自主团队")
 	w.Want("# 移动端自主团队")
+	w.Click("关闭会话列表")
 	w.Want("团队指令")
 	w.Resize(1133, 744)
+	w.Click("展开会话列表")
 	w.Click("工作台")
+	w.Click("关闭会话列表")
 	w.Want("追加指令")
 	if a.draft != "保留草稿" || a.run.ID != "r1" {
 		t.Fatal("switching back lost the conversation or draft")
@@ -180,7 +183,7 @@ func TestTabletModeSwitcherAndTeamSplitView(t *testing.T) {
 	a := teamTestClient(t)
 	w := windowtest.New(t, window.Options{Width: 1200, Height: 800, Content: el.Root(a)})
 
-	// Workbench split-view starts with 「工作台 | 自主团队」 at the top of the sidebar.
+	w.Click("展开会话列表")
 	w.Want("工作台")
 	w.Want("自主团队")
 	w.Want("工作台会话 A")
@@ -193,9 +196,10 @@ func TestTabletModeSwitcherAndTeamSplitView(t *testing.T) {
 	w.Want("简报")
 	w.Want("# 移动端自主团队")
 	w.Want("修复构建脚本")
+	w.Click("关闭会话列表")
 	w.Want("团队指令")
 
-	// Navigate within tablet split-view.
+	w.Click("展开会话列表")
 	w.Click("待你决定")
 	w.WantNot("允许一次")
 	w.Want("是否立即发布移动端预览包？")
@@ -225,6 +229,7 @@ func TestTabletModeSwitcherAndTeamSplitView(t *testing.T) {
 	if a.inTeamMode() {
 		t.Fatal("expected 回到工作台 to return to workbench mode")
 	}
+	w.Click("展开会话列表")
 	w.Want("工作台会话 A")
 }
 
@@ -286,7 +291,7 @@ func TestMobileTeamSessionLogUsesNativeConversationRendering(t *testing.T) {
 	w.Click("关闭菜单")
 	// iPad header glass controls also align at 44dp including token status chip.
 	w.Resize(1200, 800)
-	for _, label := range []string{"收起会话列表", "返回", "会话详情", "查看会话状态", "会话操作"} {
+	for _, label := range []string{"展开会话列表", "返回", "会话详情", "查看会话状态", "会话操作"} {
 		if b := w.Find(label); b.Height != 44 {
 			t.Fatalf("iPad team session %s height = %d, want 44", label, b.Height)
 		}

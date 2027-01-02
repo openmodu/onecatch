@@ -121,17 +121,7 @@ func (a *client) teamGlassCircle(cx *el.Context, wide bool, iconName, label stri
 }
 
 func (a *client) teamGlassSidebarToggle(cx *el.Context) el.Element {
-	width, _ := a.usableSize(cx)
-	iconName, label := "panel-left-open", "展开会话列表"
-	if a.sidebarVisible(width) {
-		iconName, label = "panel-left-close", "收起会话列表"
-	}
-	return a.teamGlassCircle(cx, true, iconName, label, func() {
-		if a.isOverlaySidebar(width) {
-			cx.Focus("")
-		}
-		a.toggleSidebar(width)
-	})
+	return a.teamGlassCircle(cx, true, "panel-left-open", "展开会话列表", func() { a.openSidebar(cx) })
 }
 
 // tabletModeSwitcher sits above the list in the split-view sidebar.
@@ -225,13 +215,6 @@ func (a *client) tabletModeSwitcher(cx *el.Context) el.Element {
 			a.modeTrackW = w
 		}
 	})
-}
-
-func (a *client) teamSidebarLayer(cx *el.Context, parent *el.DivEl) {
-	side := sidebarWidth(a.usableWidth(cx))
-	panel := el.Div().ID("team-sidebar-page").Absolute().Left(0).Top(0).Bottom(0).W(el.Dp(side)).Bg(ui.subtle)
-	a.renderTeamSidebar(cx, panel)
-	parent.Child(panel)
 }
 
 func (a *client) usableWidth(cx *el.Context) float32 {

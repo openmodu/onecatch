@@ -91,9 +91,9 @@ type pullDownMenuItem struct {
 }
 
 type cascadingSubmenu struct {
-	key          string
-	anchorIndex  int
-	items        []pullDownMenuItem
+	key           string
+	anchorIndex   int
+	items         []pullDownMenuItem
 	showSubtitles bool
 }
 
@@ -201,7 +201,7 @@ func (a *client) topRightCascadingMenu(cx *el.Context, key string, items []pullD
 				fg = ui.faint
 			}
 			labelCol := el.Div().Grow().W(el.Dp(0)).Gap(1).Child(
-				el.Text(it.label).Medium().TextSize(subSize+1).TextColor(fg).MaxLines(1),
+				el.Text(it.label).Medium().TextSize(subSize + 1).TextColor(fg).MaxLines(1),
 			)
 			if it.sub != "" {
 				labelCol.Child(el.Text(it.sub).TextSize(microSize).TextColor(ui.muted).MaxLines(1))
@@ -317,8 +317,7 @@ func (a *client) centerAlertDialog(cx *el.Context, key, titleText, message strin
 	}
 	scrim.A = uint8(float32(scrim.A) * enter)
 
-	dockedSide := a.activeSidebarWidth(width)
-	paneW := max(float32(280), width-dockedSide)
+	paneW := max(float32(280), width)
 	alertW := min(float32(304), max(float32(268), paneW-48))
 
 	topSection := el.Div().Px(18).Pt(18).Pb(16).Gap(8).Items(el.Center).Child(
@@ -403,12 +402,9 @@ func (a *client) centerAlertDialog(cx *el.Context, key, titleText, message strin
 	leftGutter := el.Div().Grow().W(el.Dp(0)).OnClick(onDismiss)
 	rightGutter := el.Div().Grow().W(el.Dp(0)).OnClick(onDismiss)
 	midRow := el.Div().Row().WFull().Items(el.Stretch).Child(leftGutter, dialog, rightGutter)
-	stage := el.Div().Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(safe.Left+dockedSide).Right(safe.Right).
+	stage := el.Div().Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(safe.Left).Right(safe.Right).
 		Child(topGutter, midRow, botGutter)
 	overlay := el.Div().Absolute().Top(0).Bottom(0).Left(0).Right(0).Bg(scrim)
-	if dockedSide > 0 {
-		overlay.Child(el.Div().Absolute().Top(0).Bottom(0).Left(0).W(el.Dp(safe.Left + dockedSide)).OnClick(onDismiss))
-	}
 	return overlay.Child(stage)
 }
 
@@ -430,8 +426,7 @@ func (a *client) topInspectorPopover(cx *el.Context, key string, body *el.DivEl,
 	}
 	scrim.A = uint8(float32(scrim.A) * enter)
 
-	dockedSide := a.activeSidebarWidth(width)
-	paneW := max(float32(340), width-dockedSide)
+	paneW := max(float32(340), width)
 	modalW := min(float32(440), max(float32(320), paneW-48))
 	card := el.Div().W(el.Dp(modalW)).NoShrink().Rounded(22).Bg(ui.surface).Border(1, ui.seam).
 		Shadow(theme.ElevationLg).Pt(18).Opacity(enter).Translate(0, -8*(1-enter)).Child(body)
@@ -449,12 +444,9 @@ func (a *client) topInspectorPopover(cx *el.Context, key string, body *el.DivEl,
 	leftGutter := el.Div().Grow().W(el.Dp(0)).OnClick(dismiss)
 	rightGutter := el.Div().Grow().W(el.Dp(0)).OnClick(dismiss)
 	midRow := el.Div().Row().WFull().Items(el.Stretch).Child(leftGutter, card, rightGutter)
-	stage := el.Div().Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(safe.Left+dockedSide).Right(safe.Right).
+	stage := el.Div().Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(safe.Left).Right(safe.Right).
 		Child(topGutter, midRow, botGutter)
 	overlay := el.Div().Absolute().Top(0).Bottom(0).Left(0).Right(0).Bg(scrim)
-	if dockedSide > 0 {
-		overlay.Child(el.Div().Absolute().Top(0).Bottom(0).Left(0).W(el.Dp(safe.Left + dockedSide)).OnClick(dismiss))
-	}
 	return overlay.Child(stage)
 }
 
@@ -479,8 +471,7 @@ func (a *client) bottomSheet(cx *el.Context, key string, body *el.DivEl, closeSh
 			scrim.A = 128
 		}
 		scrim.A = uint8(float32(scrim.A) * enter)
-		dockedSide := a.activeSidebarWidth(width)
-		paneW := max(float32(340), width-dockedSide)
+		paneW := max(float32(340), width)
 		modalW := min(float32(480), max(float32(340), paneW-48))
 		dialog := el.Div().W(el.Dp(modalW)).NoShrink().Rounded(22).Bg(ui.surface).Border(1, ui.seam).
 			Shadow(theme.ElevationLg).Pt(18).Opacity(enter).Translate(0, 10*(1-enter)).Child(body)
@@ -498,12 +489,9 @@ func (a *client) bottomSheet(cx *el.Context, key string, body *el.DivEl, closeSh
 		leftGutter := el.Div().Grow().W(el.Dp(0)).OnClick(dismiss)
 		rightGutter := el.Div().Grow().W(el.Dp(0)).OnClick(dismiss)
 		midRow := el.Div().Row().WFull().Items(el.Stretch).Child(leftGutter, dialog, rightGutter)
-		stage := el.Div().Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(safe.Left+dockedSide).Right(safe.Right).
+		stage := el.Div().Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(safe.Left).Right(safe.Right).
 			Child(topGutter, midRow, botGutter)
 		overlay := el.Div().Absolute().Top(0).Bottom(0).Left(0).Right(0).Bg(scrim)
-		if dockedSide > 0 {
-			overlay.Child(el.Div().Absolute().Top(0).Bottom(0).Left(0).W(el.Dp(safe.Left + dockedSide)).OnClick(dismiss))
-		}
 		return overlay.Child(stage)
 	}
 

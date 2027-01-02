@@ -35,8 +35,11 @@ func TestTabletSidebarSwipe(t *testing.T) {
 	}
 	frame()
 	frame()
+	var at time.Duration
+	step := 80 * time.Millisecond
 	touch := func(kind pointer.Kind, x, y float32) {
-		router.Queue(pointer.Event{Kind: kind, Source: pointer.Touch, PointerID: 1, Position: f32.Pt(2*x, 2*y)})
+		at += step
+		router.Queue(pointer.Event{Time: at, Kind: kind, Source: pointer.Touch, PointerID: 1, Position: f32.Pt(2*x, 2*y)})
 		frame()
 		frame()
 	}
@@ -71,6 +74,35 @@ func TestTabletSidebarSwipe(t *testing.T) {
 	swipe(10, 240, 200, 0)
 	width = 1210
 	frame()
+	frame()
+	if a.overlayDrawerOpen {
+		t.Fatal("rotation left the drawer open")
+	}
+	touch(pointer.Press, 8, 240)
+	touch(pointer.Move, 235, 240)
+	touch(pointer.Move, 44, 240)
+	touch(pointer.Release, 44, 240)
+	if a.overlayDrawerOpen {
+		t.Fatal("returning the page to the edge should cancel opening")
+	}
+	step = 25 * time.Millisecond
+	swipe(8, 240, 60, 0)
+	if !a.overlayDrawerOpen {
+		t.Fatal("short, fast swipe did not open landscape drawer")
+	}
+	touch(pointer.Press, 800, 240)
+	touch(pointer.Move, 730, 240)
+	step = 180 * time.Millisecond
+	touch(pointer.Release, 730, 240)
+	if !a.overlayDrawerOpen {
+		t.Fatal("stale velocity closed drawer after holding still")
+	}
+	step = 25 * time.Millisecond
+	swipe(800, 240, -60, 0)
+	if a.overlayDrawerOpen {
+		t.Fatal("could not flick the page back from outside the list")
+	}
+	swipe(8, 240, 200, 0)
 	width = 834
 	frame()
 	if a.overlayDrawerOpen || a.drawer.dragging || a.draft != "保留草稿" {
@@ -82,7 +114,13 @@ func TestTabletSidebarTapTargets(t *testing.T) {
 	a := inboxStatusFixture()
 	a.host.Runtimes = map[string]bool{"codex": true}
 	w := windowtest.New(t, window.Options{Width: 1024, Height: 768, Content: &mobileRoot{a, el.Root(a)}})
-	for _, name := range []string{"收起会话列表", "刷新", "新建任务", "在 onecatch 新建任务", "更多操作 " + a.host.Runs[0].Title, "用量", "切换深浅外观", "开始任务", "添加图片"} {
+	for _, name := range []string{"展开会话列表", "开始任务", "添加图片"} {
+		if b := w.Find(name); b.Width < 44 || b.Height < 44 {
+			t.Errorf("%s target is only %dx%d", name, b.Width, b.Height)
+		}
+	}
+	w.Click("展开会话列表")
+	for _, name := range []string{"关闭会话列表", "刷新", "新建任务", "在 onecatch 新建任务", "更多操作 " + a.host.Runs[0].Title, "用量", "切换深浅外观"} {
 		b := w.Find(name)
 		if b.Width < 44 || b.Height < 44 {
 			t.Errorf("%s target is only %dx%d", name, b.Width, b.Height)

@@ -40,19 +40,22 @@ func TestFoldAndResizeConversation(t *testing.T) {
 	ui.Click("关闭会话列表")
 	ui.WantNot("Second session")
 
-	// Wide landscape (>= 900dp) docks the sidebar side-by-side without overlap.
+	// Landscape also reveals the list behind the full-width conversation.
 	ui.Resize(1200, 800)
-	ui.Want("Second session")
-	ui.Want("切换电脑")
-	ui.Want("用量")
-	list, reply := ui.Find("Second session"), ui.Find("追加指令")
-	if list.X+list.Width > reply.X {
-		t.Fatal("sidebar overlaps the conversation editor")
-	}
-	ui.Click("收起会话列表")
+	before := ui.Find("追加指令")
 	ui.WantNot("Second session")
 	ui.Click("展开会话列表")
 	ui.Want("Second session")
+	ui.Want("切换电脑")
+	ui.Want("用量")
+	ui.WantNot("追加指令")
+	if x := ui.Find("关闭会话列表").X; x != int(sidebarWidth(1200)) {
+		t.Fatalf("page offset = %d", x)
+	}
+	ui.Click("关闭会话列表")
+	if after := ui.Find("追加指令"); after != before {
+		t.Fatalf("editor moved: %v -> %v", before, after)
+	}
 
 	ui.Resize(800, 390)
 	ui.Want("追加指令")
@@ -126,22 +129,21 @@ func TestTabletUnifiedWorkspaceNavigationAndModals(t *testing.T) {
 	}
 
 	w := windowtest.New(t, window.Options{Width: 1200, Height: 800, Content: el.Root(a)})
-	// Default iPad landing opens directly onto the ready-to-type New Task canvas
-	// alongside the persistent sidebar (no redundant empty splash screen).
-	w.Want("Alpha session")
-	w.Want("Beta session")
+	w.WantNot("Alpha session")
 	w.WantNot("开始一个新任务")
 	w.Want("选择项目")
 	w.Want("选择会话权限")
 	w.Want("任务内容")
 	w.Want("开始任务")
 
-	// Opening Compose stays inside split-view (sidebar remains visible and interactive).
+	w.Click("展开会话列表")
+	w.Want("Alpha session")
+	w.Want("Beta session")
 	w.Click("新建任务")
 	if a.page != compose {
 		t.Fatalf("page = %v, want compose", a.page)
 	}
-	w.Want("Alpha session")
+	w.WantNot("Alpha session")
 	w.Want("任务内容")
 	w.Want("选择 Worktree 与分支")
 
@@ -172,14 +174,12 @@ func TestTabletUnifiedWorkspaceNavigationAndModals(t *testing.T) {
 		t.Fatalf("project dropdown did not close on outside tap: picker=%v", a.composePicker)
 	}
 
-	// Opening Usage stays inside split-view with sidebar intact.
+	w.Click("展开会话列表")
 	w.Click("用量")
 	if a.page != usage {
 		t.Fatalf("page = %v, want usage", a.page)
 	}
-	w.Want("Alpha session")
 	w.Want("使用限额")
-	w.Click("收起会话列表")
 	w.WantNot("Alpha session")
 	w.Click("展开会话列表")
 	w.Want("Alpha session")
@@ -196,7 +196,7 @@ func TestTabletUnifiedWorkspaceNavigationAndModals(t *testing.T) {
 	if a.hostMenuOpen || a.page != pairing {
 		t.Fatalf("hostMenuOpen=%v page=%v, want closed popover on pairing", a.hostMenuOpen, a.page)
 	}
-	w.Want("Alpha session")
+	w.WantNot("Alpha session")
 	w.Want("手动配对")
 
 	// Sidebar session action menu stays accessible while viewing a conversation.
@@ -205,6 +205,7 @@ func TestTabletUnifiedWorkspaceNavigationAndModals(t *testing.T) {
 	a.scroll = kit.MessageScroller(nil, 92, a.row)
 	a.setMessages()
 	w.WantNot("刷新")
+	w.Click("展开会话列表")
 	w.Click("更多操作 Beta session")
 	w.Want("编辑标题")
 	w.Want("关闭")
@@ -296,17 +297,20 @@ func TestTabletComposePreservesDraftOnProjectSwitch(t *testing.T) {
 		draft:   "不要清空我的草稿",
 	}
 	w := windowtest.New(t, window.Options{Width: 1200, Height: 800, Content: el.Root(a)})
+	w.Click("展开会话列表")
 	w.Click("新建任务")
 	if a.draft != "不要清空我的草稿" || a.composeProjectLocked {
 		t.Fatalf("draft wiped or project unexpectedly locked by generic New Task: draft=%q locked=%v", a.draft, a.composeProjectLocked)
 	}
 	w.Want("选择项目")
+	w.Click("展开会话列表")
 	w.Click("在 Keel 新建任务")
 	if a.project != "p2" || a.draft != "不要清空我的草稿" || !a.composeProjectLocked {
 		t.Fatalf("project=%q draft=%q locked=%v, want p2, preserved draft, and locked project", a.project, a.draft, a.composeProjectLocked)
 	}
 	w.WantNot("选择项目")
 	// Returning via the generic New Task button unlocks project selection again.
+	w.Click("展开会话列表")
 	w.Click("新建任务")
 	if a.composeProjectLocked {
 		t.Fatal("generic New Task should unlock project selection")
@@ -331,13 +335,9 @@ func TestTabletModalCenteredOverDetailPane(t *testing.T) {
 	if closeBtn.Height < 44 || closeBtn.Width < 44 {
 		t.Fatalf("small modal close target: %v", closeBtn)
 	}
-	side := sidebarWidth(1200)
-	paneCenter := side + (1200-side)/2
-	// The close button sits at the right edge of the 480dp modal centered over
-	// the detail pane (~paneCenter + 240 - padding). It must be well right of
-	// the full-screen center (600 + 240 = 840) -> close to paneCenter + 200 (~956).
-	if float32(closeBtn.X) < paneCenter+120 {
-		t.Fatalf("modal close button X=%d is skewed left (expected > %.0f over detail center %.0f)", closeBtn.X, paneCenter+120, paneCenter)
+	// Close sits near the right edge of a centered 480dp dialog.
+	if closeBtn.X < 600+160 || closeBtn.X+closeBtn.Width > 600+240 {
+		t.Fatalf("modal not centered over the full page: %v", closeBtn)
 	}
 }
 
@@ -375,18 +375,18 @@ func TestTabletHardwareKeyboardShortcuts(t *testing.T) {
 	if a.composePicker != composePickerNone {
 		t.Fatalf("Escape did not close modal: picker=%v", a.composePicker)
 	}
-	// Cmd+\ toggles the docked sidebar.
+	// Cmd+\ toggles the sidebar.
 	router.Queue(key.Event{Name: "\\", Modifiers: key.ModCommand, State: key.Press})
 	frame(1200, 800)
 	frame(1200, 800)
-	if !a.hideSidebar {
-		t.Fatal("Cmd+\\ did not hide sidebar")
+	if !a.overlayDrawerOpen {
+		t.Fatal("Cmd+\\ did not open sidebar")
 	}
 	router.Queue(key.Event{Name: "\\", Modifiers: key.ModCommand, State: key.Press})
 	frame(1200, 800)
 	frame(1200, 800)
-	if a.hideSidebar {
-		t.Fatal("Cmd+\\ did not restore sidebar")
+	if a.overlayDrawerOpen {
+		t.Fatal("Cmd+\\ did not close sidebar")
 	}
 }
 
@@ -411,6 +411,7 @@ func TestTabletHostSwitcherPopover(t *testing.T) {
 	a.setMessages()
 
 	w := windowtest.New(t, window.Options{Width: 1200, Height: 800, Content: &mobileRoot{a, el.Root(a)}})
+	w.Click("展开会话列表")
 	w.Click("切换电脑")
 	if !a.hostMenuOpen || a.page != conversation {
 		t.Fatalf("expected popover open without leaving conversation: open=%v page=%v", a.hostMenuOpen, a.page)
@@ -459,6 +460,37 @@ func TestTabletHostSwitcherPopover(t *testing.T) {
 	}
 }
 
+func TestTabletSidebarShadowFollowsCorners(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		t.Run(map[bool]string{false: "light", true: "dark"}[dark], func(t *testing.T) {
+			previous := ui.dark
+			applyTheme(dark)
+			defer applyTheme(previous)
+			a := inboxStatusFixture()
+			w := windowtest.New(t, window.Options{Width: 1200, Height: 800, Content: el.Root(a)})
+			w.Click("展开会话列表")
+			x := w.Find("关闭会话列表").X
+			img, err := png.Decode(bytes.NewReader(w.Screenshot()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Outside both arcs the shadow must cross the sidebar boundary smoothly.
+			red := func(x, y int) int { r, _, _, _ := img.At(x, y).RGBA(); return int(r >> 8) }
+			for y := 0; y < 12; y++ {
+				bottom := img.Bounds().Max.Y - 1 - y
+				for _, row := range []int{y, bottom} {
+					if d := red(x, row) - red(x-1, row); d > 2 || d < -2 {
+						t.Fatalf("vertical seam at (%d,%d): %d", x, row, d)
+					}
+				}
+				if d := red(x, y) - red(x, bottom); d > 2 || d < -2 {
+					t.Fatalf("shadow offset at y=%d: %d", y, d)
+				}
+			}
+		})
+	}
+}
+
 func TestTabletModalPreservesBubbleInkAndBlocksBackground(t *testing.T) {
 	prevDark := ui.dark
 	applyTheme(false)
@@ -482,13 +514,11 @@ func TestTabletModalPreservesBubbleInkAndBlocksBackground(t *testing.T) {
 	a.scroll = kit.MessageScroller(nil, 92, a.row)
 	a.setMessages()
 
-	// Portrait iPad with overlay drawer + host switcher popover open:
-	// the user bubble sits behind the scrim and must keep crisp light ink
-	// rather than being darkened to theme.Muted by Disabled().
-	w := windowtest.New(t, window.Options{Width: 744, Height: 1080, Content: &mobileRoot{a, el.Root(a)}})
+	// Leave enough room to sample the translated bubble while the host menu is open.
+	w := windowtest.New(t, window.Options{Width: 1600, Height: 900, Content: &mobileRoot{a, el.Root(a)}})
 	bubbleBox := w.Find("Hello bubble ink")
-
 	w.Click("展开会话列表")
+	bubbleBox.X += w.Find("关闭会话列表").X
 	w.Want("Other session")
 	w.Click("切换电脑")
 	if !a.hostMenuOpen {
@@ -496,7 +526,7 @@ func TestTabletModalPreservesBubbleInkAndBlocksBackground(t *testing.T) {
 	}
 	w.Want("MacBook Pro")
 	w.Want("添加新电脑")
-	// Both conversation stage and portrait overlay drawer must be inert while
+	// Both conversation stage and sidebar must be inert while
 	// the modal popover is open so taps cannot leak through.
 	w.WantNot("Other session")
 	w.WantNot("Hello bubble ink")
@@ -520,9 +550,8 @@ func TestTabletModalPreservesBubbleInkAndBlocksBackground(t *testing.T) {
 			if lum > maxLum {
 				maxLum = lum
 			}
-			// White text (#ffffff) under drawer scrim (A=64) + popover scrim (A=12)
-			// stays around ~180 luminance; Disabled() muted text (#606066) drops to ~68.
-			if lum >= 140 {
+			// White ink remains bright through the canvas tint and popover scrim.
+			if lum >= 230 {
 				brightInk++
 			}
 		}

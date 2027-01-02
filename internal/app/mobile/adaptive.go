@@ -1,8 +1,6 @@
 package mobile
 
 import (
-	"image/color"
-
 	"github.com/dyike/keel/ui/el"
 	"github.com/dyike/keel/ui/theme"
 	"github.com/dyike/keel/ui/window"
@@ -11,8 +9,8 @@ import (
 )
 
 const (
-	tabletHeaderHeight      float32 = 64
-	overlaySidebarMaxWidth  float32 = 900
+	tabletHeaderHeight float32 = 64
+
 	conversationReadingMaxW float32 = 760
 	composeReadingMaxW      float32 = 740
 	usageReadingMaxW        float32 = 960
@@ -33,56 +31,25 @@ func (a *client) usableSize(cx *el.Context) (float32, float32) {
 	return max(0, w-safe.Left-safe.Right), max(0, h-safe.Top-safe.Bottom)
 }
 
-// Reserve generous width for the active detail pane across iPad Mini portrait,
-// Split View, and 13" iPad landscape. Portrait / narrow split widths (680-899dp)
-// present the sidebar as a native iPadOS overlay drawer so the detail pane keeps
-// full width instead of getting crushed into a narrow column.
+// Keep the tablet drawer readable in Split View and near a third of a wide screen.
 func sidebarWidth(width float32) float32 {
 	if width < 680 {
 		return 0
 	}
-	if width < overlaySidebarMaxWidth {
-		return min(348, max(310, width*0.43))
-	}
-	return min(360, max(304, width*0.275))
-}
-
-func (a *client) isOverlaySidebar(width float32) bool {
-	return width >= 680 && width < overlaySidebarMaxWidth
+	return min(360, max(310, width*0.4))
 }
 
 func (a *client) usesWorkspaceShell(width float32) bool {
 	return sidebarWidth(width) > 0 && !(a.page == pairing && a.device.ID == "")
 }
 
-func (a *client) sidebarVisible(width float32) bool {
-	if !a.usesWorkspaceShell(width) {
-		return false
-	}
-	if a.isOverlaySidebar(width) {
-		return a.overlayDrawerOpen
-	}
-	return !a.hideSidebar
-}
-
-func (a *client) toggleSidebar(width float32) {
-	if a.isOverlaySidebar(width) {
-		a.overlayDrawerOpen = !a.overlayDrawerOpen
-		return
-	}
-	a.hideSidebar = !a.hideSidebar
-}
-
-func (a *client) activeSidebarWidth(width float32) float32 {
-	if !a.usesWorkspaceShell(width) || a.isOverlaySidebar(width) || a.hideSidebar {
-		return 0
-	}
-	return sidebarWidth(width)
+func (a *client) openSidebar(cx *el.Context) {
+	cx.Focus("")
+	a.overlayDrawerOpen = true
 }
 
 func (a *client) detailPaneWidth(cx *el.Context) float32 {
-	w, _ := a.usableSize(cx)
-	return max(0, w-a.activeSidebarWidth(w))
+	return a.usableWidth(cx)
 }
 
 func (a *client) detailInsetX(cx *el.Context, maxContentW, minPad float32) float32 {
@@ -125,17 +92,7 @@ func toolbarSpinButton(cx *el.Context, name, label string, spinning bool, fn fun
 }
 
 func (a *client) sidebarToggleButton(cx *el.Context) el.Element {
-	width, _ := a.usableSize(cx)
-	icon, label := "panel-left-open", "展开会话列表"
-	if a.sidebarVisible(width) {
-		icon, label = "panel-left-close", "收起会话列表"
-	}
-	return toolbarIconButton(cx, icon, label, false, func() {
-		if a.isOverlaySidebar(width) {
-			cx.Focus("")
-		}
-		a.toggleSidebar(width)
-	})
+	return toolbarIconButton(cx, "panel-left-open", "展开会话列表", false, func() { a.openSidebar(cx) })
 }
 
 func tabletDetailHeader(left, center, right el.Element) el.Element {
@@ -159,10 +116,11 @@ func (a *client) renderWorkspace(cx *el.Context, root *el.DivEl) {
 	width, _ := a.usableSize(cx)
 	wide := a.usesWorkspaceShell(width)
 	side := sidebarWidth(width)
-	if !wide || !a.isOverlaySidebar(width) {
+	if !wide || (a.drawer.width != 0 && a.drawer.width != width) {
 		a.overlayDrawerOpen = false
 		a.drawer = sidebarMotion{}
 	}
+	a.drawer.width = width
 	if wide && a.detailSlide.active {
 		if a.detailSlide.back {
 			a.finishBack()
@@ -202,33 +160,23 @@ func (a *client) renderWorkspace(cx *el.Context, root *el.DivEl) {
 		return
 	}
 
-	// Unified iPad / tablet Split-View workspace:
-	// - Landscape / wide (>= 900dp): persistent docked sidebar + detail pane.
-	// - Portrait / narrow split (680-899dp): full-width detail pane with an
-	//   elevated overlay drawer triggered by the sidebar button.
-	overlay := a.isOverlaySidebar(width)
-	dockedSide := a.activeSidebarWidth(width)
-	if !overlay && dockedSide > 0 {
-		root.Child(
-			el.Div().Absolute().Left(0).Top(0).Bottom(0).W(el.Dp(safe.Left+dockedSide)).Bg(ui.subtle),
-			el.Div().Absolute().Left(safe.Left+dockedSide-1).Top(0).Bottom(0).W(el.Dp(1)).Bg(ui.seam),
-		)
+	// The sidebar stays still behind a full-width page. Translate the whole
+	// page, including the header and reply dock, without reflowing its contents.
+	progress := a.sidebarProgress(cx)
+	visible := progress > 0 || a.overlayDrawerOpen
+	blocked := a.hasSheetOrPreview()
+	panelWidth := safe.Left + side
+	if visible {
+		root.Bg(ui.subtle)
+		panel := el.Div().Absolute().Top(0).Bottom(0).Left(0).W(el.Dp(panelWidth)).Bg(ui.subtle).
+			Inert(blocked || !a.overlayDrawerOpen || a.drawer.dragging).
+			Child(el.Div().Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(safe.Left).Right(0).Child(a.renderOverlaySidebarContent(cx)))
+		root.Child(panel)
 	}
-
-	// A tap on a non-interactive sheet label must never activate a row behind it.
-	// Use Inert (not Disabled) so modal backdrops block input without overriding
-	// descendant text colors such as white ink on dark user message bubbles.
-	stage := el.Div().Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(safe.Left).Right(safe.Right).
-		Inert(a.hasSheetOrPreview())
-	if !overlay && dockedSide > 0 {
-		if a.inTeamMode() {
-			a.teamSidebarLayer(cx, stage)
-		} else {
-			a.inboxLayer(cx, stage, 0)
-		}
-	}
-
-	detail := el.Div().Absolute().Left(dockedSide).Right(0).Top(0).Bottom(0).Bg(ui.canvas)
+	radius := 28 * progress
+	stage := el.Div().ID("tablet-stage").Absolute().Top(0).Bottom(0).Left(0).Right(0).
+		Translate(panelWidth*progress, 0).Bg(ui.canvas).RoundedCorners(radius, 0, 0, radius).Inert(blocked)
+	detail := el.Div().Absolute().Left(safe.Left).Right(safe.Right).Top(safe.Top).Bottom(safe.Bottom).Inert(visible)
 	switch {
 	case a.page == usage:
 		a.renderUsage(cx, detail)
@@ -252,40 +200,27 @@ func (a *client) renderWorkspace(cx *el.Context, root *el.DivEl) {
 	case a.page == compose:
 		a.renderCompose(cx, detail)
 	}
-	stage.Child(detail)
-	root.Child(stage)
-
-	if !overlay {
-		return
-	}
-	progress := a.sidebarProgress(cx)
-	if progress > 0 || a.overlayDrawerOpen {
-		scrim := color.NRGBA{A: 64}
-		if ui.dark {
-			scrim.A = 112
+	body := el.Div().Absolute().Top(0).Bottom(0).Left(0).Right(0).Child(detail)
+	stage.Child(body)
+	if visible {
+		// Center the shadow on the page so it turns with both corners.
+		stage.Shadow(theme.Elevation{Blur: 18})
+		if radius > 0 {
+			body.Decorate(clipSidebarPage(radius))
 		}
-		scrim.A = uint8(float32(scrim.A) * progress)
-		panelWidth := safe.Left + side
-		layer := el.Div().Absolute().Top(0).Bottom(0).Left(0).Right(0).Bg(scrim).Inert(a.hasSheetOrPreview())
-		dismiss := el.Div().Absolute().Top(0).Bottom(0).Left(panelWidth * progress).Right(0).
-			Name("关闭会话列表").OnClick(func() { a.overlayDrawerOpen = false })
-		panel := el.Div().Absolute().Top(0).Bottom(0).Left(0).W(el.Dp(panelWidth)).
-			Translate(panelWidth*(progress-1), 0).Bg(ui.subtle).Shadow(theme.ElevationLg).
-			RoundedCorners(0, 24, 24, 0).Child(
-			el.Div().Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(safe.Left).Right(0).Child(
-				a.renderOverlaySidebarContent(cx),
-			),
-		)
-		layer.Child(dismiss, panel)
-		root.Child(layer)
+		scrim := ui.canvas
+		scrim.A = uint8(140 * progress)
+		stage.Child(el.Div().Absolute().Top(0).Bottom(0).Left(0).Right(0).RoundedCorners(radius, 0, 0, radius).Bg(scrim).
+			Name("关闭会话列表").OnClick(func() { a.overlayDrawerOpen = false }))
 	}
-	if !a.hasSheetOrPreview() {
+	root.Child(stage)
+	if !blocked {
 		hitWidth := safe.Left + 18
-		if a.overlayDrawerOpen {
-			hitWidth = safe.Left + side
+		if visible {
+			hitWidth = width + safe.Left + safe.Right
 		}
 		root.Child(el.Div().ID("sidebar-pan").Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(0).
-			W(el.Dp(hitWidth)).Decorate(a.sidebarPan(side + safe.Left)))
+			W(el.Dp(hitWidth)).Decorate(a.sidebarPan(panelWidth)))
 	}
 }
 

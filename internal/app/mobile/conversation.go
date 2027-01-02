@@ -2216,16 +2216,7 @@ func (a *client) conversationHeader(cx *el.Context) el.Element {
 			return conversationGlass(el.Div().Size(el.Dp(44)).Rounded(22).NoShrink().Center()).
 				Name(label).OnClick(click).Child(tabletIcon(cx, iconName, 22, ui.ink))
 		}
-		toggleIcon, toggleLabel := "panel-left-open", "展开会话列表"
-		if a.sidebarVisible(width) {
-			toggleIcon, toggleLabel = "panel-left-close", "收起会话列表"
-		}
-		toggleBtn := glassCircle(toggleIcon, toggleLabel, func() {
-			if a.isOverlaySidebar(width) {
-				cx.Focus("")
-			}
-			a.toggleSidebar(width)
-		})
+		toggleBtn := glassCircle("panel-left-open", "展开会话列表", func() { a.openSidebar(cx) })
 		textCol := el.Div().Grow().W(el.Dp(0)).Gap(1).Justify(el.Center).Child(
 			el.Text(title(a.run)).Weight(font.SemiBold).MaxLines(1).TextSize(subSize+1).TextColor(ui.ink),
 			meta,

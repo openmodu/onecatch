@@ -507,6 +507,17 @@ func TestAllMobileInputsLongPressAndCaretScrub(t *testing.T) {
 			},
 		},
 		{
+			name:  "ipad-landscape-reply",
+			label: "追加指令",
+			w:     1200, h: 800,
+			setup: func() *client {
+				a := &client{page: conversation, run: mobile.RunView{ID: "r1", Status: "succeeded", Prompt: "hello"}, draft: "在全屏会话中长按并滑动光标"}
+				a.scroll = kit.MessageScroller(nil, 92, a.row)
+				a.setMessages()
+				return a
+			},
+		},
+		{
 			name:  "ipad-compose-text",
 			label: "任务内容",
 			w:     1200, h: 800,

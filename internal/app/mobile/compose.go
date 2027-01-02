@@ -1067,8 +1067,7 @@ func (a *client) renderTabletAnchoredPopover(cx *el.Context, key, dismissName st
 	}
 	scrim.A = uint8(float32(scrim.A) * enter)
 
-	dockedSide := a.activeSidebarWidth(width)
-	paneW := max(float32(320), width-dockedSide)
+	paneW := max(float32(320), width)
 	popW = min(popW, max(float32(220), paneW-28))
 	left := max(float32(14), min(anchorLeft, paneW-popW-14))
 
@@ -1096,12 +1095,9 @@ func (a *client) renderTabletAnchoredPopover(cx *el.Context, key, dismissName st
 	leftGutter := el.Div().W(el.Dp(left)).NoShrink().OnClick(dismiss)
 	rightGutter := el.Div().Grow().W(el.Dp(0)).OnClick(dismiss)
 	midRow := el.Div().Row().WFull().Items(el.Stretch).Child(leftGutter, popover, rightGutter)
-	stage := el.Div().Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(safe.Left+dockedSide).Right(safe.Right).
+	stage := el.Div().Absolute().Top(safe.Top).Bottom(safe.Bottom).Left(safe.Left).Right(safe.Right).
 		Child(topGutter, midRow, botGutter)
 	overlay := el.Div().Absolute().Top(0).Bottom(0).Left(0).Right(0).Bg(scrim)
-	if dockedSide > 0 {
-		overlay.Child(el.Div().Absolute().Top(0).Bottom(0).Left(0).W(el.Dp(safe.Left + dockedSide)).OnClick(dismiss))
-	}
 	return overlay.Child(stage)
 }
 
